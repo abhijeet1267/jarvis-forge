@@ -85,6 +85,7 @@ def backend(monkeypatch):
                 "token": self.headers.get("X-JARVIS-Token", ""),
                 "device_id": self.headers.get("X-Vantage-Device-Id", ""),
                 "content_type": self.headers.get("Content-Type", ""),
+                "idempotency_key": self.headers.get("Idempotency-Key", ""),
                 "body": body,
             })
             payload = json.dumps({"ok": True, "echo": self.path}).encode()
@@ -381,6 +382,36 @@ def test_proxy_forwards_body_query_and_device_identity(backend) -> None:
     assert json.loads(req["body"]) == payload
     assert req["device_id"] == "device-42"
     assert req["token"] == TEST_TOKEN
+
+
+def test_the_proxy_does_not_forward_an_idempotency_key(backend) -> None:
+    """The forwarded header dict is an allowlist, and the key is not on it.
+
+    This is load-bearing for actor identity, not incidental. The proxy replaces
+    the phone's session token with the master token, so every proxied phone
+    arrives at the backend with the *same* ``auth_scope`` (``master:<digest>``,
+    measured in ``tests/test_gateway_actor_identity.py``). If the phone's
+    ``Idempotency-Key`` were forwarded too, two phones using the same key would
+    share one record: the second could be refused 409 or answered from the
+    first's stored mission. Because the key is dropped here, a request through
+    this proxy never enters the dedupe path with a key at all.
+
+    If someone later adds ``Idempotency-Key`` to the forwarded headers, this
+    test fails and the collision becomes real -- read the note above before
+    "fixing" it by deleting the assertion.
+    """
+    client, seen = backend
+    token = _valid_session(client)
+    resp = client.post(
+        "/command",
+        headers={**AUTH(token), "Idempotency-Key": "phone-key-1"},
+        json={"text": "check my calendar"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen.requests[0]["idempotency_key"] == "", (
+        "the gateway forwarded the phone's Idempotency-Key; combined with the "
+        "master-token substitution this makes one idempotency namespace shared "
+        "by every paired phone")
 
 
 def test_the_proxy_forwards_the_content_type(backend) -> None:
