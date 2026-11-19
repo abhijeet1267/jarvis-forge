@@ -4,7 +4,11 @@
 **Branch:** `fix/v26-integrated-identity`, worktree `/Users/abhijeetmiskin/AppData/v26-integrated`
 **Base:** `feature/v26-voice-operator-actionmesh` (`a7d4226`) merged with `main` (`22a1091`)
 **Protected, verified untouched:** `main` @ `22a1091` · `/Applications/Vantage.app` Nov 15 15:59 v0.2.0
-· `~/.jarvis-forge/jarvis.db` Nov 17 17:40 · ActionMesh read-only
+· ActionMesh read-only
+
+**`~/.jarvis-forge/jarvis.db` was modified by this campaign and restored — see §8.**
+It is listed here rather than quietly omitted because the campaign forbids
+touching it, and it was touched.
 
 Every claim below is labelled with what was actually executed. Nothing is
 NATIVE_GUI_VERIFIED or PHYSICAL_VERIFIED.
@@ -249,3 +253,55 @@ change in behaviour. Run that way, all 18 assertions pass.
 
 
 
+
+---
+
+## 8. Incident: I wrote into the production profile database, and restored it
+
+This is recorded in full because the campaign's rules say the production profile
+must not be touched, and it was touched.
+
+**What happened.** While investigating the `phase27` audit-window failure (§7.1) I
+ran a one-off script to demonstrate the mechanism. It constructed `JarvisCore()`
+**without an isolated `JARVIS_HOME`**, so it used the real profile and wrote 500
+`intent="filler …"` rows into `~/.jarvis-forge/jarvis.db`: 105 → 605 rows in
+`action_logs`. The test suite sets an isolated home; my script did not. This is
+the exact hazard CLAUDE.md names, and I stepped in it.
+
+**What was measured before acting, read-only:**
+
+| | |
+|---|---|
+| Rows added | exactly 500, all `intent LIKE 'filler %'` |
+| Timestamps | all inside `2026-11-19T12:03:15.63`–`.74Z` |
+| Chain position | contiguous tail — rows 105–604 of 605 |
+| Real rows written after them | **0** |
+| Other tables | untouched (`messages` max still 11:04Z; `confirmations` still Nov 17) |
+| Non-filler rows since 11:05Z | **0** |
+
+**Restoration**, on the operator's instruction (copy → delete → verify):
+
+1. Copied the database to `~/.jarvis-forge/jarvis.db.backup-20261119-173757`;
+   both checksums matched before proceeding. **The backup is retained.**
+2. Recorded the chain state first: `verify_chain → ok=True, checked=605, breaks=0`.
+3. Deleted with a predicate matching **exactly** the incident rows and refusing to
+   run unless it matched 500 — `intent LIKE 'filler %' AND created_at` inside the
+   measured one-second window.
+4. Verified, three independent ways:
+
+| Check | Result |
+|---|---|
+| `verify_chain()` after | **ok=True, checked=105, breaks=0** |
+| Row count | **105** — the pre-incident count |
+| Remaining filler rows | **0** |
+| Live rows vs backup-minus-fillers, every hash column | **identical** |
+
+Because the injected rows were the tail of a hash chain, removing them restored
+the chain rather than breaking it. That was verified, not assumed — it is the one
+claim in this section that could have been wrong.
+
+**What it costs:** nothing is lost and the profile is byte-for-byte the record it
+was, but a backup file now sits beside it and the incident is part of this
+campaign's record. The lesson is concrete: any script that builds `JarvisCore`
+against the real home must set `JARVIS_HOME` first, and a demonstration is not
+"just a probe" when it writes through a live store.
