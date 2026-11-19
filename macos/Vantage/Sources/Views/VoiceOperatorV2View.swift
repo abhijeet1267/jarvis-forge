@@ -53,6 +53,21 @@ struct VoiceOperatorV2View: View {
     @State private var typedCommand = ""
     /// Set while a turn is in flight, so the Send button cannot double-submit.
     @State private var isSending = false
+    /// Listening has stopped and the recogniser's final result has not landed.
+    ///
+    /// `VoiceService.stopRecording()` clears `isRecording` immediately and the
+    /// final transcript arrives on a later callback, so there is a real window
+    /// in which neither "recording" nor "ready" is true. The flag is set when
+    /// this view asks to stop and cleared when the transcript (or a failure)
+    /// arrives; it is the fact behind `.transcribing`.
+    @State private var awaitingFinalTranscript = false
+    /// Ends the transcribing phase if no final result ever arrives.
+    ///
+    /// Stopping with silence produces neither a transcript nor an error, so a
+    /// phase that waited only for one of those would never end. The guard is a
+    /// bounded wait, not a claim: if it fires, the screen returns to idle and
+    /// whatever the recogniser eventually delivers still lands in the field.
+    @State private var transcribeGuard: Task<Void, Never>?
     /// Whether the transcript field should be focused after recording stops.
     @FocusState private var transcriptFocused: Bool
 
@@ -71,11 +86,33 @@ struct VoiceOperatorV2View: View {
                                    typedCommand: typedCommand)
     }
 
+    /// The one phase the screen is in.
+    ///
+    /// Every control below derives from this instead of reading the individual
+    /// flags, so "sending" and "awaiting approval" cannot both drive the UI.
+    /// The facts are the only place those flags are read.
+    private var operatorState: VoiceOperatorState {
+        VoiceOperatorState.resolve(VoiceOperatorState.Facts(
+            isRecording: voice.isRecording,
+            isTranscribing: awaitingFinalTranscript,
+            isSending: isSending,
+            isThinking: chat.isThinking,
+            isResumingApprovedPlan: chat.isExecutingApproval,
+            hasPendingApproval: displayedApproval != nil,
+            hasText: !composerText.isEmpty,
+            hasError: !(chat.lastError ?? "").isEmpty))
+    }
+
     private var canSend: Bool {
-        VoiceOperatorComposer.canSend(draftTranscript: draftTranscript,
-                                      typedCommand: typedCommand,
-                                      isSending: isSending,
-                                      isThinking: chat.isThinking)
+        // The composer still owns the rule; it is handed the one derived busy
+        // fact instead of two independent flags. Both of its parameters are
+        // the same phase here because a submission in flight and the service
+        // thinking are both "busy" and neither may start a second turn.
+        let busy = operatorState.isBusy
+        return VoiceOperatorComposer.canSend(draftTranscript: draftTranscript,
+                                             typedCommand: typedCommand,
+                                             isSending: busy,
+                                             isThinking: busy)
     }
 
     var body: some View {
@@ -116,6 +153,7 @@ struct VoiceOperatorV2View: View {
             voice.onFinalTranscript = { text in
                 draftTranscript = text
                 transcriptFocused = true
+                endTranscribing()
             }
             Task { await chat.refreshCapability() }
         }
@@ -125,6 +163,17 @@ struct VoiceOperatorV2View: View {
             if voice.isRecording, !live.isEmpty {
                 draftTranscript = live
             }
+        }
+        .onChange(of: voice.errorMessage) { message in
+            // A transcription error is a final outcome too: without this the
+            // screen would sit in Transcribing with nothing left to wait for.
+            if message != nil, !voice.isRecording { endTranscribing() }
+        }
+        .onDisappear {
+            // The phase does not outlive the screen; a guard that fired later
+            // would mutate state of a view nobody is looking at.
+            transcribeGuard?.cancel()
+            transcribeGuard = nil
         }
     }
 
@@ -322,7 +371,7 @@ struct VoiceOperatorV2View: View {
                         .font(.system(size: 12))
                         .foregroundStyle(V.textSecondary)
                 }
-                Button(isSending ? "Sending…" : "Send") { send() }
+                Button(sendLabel) { send() }
                     .buttonStyle(.borderedProminent)
                     .tint(V.accent)
                     .disabled(!canSend)
@@ -333,6 +382,17 @@ struct VoiceOperatorV2View: View {
         .padding(.vertical, 14)
     }
 
+    /// The Send button in words, from the phase rather than a separate flag.
+    private var sendLabel: String {
+        switch operatorState {
+        case .submitting: return "Sending…"
+        case .planning, .executing: return "Working…"
+        case .verifying: return "Verifying…"
+        case .transcribing: return "Transcribing…"
+        default: return "Send"
+        }
+    }
+
     private var recordingRow: some View {
         HStack(spacing: 8) {
             Circle().fill(V.danger).frame(width: 8, height: 8)
@@ -340,7 +400,7 @@ struct VoiceOperatorV2View: View {
                 .font(.system(size: 12))
                 .foregroundStyle(V.textSecondary)
             Spacer()
-            Button("Stop") { voice.stopRecording() }
+            Button("Stop") { stopListening() }
                 .buttonStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(V.danger)
@@ -358,6 +418,11 @@ struct VoiceOperatorV2View: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(voice.isRecording ? V.danger : V.textSecondary)
+        // Start is refused while a request is in flight; stop never is. A
+        // recording that could not be stopped would leave the microphone on.
+        // A parked approval does not block dictation: the person may want to
+        // say "no, do this instead" without pressing Deny.
+        .disabled(operatorState.isBusy && !voice.isRecording)
         .help(voice.isRecording ? "Stop listening" : "Start listening")
     }
 
@@ -380,17 +445,45 @@ struct VoiceOperatorV2View: View {
 
     private func toggleRecording() async {
         if voice.isRecording {
-            voice.stopRecording()
+            stopListening()
             return
         }
         guard await voice.requestPermissions() else { return }
         draftTranscript = ""
         voice.startRecording()
+        // A previous phase's guard must not cut the new recording short.
+        transcribeGuard?.cancel()
+        transcribeGuard = nil
+        awaitingFinalTranscript = false
+    }
+
+    /// Stop the microphone and enter the transcribing phase.
+    ///
+    /// Clearing `isRecording` happens inside `VoiceService`; this records that
+    /// the final transcript is still owed, so the screen says "Transcribing…"
+    /// rather than "ready" with a half-heard sentence in the field.
+    private func stopListening() {
+        voice.stopRecording()
+        awaitingFinalTranscript = true
+        transcribeGuard?.cancel()
+        transcribeGuard = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if !Task.isCancelled { endTranscribing() }
+        }
+    }
+
+    /// The final transcript arrived, failed, or never came.
+    private func endTranscribing() {
+        transcribeGuard?.cancel()
+        transcribeGuard = nil
+        awaitingFinalTranscript = false
     }
 
     private func send() {
+        // One decision, from the resolved phase: no second submit while busy.
+        guard operatorState.acceptsSubmission else { return }
         let text = composerText
-        guard canSend, !text.isEmpty else { return }
+        guard !text.isEmpty else { return }
         isSending = true
         // Cleared before awaiting so a second Return cannot resend the same
         // words. The rule lives in VoiceOperatorComposer so it is testable.

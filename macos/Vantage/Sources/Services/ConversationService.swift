@@ -34,6 +34,15 @@ final class ConversationService: ObservableObject {
     /// that can answer it, and both of those are called by the person.
     @Published private(set) var pendingDesktopApproval: PendingDesktopApproval?
 
+    /// A parked plan is being resumed because the person approved it.
+    ///
+    /// The turn path already sets `isThinking`; what it cannot say is *why*.
+    /// This flag is the difference between a fresh plan being drawn and a plan
+    /// the person already saw being run, so the screen can report `executing`
+    /// rather than `planning`. It is set only around the resume, so a plain
+    /// `isThinking` turn never claims a plan is executing.
+    @Published private(set) var isExecutingApproval = false
+
     /// Whether the backend can answer conversationally at all.
     ///
     /// This is not decoration. With no provider configured, the backend falls
@@ -215,7 +224,11 @@ final class ConversationService: ObservableObject {
         pendingDesktopApproval = nil
         lastError = nil
         isThinking = true
-        defer { isThinking = false }
+        isExecutingApproval = true
+        defer {
+            isThinking = false
+            isExecutingApproval = false
+        }
 
         // The id can only come from what the person was shown. When the backend
         // did not record one, there is nothing to approve *with*, and guessing
