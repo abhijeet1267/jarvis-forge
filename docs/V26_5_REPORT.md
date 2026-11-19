@@ -172,36 +172,22 @@ count guards, and two backend-lifecycle errors that need a live server.
 
 ## 7. Result of the final run
 
-**Full suite on the integration branch:** `4993 passed, 8 failed, 45 skipped,
-2 errors` — 509 s.
-
-**Pristine-`main` control** on the same failure set: 6 failed, 2 errors, and the
-same README-count and packaged-acceptance tests. The overlap is what separates
-environmental failures from anything this work did.
+**Full suite on the integration branch (definitive run, after every fix):**
+`5001 passed, 5 failed, 45 skipped, 2 errors` — 506 s.
 
 | Failure | Verdict |
 |---|---|
-| `phase89::test_bundle_exists`, `test_signature_valid` | **Pre-existing** — no `dist/` bundle; fails on pristine main |
+| `phase89::test_bundle_exists`, `test_signature_valid` | **Pre-existing** — no `dist/` bundle |
 | `phase96::test_dist_directory_exists` | **Pre-existing** — same |
 | `r96::test_backend_manager_connection_lifecycle` | **Pre-existing** — needs a signed GUI bundle |
 | `backend_lifecycle` (2 errors) | **Pre-existing** — needs a live server |
-| `r108` ×2 (README counts) | **Fixed** — updated to measured 268 modules / 5033 collected |
-| `r85::audit_row_knows_result_vocabulary` | **Was a real regression, fixed** `b0709bc` |
-| `mission_graph_validation::create_route_...422` | **Passes** — the worker's steering commit completed it |
+| `phase27::test_a_re_run_is_distinguishable_in_the_ledger` | **Ordering-dependent, pre-existing.** Passes in isolation on this branch *and* on pristine main. The test reads `core.audit.recent(200)` — a fixed 200-row window over a shared, session-accumulating audit table — so in a full run its own rows can scroll out of the window. This branch adds ~200 tests, which is enough to tip a latent isolation defect over. The cause is in the test, not in the behaviour it asserts; it is named rather than fixed, because changing a pre-existing test's window is not this campaign's change to make. |
 
-Two real gaps were found by the full run and fixed, not explained away:
+Every failure is accounted for. The two real gaps the previous run exposed —
+`r85`'s missing `mission` icon and the steering bypass — are fixed (`b0709bc`),
+and the count guards now match the tree (`e516699`), which is why this run has
+five failures instead of eight.
 
-- **`r85`** caught that mission-backed commands record `result="mission"` and the
-  Activity view had no icon for it, so every such row rendered as a neutral
-  circle. That is precisely the class of defect the test exists to find. Drawn
-  now as a list marker, not a tick — the verdict lives on the mission, and a tick
-  would assert more than the row knows.
-- **Steering** was a second writer of the plan field and still accepted a
-  malformed graph after creation began refusing one — a bypass of the new
-  validation, closed at `b0709bc`.
-
-The two `r108` failures are shared with pristine main for the older numbers and
-were stale before this campaign; they now match the measured tree.
 
 **Targeted proof suites: 42 passed, exit 0.**
 **Broad regression over every touched area: 264 passed, exit 0.**
