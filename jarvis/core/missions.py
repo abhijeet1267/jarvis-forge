@@ -348,8 +348,6 @@ def mission_graph_errors(steps: List[Any]) -> List[Dict[str, Any]]:
     ids = [str(_field(step, "step_id", "") or "").strip() for step in steps]
     statuses = [str(_field(step, "status", "pending") or "pending")
                 for step in steps]
-    finished_ids = {step_id for step_id, status in zip(ids, statuses)
-                    if step_id and status in ("done", "failed", "skipped")}
     errors: List[Dict[str, Any]] = []
 
     seen: set = set()
@@ -371,9 +369,9 @@ def mission_graph_errors(steps: List[Any]) -> List[Dict[str, Any]]:
     # A duplicate id makes the graph ambiguous; further per-step checks on it
     # would report noise. Keep the duplicate error and check the rest.
     known = set(ids) - {""}
-    # Which declared ids are finished. A dependency on a finished step is
-    # satisfied (the scheduler treats done/failed/skipped as finished), so such
-    # an edge can never strand anything.
+    # A dependency on a finished step is satisfied (the scheduler treats
+    # done/failed/skipped as finished), so such an edge can never strand
+    # anything.
     finished_ids = {step_id for step_id, status in zip(ids, statuses)
                     if step_id and status in ("done", "failed", "skipped")}
     dependencies: Dict[str, List[str]] = {}

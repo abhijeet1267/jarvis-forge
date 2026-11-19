@@ -19,7 +19,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..core.mission_runner import MissionRunner, Verifiers
-from ..core.missions import MissionService, MissionState, MissionTransitionError
+from ..core.missions import (
+    MissionGraphError,
+    MissionService,
+    MissionState,
+    MissionTransitionError,
+)
 
 
 def build_router(require_auth) -> APIRouter:
