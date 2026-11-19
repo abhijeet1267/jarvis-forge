@@ -202,15 +202,21 @@ The control is the point of this section: it separates environmental failures
 from anything this work did, and it shows the branch is **not** making the suite
 worse — it fails fewer tests than main and passes 257 more.
 
-| Failure | Integration branch | Pristine `main` | Verdict |
-|---|---|---|---|
-| `phase89::test_bundle_exists` | fail | **fail** | Pre-existing — no `dist/` bundle |
-| `phase89::test_signature_valid` | fail | **fail** | Pre-existing — same |
-| `phase96::test_dist_directory_exists` | fail | **fail** | Pre-existing — same |
-| `r96::backend_manager_connection_lifecycle` | fail | **fail** | Pre-existing — needs a signed GUI app |
-| `backend_lifecycle` (2 errors) | error | **error** | Pre-existing — needs a live server |
-| `r108` README counts ×2 | **pass** | **fail** | **Improved** — now match the measured tree |
-| `phase27::a_re_run_is_distinguishable_in_the_ledger` | fail | pass | **Test-isolation fragility, not a regression** — see below |
+| Failure | Integration branch | Pristine `main` | Real prerequisite | Verdict |
+|---|---|---|---|---|
+| `phase89::test_bundle_exists` | fail | **fail** | a built `dist/Vantage.app` bundle — `dist/` does not exist | Pre-existing, environmental |
+| `phase89::test_signature_valid` | fail | **fail** | the same bundle, plus a signing identity | Pre-existing, environmental |
+| `phase96::test_dist_directory_exists` | fail | **fail** | the same `dist/` output | Pre-existing, environmental |
+| `r96::backend_manager_connection_lifecycle` | fail | **fail** | a signed GUI app for the harness to launch | Pre-existing, environmental |
+| `backend_lifecycle` (2 errors) | error | **error** | a `.venv` **inside the checkout** — the fixture runs `$REPO/.venv/bin/python run.py serve`. A worktree has none. Symlinking one makes **45 pass, 0 errors** | Worktree artifact, not a defect |
+| `r108` README counts ×2 | **pass** | **fail** | none | **Improved** |
+| `phase27::a_re_run_is_distinguishable_in_the_ledger` | fail (once) | pass | none identified | **Cause not identified** — see §7.1 |
+
+The two `backend_lifecycle` errors are worth stating precisely rather than
+filing under "needs a live server": the fixture does start a real server, and it
+fails only because it looks for a virtualenv at a path a worktree does not have.
+That was measured by creating the link and watching the two errors become 45
+passes. It is a checkout-layout artefact and it does not follow the branch.
 
 ### 7.1 `phase27` — a correction to what this report first said
 
