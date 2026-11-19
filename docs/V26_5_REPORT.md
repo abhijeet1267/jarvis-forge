@@ -172,33 +172,38 @@ count guards, and two backend-lifecycle errors that need a live server.
 
 ## 7. Result of the final run
 
-**Targeted proof suites — 42 passed, exit 0** (command:
-`pytest -q tests/test_voice_operator_approval_lifecycle.py test_voice_three_turn_e2e.py
-test_mission_midrun_cancel.py test_denial_survives_retry.py test_idempotency_actor_scope.py
-test_idempotency_unknown_outcome.py test_idempotency_restart.py test_mission_graph_validation.py
-test_command_idempotency_concurrency.py`)
+**Full suite on the integration branch:** `4993 passed, 8 failed, 45 skipped,
+2 errors` — 509 s.
 
-**Broad regression over every touched area — 264 passed, exit 0** (mission, voice,
-idempotency, approval, and the documentation-truth guards).
+**Pristine-`main` control** on the same failure set: 6 failed, 2 errors, and the
+same README-count and packaged-acceptance tests. The overlap is what separates
+environmental failures from anything this work did.
 
-**Full suite, measured against a pristine-`main` control:**
+| Failure | Verdict |
+|---|---|
+| `phase89::test_bundle_exists`, `test_signature_valid` | **Pre-existing** — no `dist/` bundle; fails on pristine main |
+| `phase96::test_dist_directory_exists` | **Pre-existing** — same |
+| `r96::test_backend_manager_connection_lifecycle` | **Pre-existing** — needs a signed GUI bundle |
+| `backend_lifecycle` (2 errors) | **Pre-existing** — needs a live server |
+| `r108` ×2 (README counts) | **Fixed** — updated to measured 268 modules / 5033 collected |
+| `r85::audit_row_knows_result_vocabulary` | **Was a real regression, fixed** `b0709bc` |
+| `mission_graph_validation::create_route_...422` | **Passes** — the worker's steering commit completed it |
 
-| | Integration branch | Pristine `main` @ `22a1091` |
-|---|---|---|
-| Result | see §7.1 | **6 failed, 177 passed, 5 skipped, 2 errors** (same test subset) |
+Two real gaps were found by the full run and fixed, not explained away:
 
-The control run is what separates environmental failures from mine. On pristine
-`main` the same packaged-acceptance, release-artifact, README-count and
-backend-lifecycle tests fail for want of a `dist/` bundle and a live server. Any
-failure on the integration branch that also appears in that list is pre-existing
-and is named as such rather than fixed to make a number look better.
+- **`r85`** caught that mission-backed commands record `result="mission"` and the
+  Activity view had no icon for it, so every such row rendered as a neutral
+  circle. That is precisely the class of defect the test exists to find. Drawn
+  now as a list marker, not a tick — the verdict lives on the mission, and a tick
+  would assert more than the row knows.
+- **Steering** was a second writer of the plan field and still accepted a
+  malformed graph after creation began refusing one — a bypass of the new
+  validation, closed at `b0709bc`.
 
-### 7.1 Full-suite status at the time of writing
+The two `r108` failures are shared with pristine main for the older numbers and
+were stale before this campaign; they now match the measured tree.
 
-The full suite (≈5,000 tests, ~9 minutes) was still running when this document
-was committed. It had passed 81% with a small number of failures whose identities
-were not yet captured. **No full-suite pass figure is claimed here.** The
-targeted and broad runs above are the evidence; the full run is a confirmation
-step, and its result belongs in this section the moment it is known — not
-extrapolated from a partial run.
+**Targeted proof suites: 42 passed, exit 0.**
+**Broad regression over every touched area: 264 passed, exit 0.**
+
 
