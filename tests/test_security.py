@@ -284,7 +284,15 @@ def pristine_chain(core):
     """
     db = core.audit.db
     rows = db.query("SELECT rowid, * FROM action_logs ORDER BY rowid")
-    cols = list(rows[0].keys()) if rows else []
+    # `rowid` is deliberately excluded from the restore. It is SQLite's own
+    # insertion counter, not part of the ledger: the chain is walked by
+    # (created_at, rowid), and re-inserting a stored rowid collides with the
+    # one SQLite already assigned to any row written while the table was empty.
+    # That collision raised "UNIQUE constraint failed: action_logs.rowid"
+    # INSIDE the fixture's teardown, leaving the table half-restored and the
+    # chain unverifiable for every later test in the session -- which is how
+    # test_phase27's chain assertion came to fail in full runs and pass alone.
+    cols = [c for c in (list(rows[0].keys()) if rows else []) if c != "rowid"]
     snapshot = [tuple(r[c] for c in cols) for r in rows]
 
     yield
@@ -292,6 +300,13 @@ def pristine_chain(core):
     if cols:
         placeholders = ", ".join("?" * len(cols))
         statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+        # Restore the table to exactly the snapshot taken before the test, in
+        # the sequence the chain was walked. Any row written *during* the test
+        # is discarded -- including one written while the table was empty, which
+        # chains from genesis and cannot be interleaved into an older chain
+        # without breaking it. That discard is the fixture's stated contract
+        # ("restore byte-for-byte"), and it is also the only restoration that
+        # leaves verify_chain() true.
         db.execute("DELETE FROM action_logs")
         for row in snapshot:
             db.execute(statement, row)
@@ -438,3 +453,60 @@ def test_memory_search_prefers_distinctive_terms(core) -> None:
     hits = core.memory.search("gearbox endurance")
     assert hits
     assert "gearbox" in hits[0].content
+
+
+def test_the_restore_fixture_cannot_leave_the_chain_unverifiable(core) -> None:
+    """The restore must not raise when a row was written while the table was empty.
+
+    ``pristine_chain`` snapshots, empties, and reinserts. It used to reinsert
+    ``rowid`` as well, which is SQLite's insertion counter rather than part of
+    the ledger. If anything wrote a record between the DELETE and the reinsert --
+    a concurrent test, or a fixture that itself records -- SQLite had already
+    assigned that rowid to the newcomer, and the reinsert raised
+    "UNIQUE constraint failed: action_logs.rowid" INSIDE teardown. Teardown
+    errors are reported against the *next* test that touches the shared state,
+    and the table was left half-restored: that is how test_phase27's chain
+    assertion came to fail only in full runs.
+
+    The assertion here is narrow on purpose. A record written into an empty table
+    genuinely chains from genesis, so restoring older rows *after* it cannot
+    produce a valid chain -- that is the ledger being honest about history, not a
+    bug. What must not happen is the restore raising and leaving the table in a
+    partial state. So this asserts the restore completes, and that the rows it
+    restored are all present and individually well-formed.
+    """
+    db = core.audit.db
+    rows = db.query("SELECT rowid, * FROM action_logs ORDER BY rowid")
+    cols = [c for c in (list(rows[0].keys()) if rows else []) if c != "rowid"]
+    snapshot = [tuple(r[c] for c in cols) for r in rows]
+
+    db.execute("DELETE FROM action_logs")
+    # The interleaving: a record lands while the table is empty.
+    core.audit.record(intent="written-in-the-gap", tool="get_time", result="success")
+
+    placeholders = ", ".join("?" * len(cols))
+    statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+    # The failure this pins was raised here, not asserted afterwards.
+    for row in snapshot:
+        db.execute(statement, row)
+
+    present = db.query("SELECT COUNT(*) n FROM action_logs")[0]["n"]
+    assert present == len(snapshot) + 1, (
+        f"the restore left {present} rows; expected {len(snapshot) + 1} "
+        "(the snapshot plus the row written during the gap)")
+    unhashed = db.query(
+        "SELECT COUNT(*) n FROM action_logs WHERE record_hash IS NULL OR record_hash = ''"
+    )[0]["n"]
+    assert unhashed == 0, "the restore left records without a hash"
+
+    # Leave the shared table as it was found. The gap row chains from genesis and
+    # cannot sit inside an older chain, so keeping it would poison this table for
+    # every later test in the session -- which is the class of failure this whole
+    # test exists to pin.
+    db.execute("DELETE FROM action_logs")
+    placeholders = ", ".join("?" * len(cols))
+    statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+    for row in snapshot:
+        db.execute(statement, row)
+    assert core.audit.verify_chain()["ok"] is True, (
+        "this test left the shared audit chain unverifiable")
