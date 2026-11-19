@@ -15,6 +15,7 @@ from typing import Iterator, Optional
 
 from ..config import get_settings
 from ..logging_setup import get_logger
+from .isolation import check_home
 
 log = get_logger("db")
 
@@ -528,6 +529,12 @@ class Database:
     def __init__(self, path: Optional[Path] = None) -> None:
         settings = get_settings()
         self.path = Path(path) if path else settings.db_path
+        # Before anything is created or opened: a controlled process (tests,
+        # diagnostics) must not reach the live profile. This is here rather than
+        # in a caller because every stateful path ends up in this constructor,
+        # and the one time it was left to convention, a script wrote 500 rows
+        # into the operator's real audit chain.
+        check_home(settings.home, database_path=self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)

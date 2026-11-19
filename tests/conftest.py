@@ -26,6 +26,11 @@ if _TMP_HOME is None:
     _TMP_HOME = tempfile.mkdtemp(prefix="jarvis-test-")
     sys._vantage_test_home = _TMP_HOME
 os.environ["JARVIS_HOME"] = _TMP_HOME
+# Declare this process a controlled run, so jarvis.db.isolation refuses the real
+# profile even if some future code path ignores JARVIS_HOME. Setting this here
+# (before any jarvis import, as with JARVIS_HOME) is what makes the guard active
+# for the whole suite rather than only for code that remembers to ask.
+os.environ["JARVIS_TEST_CONTROL"] = "pytest"
 os.environ["JARVIS_LOG_LEVEL"] = "WARNING"
 os.environ.setdefault("JARVIS_TRASH_ON_DELETE", "true")
 # A fixed token keeps API tests deterministic; auth itself is tested explicitly.
