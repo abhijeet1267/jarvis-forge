@@ -213,6 +213,65 @@ def test_the_create_route_still_accepts_a_valid_graph():
     assert response.json()["graph_errors"] == []
 
 
+# -- steering replaces the plan, so it gets the same check ------------------
+
+def test_a_revision_that_introduces_a_broken_graph_is_refused(service):
+    """Steering is a second way to write a plan; it must not bypass validation."""
+    mission = service.create("steer me", steps=[
+        {"step_id": "S1", "title": "a", "tool": "read_file"},
+        {"step_id": "S2", "title": "b", "tool": "read_file",
+         "depends_on": ["S1"]},
+    ])
+
+    with pytest.raises(MissionGraphError) as raised:
+        service.apply_revision(
+            mission.mission_id,
+            steps=[{"step_id": "S1"},
+                   {"step_id": "S2", "depends_on": ["S9"]}],
+            reason="a revision that cannot run")
+
+    assert "S9" in _reasons(raised.value)
+    # Nothing was committed: the stored plan and revision are unchanged.
+    reloaded = service.get(mission.mission_id)
+    assert reloaded.plan_revision == 0
+    assert reloaded.graph_errors() == []
+    assert [s.depends_on for s in reloaded.steps] == [[], ["S1"]]
+
+
+def test_a_valid_revision_is_still_applied(service):
+    mission = service.create("steer me", steps=[
+        {"step_id": "S1", "title": "a", "tool": "read_file"},
+    ])
+
+    revised = service.apply_revision(
+        mission.mission_id,
+        steps=[{"step_id": "S1"},
+               {"step_id": "S2", "title": "b", "tool": "read_file",
+                "depends_on": ["S1"]}],
+        reason="add a dependent step")
+
+    assert revised.plan_revision == 1
+    assert revised.graph_errors() == []
+
+
+def test_the_steer_route_refuses_a_broken_revision_with_a_422_error_code():
+    client = _client()
+    mission_id = client.post("/missions", headers=HEADERS, json={
+        "request": "steer over the wire",
+        "steps": [{"step_id": "S1", "title": "a", "tool": "read_file"}],
+    }).json()["mission_id"]
+
+    response = client.post(f"/missions/{mission_id}/steer", headers=HEADERS,
+                           json={"steps": [{"step_id": "S1",
+                                            "depends_on": ["S9"]}],
+                                 "reason": "a revision that cannot run"})
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error"] == "invalid_plan_graph"
+    fetched = client.get(f"/missions/{mission_id}", headers=HEADERS).json()
+    assert fetched["plan_revision"] == 0, "the refused revision was applied"
+
+
 # -- legacy rows: read truthfully, never silently repaired -------------------
 
 def test_a_persisted_row_with_a_broken_graph_still_loads_and_is_surfaced(service):

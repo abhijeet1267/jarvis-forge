@@ -370,6 +370,11 @@ struct AuditRow: View {
         case "clarification": return "questionmark.bubble.fill"
         case "awaiting_confirmation", "pending": return "clock.fill"
         case "no_action": return "minus.circle"
+        // A command executed through MissionRunner records `mission` here; the
+        // verdict lives on the mission itself, in `detail.state`/`detail.verdict`,
+        // so this row is a marker for "work was recorded", not a claim that it
+        // succeeded. A tick or a cross would both assert more than the row knows.
+        case "mission": return "list.bullet.rectangle"
         default: return "circle"
         }
     }
@@ -384,6 +389,7 @@ struct AuditRow: View {
         case "clarification": return V.accent
         case "awaiting_confirmation", "pending": return V.gold
         case "no_action": return .secondary
+        case "mission": return .secondary
         default: return .secondary
         }
     }

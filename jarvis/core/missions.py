@@ -660,6 +660,17 @@ class MissionService:
 
         _apply(mission, steps=steps, reason=reason)
 
+        # A revision replaces the remaining plan, so it must pass the same graph
+        # check creation does -- otherwise steering is a way to smuggle a plan
+        # that cannot run past the validation added at create time. Nothing is
+        # written yet: `_apply` only changed the in-memory copy, so a refusal
+        # leaves the stored row exactly as it was. Steps that already ran keep
+        # their status and are exempt inside `mission_graph_errors`, so a
+        # revision is judged only on the work it is actually proposing.
+        errors = mission_graph_errors(mission.steps)
+        if errors:
+            raise MissionGraphError(errors)
+
         self.db.execute(
             """UPDATE missions
                   SET steps = ?, plan_revision = ?, reason = ?, updated_at = ?,

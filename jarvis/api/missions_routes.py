@@ -278,6 +278,15 @@ def build_router(require_auth) -> APIRouter:
             mission = service.apply_revision(
                 mission_id, steps=steps,
                 reason=str(body.get("reason") or ""), actor="user")
+        except MissionGraphError as exc:
+            # The revision is a new plan, and this one cannot run. 422 rather
+            # than 409: the request is malformed, not refused by the mission's
+            # state, and the caller can fix the plan and retry.
+            raise HTTPException(status_code=422, detail={
+                "error": "invalid_plan_graph",
+                "message": str(exc),
+                "errors": exc.errors,
+            })
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
 
