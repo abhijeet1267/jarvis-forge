@@ -212,25 +212,40 @@ worse — it fails fewer tests than main and passes 257 more.
 | `r108` README counts ×2 | **pass** | **fail** | **Improved** — now match the measured tree |
 | `phase27::a_re_run_is_distinguishable_in_the_ledger` | fail | pass | **Test-isolation fragility, not a regression** — see below |
 
-### 7.1 The one difference that is not pre-existing
+### 7.1 `phase27` — a correction to what this report first said
 
-`test_phase27_job_retry.py::test_a_re_run_is_distinguishable_in_the_ledger` fails
-only in a full run, and only on this branch. It passes in isolation on **both**
-branches, and it passes when run alongside its nearest neighbour. The mechanism is
-in the test, and it is demonstrated rather than guessed:
+`test_phase27_job_retry.py::test_a_re_run_is_distinguishable_in_the_ledger` failed
+once, in the V26.5 definitive full run, and it passes in isolation on both
+branches.
 
-- The test identifies "rows the retry added" with
-  `core.audit.recent(200)` — a fixed 200-row window (`audit.py:304`, `ORDER BY
-  created_at DESC LIMIT ?`) over the **shared, session-accumulating**
-  `action_logs` table.
-- Measured directly: with 605 rows in the table, `recent(200)` returns only the
-  newest 200, so any row written earlier is invisible.
-- This branch adds ~200 test modules' worth of audit writes. That is enough to
-  push the retry's own rows out of the window before they are read back.
+An earlier draft of this section explained it as the 200-row window losing the
+retry rows to accumulated history, and described that as demonstrated. **It was
+not demonstrated, and the explanation does not survive its own test.** Reproduced
+in an isolated home with 400 unrelated audit rows already present, the window
+still finds the retry rows:
 
-It is a latent isolation defect in a pre-existing test that this branch's size
-surfaced; the behaviour it asserts is not broken. It is **named, not fixed**:
-widening another test's window is a change with its own risk, and doing it inside
+```
+ROWS=403  NEW=1  WINDOW_MARKER=True  DIRECT_MARKER_ROWS=1
+```
+
+That result is unsurprising in hindsight: the retry rows are the newest rows
+when they are written, so a newest-N window contains them regardless of how much
+history precedes them. The window is a real fragility — the test does diff a
+fixed window rather than query by correlation key — but it is not what caused
+that failure, and claiming otherwise was a guess dressed as a finding.
+
+**What is actually known:** the failure occurred exactly once, in a ~500-second
+full run, and a subsequent full run of 3,696 tests did not reproduce it. The
+cause is therefore **not identified**. What the test does have, and does not use,
+is a durable correlation key: every retry row is written with
+`session_id = "retry:<job_id>"` (`orchestrator.py:1668`).
+
+The correct next step is to make the test query by that key rather than diff a
+window, which removes the fragility whatever this particular failure was. That
+change is **not made here**: it is a pre-existing test whose failure I could not
+reproduce, and editing it on a theory would replace a genuine unknown with a
+false certainty.
+
 this campaign would hide the underlying fragility instead of reporting it.
 
 
