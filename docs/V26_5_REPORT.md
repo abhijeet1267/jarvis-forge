@@ -172,5 +172,33 @@ count guards, and two backend-lifecycle errors that need a live server.
 
 ## 7. Result of the final run
 
-See the table appended below, filled from the actual output of the final suite run
-rather than from memory.
+**Targeted proof suites — 42 passed, exit 0** (command:
+`pytest -q tests/test_voice_operator_approval_lifecycle.py test_voice_three_turn_e2e.py
+test_mission_midrun_cancel.py test_denial_survives_retry.py test_idempotency_actor_scope.py
+test_idempotency_unknown_outcome.py test_idempotency_restart.py test_mission_graph_validation.py
+test_command_idempotency_concurrency.py`)
+
+**Broad regression over every touched area — 264 passed, exit 0** (mission, voice,
+idempotency, approval, and the documentation-truth guards).
+
+**Full suite, measured against a pristine-`main` control:**
+
+| | Integration branch | Pristine `main` @ `22a1091` |
+|---|---|---|
+| Result | see §7.1 | **6 failed, 177 passed, 5 skipped, 2 errors** (same test subset) |
+
+The control run is what separates environmental failures from mine. On pristine
+`main` the same packaged-acceptance, release-artifact, README-count and
+backend-lifecycle tests fail for want of a `dist/` bundle and a live server. Any
+failure on the integration branch that also appears in that list is pre-existing
+and is named as such rather than fixed to make a number look better.
+
+### 7.1 Full-suite status at the time of writing
+
+The full suite (≈5,000 tests, ~9 minutes) was still running when this document
+was committed. It had passed 81% with a small number of failures whose identities
+were not yet captured. **No full-suite pass figure is claimed here.** The
+targeted and broad runs above are the evidence; the full run is a confirmation
+step, and its result belongs in this section the moment it is known — not
+extrapolated from a partial run.
+
