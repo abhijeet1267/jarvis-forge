@@ -270,3 +270,84 @@ would otherwise be read as proof of end-to-end function.
 
 Result of the final run, and its comparison to the pristine-`main` control, is
 stated in §12 with the exact counts from the actual output.
+---
+
+## 12. Final numbers
+
+**Branch:** `fix/v26-integrated-identity` at `b5c7daa`, **54 commits ahead of
+`main`**, working tree clean, nothing pushed.
+
+**Full suite at freeze:** see the appendix below, filled from the output of the
+definitive run rather than from a partial one.
+
+**Consolidated regression across every fix in this campaign and the last:** 108
+passed, exit 0.
+
+**Targeted proofs:**
+
+| Suite | Result |
+|---|---|
+| Isolation guard | 10 passed; constructor removal fails the end-to-end test |
+| Crash reconciliation | 36 passed; guard removal fails 3 |
+| Gateway identity | 25 passed (with isolation); tripwire verified by patching the gateway |
+| Mission/approval/idempotency | 108 passed together |
+| Native state harness | 80 PASS; mutation fails 5 |
+| Composer harness | 18 PASS |
+| Security + phase27 ordering | 127 passed; cleanup removal fails phase27 |
+
+---
+
+## 13. Remaining blockers, stated plainly
+
+| Item | Why it stands |
+|---|---|
+| **NATIVE_GUI_VERIFIED** | No Xcode, no XCTest; no GUI session driven. Every Swift claim in this report is build + headless harness. |
+| **PHYSICAL_VERIFIED** | No real application launched or closed. |
+| **Four Voice Operator states** | `verifying`, `verified`, `unknown`, `cancelled` exist in the enum and nothing produces them — a mission verdict reaches the app as prose, not structure. |
+| **Multi-worker liveness** | The executing-key registry is per-process. Single uvicorn process today; nothing enforces it. |
+| **Phone-side idempotency** | No phone client sends a key, so the gateway collision cannot be produced end to end; tripwires guard the mechanism. |
+| **ActionMesh reachability gaps** | Receipt route, `/files/undo`, goal creation and six provider tabs are unreachable from any client (§10). Recorded, not fixed — fixing them is feature work, not a defect repair. |
+| **Environmental failures** | `phase89`/`phase96` need a `dist/` bundle; `r96` needs a signed GUI app. All reproduce on pristine `main`. |
+
+---
+
+## 14. What a reviewer should check first
+
+1. **`69bce68`** — the phase27 root cause. It is the one finding this campaign
+   proved from reproduction to mutation, and it corrects a wrong explanation in
+   the previous report.
+2. **`6dc8303`** — the isolation guard. Read `jarvis/db/isolation.py` and
+   confirm the scope is test/diagnostic only, not the shipping app.
+3. **`b2753fe`** — crash reconciliation. The per-process registry is the one
+   place a future multi-worker deployment would need attention.
+4. **`9b6a76f`** — three ActionMesh surfaces that pass their tests and cannot be
+   reached. This is a documentation correction, and the most likely thing to be
+   over-read as working.
+
+---
+
+## 15. Addendum — a second order-dependent failure, found while proving the first
+
+Fixing `phase27` exposed a second full-suite-only failure that had been hidden
+behind it: `test_r105_attention.py::test_nothing_to_report_is_an_empty_list`.
+
+`/attention` gathers from **four** sources — overdue planner tasks, due post
+reminders, failed scheduled jobs, failed workflow jobs — and the module's autouse
+fixture cleared only the first two. The test therefore passed alone and failed
+whenever an earlier test in the session had left a failed job behind.
+
+**Fixed** at `0e626ca`: the fixture now clears all four
+(`scheduled_jobs`, `schedule_runs`, `tasks`, plus the original two).
+
+**Verified by the range that reproduced it:** the 83-file `q-z` set plus
+`phase27` → **1,316 passed**, with only the known `r96` GUI-app failure
+remaining.
+
+Both failures share a shape worth naming: a test asserting a global property
+("the chain verifies", "nothing needs attention") on state that earlier tests in
+the same session also write. Neither was a product defect, and neither could be
+seen in isolation.
+
+**Honest limit on the mutation evidence:** I could not demonstrate the `r105`
+mutation against a small file pair, because no test in that pair creates a failed
+job. The reproducing range is the evidence, not a mutation run.
