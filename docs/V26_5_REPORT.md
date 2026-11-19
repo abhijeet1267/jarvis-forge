@@ -206,4 +206,18 @@ were stale before this campaign; they now match the measured tree.
 **Targeted proof suites: 42 passed, exit 0.**
 **Broad regression over every touched area: 264 passed, exit 0.**
 
+### 7.1 Native harnesses, re-run on this branch
+
+| Harness | Result |
+|---|---|
+| `run_idempotency_key_check.sh` | **exit 0** — every check passed, driving the real `ConversationService`/`APIClient` against a stub backend |
+| `voice_operator_composer_check.swift` (compiled with its source) | **exit 0 — 18/18 PASS** |
+| `swift build --package-path macos/Vantage` | **exit 0 — Build complete** |
+| `r85` macOS screen-model guard | **19 passed** after the Activity-view fix |
+
+The composer check needs its source file compiled alongside it and a `main.swift`
+name for top-level expressions; that is an invocation detail of the harness, not a
+change in behaviour. Run that way, all 18 assertions pass.
+
+
 
