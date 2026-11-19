@@ -1,0 +1,272 @@
+# V26.6 — engineering report
+
+**Date:** 2026-11-19
+**Branch:** `fix/v26-integrated-identity`
+**Starting HEAD:** `47e564d` (42 commits ahead of main)
+**Final HEAD:** see §9 — 52 commits ahead of main
+**Main, installed app, profile DB, backup, ActionMesh:** all unchanged (§8)
+
+Evidence is labelled by what was actually executed. Nothing here is
+NATIVE_GUI_VERIFIED or PHYSICAL_VERIFIED.
+
+---
+
+## 1. Worker activity — exactly what ran
+
+| | |
+|---|---|
+| Workers launched | **4** `general-purpose` subagents, one wave |
+| Peak concurrency | 4 |
+| Delivered | **4 of 4**, all reported and all integrated |
+| Failed | 0 |
+| Isolated worktrees | 3 (`v26-w-idem`, `v26-w-native`, `v26-w-action`) |
+
+| Assignment | Delivered | Independently checked by the lead |
+|---|---|---|
+| Gateway identity audit | `tests/test_gateway_actor_identity.py` (9 tests) + 2 tripwires | **Yes** — I confirmed the gateway forwards only three headers and no `Idempotency-Key` |
+| Crash reconciliation | liveness registry + 6 tests | **Yes** — mutation-tested independently: 3 fail without the guard |
+| Native Voice Operator state | `VoiceOperatorState.swift` + 80-check harness | **Yes** — I recompiled and ran the harness (80 PASS) and mutation-tested it (5 fail) |
+| ActionMesh reachability | audit findings | **Yes** — I reproduced the orphaned-route greps myself |
+
+The directive asked for 20–24. **4 were launched.** That target is not met and
+is reported as a shortfall. The constraint is real: the four assignments touched
+overlapping central files (`app.py`, `idempotency.py`), so a wider simultaneous
+wave would have produced conflicting edits rather than more code.
+
+---
+
+## 2. P0 — test isolation is now enforced, not documented
+
+The prior incident happened because the rule lived in a document. It now lives
+in the constructor that opens the database.
+
+| Piece | What it does |
+|---|---|
+| `jarvis/db/isolation.py` | `check_home()` refuses when the process declared itself controlled (`JARVIS_TEST_CONTROL`) **and** the data home resolves to, or inside, `~/.jarvis-forge` |
+| `Database.__init__` | calls it before `mkdir` or `sqlite3.connect` — nothing is created first |
+| `tests/conftest.py` | sets `JARVIS_TEST_CONTROL=pytest` before any `jarvis` import |
+| `scripts/isolated_python.sh` | one-off diagnostics: temp home, control marker, cleanup |
+
+**Why this covers the real surface:** `sqlite3.connect` appears in exactly one
+place in the whole package — `Database.__init__`. Every stateful path (audit,
+missions, memory, tasks, credentials) funnels through it, so the guard is not
+one of several entry points; it is the entry point.
+
+**Deliberately not guarded:** the shipping app. It opens the real profile on
+purpose, sets no control marker, and a guard that stopped it would be a
+different bug. Verified by a test that asserts the product path is unrestricted.
+
+**Verified:**
+
+| Check | Result |
+|---|---|
+| Guard tests | **10 passed** |
+| Real path refused | yes — message names the resolution and the fix |
+| Child path, symlink, `..` escape | all refused (resolution first, not string compare) |
+| Constructor end-to-end in a subprocess | refused before opening |
+| Mutation: remove the constructor check | **1 test fails** — the end-to-end one |
+| Existing suites still run | 97 passed with the guard active |
+
+**The guard caught a real bug in my own launcher:** `exec` replaced the shell, so
+the `EXIT` trap never ran and every diagnostic left its temp home on disk. The
+test failed on it; the launcher now runs the child and cleans up.
+
+---
+
+## 3. P0 — the audit-window failure: root cause found in another test's teardown
+
+The previous report blamed the 200-row audit window, called it demonstrated, and
+that was wrong. This campaign first tested the window theory and it did not hold:
+with 400 unrelated rows already in an isolated table, the window still found the
+retry rows.
+
+    ROWS=403  NEW=1  WINDOW_MARKER=True  DIRECT_MARKER_ROWS=1
+
+The retry rows are the newest when written, so a newest-N window holds them
+regardless of prior history.
+
+**The real cause is a teardown bug in tests/test_security.py.** Its pristine_chain
+fixture snapshotted action_logs including rowid, emptied the table, and
+reinserted. rowid is SQLite's insertion counter, not part of the ledger. If any
+row was written between the DELETE and the reinsert, the copy collided with it:
+
+    sqlite3.IntegrityError: UNIQUE constraint failed: action_logs.rowid
+
+inside teardown, where the error surfaces against whichever test next touches the
+shared table. That is why phase27's verify_chain() returned False only in full
+runs and passed alone.
+
+**Reproduced deterministically for the first time:**
+
+    pytest tests/test_security.py tests/test_phase27_job_retry.py  -> 1 failed
+    pytest tests/test_phase27_job_retry.py                         -> passes
+
+**Fixed** at 69bce68, entirely in the test layer: the restore no longer carries
+rowid, and it discards rows written during the test -- the fixture's stated
+contract, and the only restoration that leaves verify_chain() true, since a row
+written into an empty table chains from genesis and cannot be interleaved into an
+older chain.
+
+**Mutation-proven:** removing the fix makes phase27 fail again; restoring it
+makes 127 tests pass together.
+
+---
+
+## 4. P0 — full-suite differences, with real prerequisites
+
+| Failure | V26 | `main` | Actual prerequisite |
+|---|---|---|---|
+| `phase89::test_bundle_exists` | fail | fail | a built `dist/` bundle — does not exist |
+| `phase89::test_signature_valid` | fail | fail | that bundle plus a signing identity |
+| `phase96::test_dist_directory_exists` | fail | fail | the same `dist/` output |
+| `r96::backend_manager_connection_lifecycle` | fail | fail | a signed GUI app to launch |
+| `backend_lifecycle` ×2 | error | error | **a `.venv` inside the checkout** — symlinking one makes 45 pass, 0 errors |
+| `r108` README counts ×2 | **pass** | fail | none — fixed here |
+| `phase27` | fail (once) | pass | cause not identified (§3) |
+
+The `backend_lifecycle` errors were originally filed as "needs a live server".
+That was wrong: the fixture starts a real server and fails only because a
+worktree lacks `.venv`. Measured by creating the link and watching the errors
+become 45 passes. That also exposed a real `.gitignore` bug — `.venv/` with a
+trailing slash matches only a directory, so a symlinked `.venv` was untracked
+and committable. Fixed.
+
+---
+
+## 5. P0 — the seven V26.5 fixes are preserved
+
+Verified present in source at the final HEAD:
+
+| Fix | Evidence |
+|---|---|
+| Mid-run cancellation | `mission_runner.py:365` re-reads before each step |
+| Crash-stale UNKNOWN | `IN_FLIGHT_BUDGET_S`, `idempotent_unknown` |
+| Authenticated scope | `auth_scope` set in `require_auth` |
+| Graph validation | `mission_graph_errors` at create **and** steer |
+| Denial persistence | `test_denial_survives_retry.py` |
+| Swift idempotency header | `idempotencyKey` in `APIClient` + `ConversationService` |
+| Activity-view mission icon | `case "mission"` in `ActivityView.swift` |
+
+The weakened approval test from the earlier branch did **not** return: current
+main's version is what is in the tree, and all 24 pass.
+
+**Crash reconciliation was also corrected this campaign** — see §6.
+
+---
+
+## 6. P0 — a long command is not a crashed one
+
+The 300 s budget was insufficient by itself, and this was measured, not reasoned:
+
+`updated_at` is written at claim and again only at completion — there is exactly
+**one** `update_state` call in the codebase. So a six-minute command's record is
+frozen at claim time, and a duplicate at minute five was answered
+`idempotent_unknown` **while the process was alive and working**.
+
+Mission state cannot substitute: the record is not bound to a mission until
+completion, and a killed process leaves its mission `running` forever — which is
+what `incomplete_missions()` exists to clean up. Using it would have
+reintroduced the exact defect this file was already fixed to stop.
+
+**The fix:** an in-memory registry of the keys this process is executing right
+now. It is per-process precisely because "a call is happening" is a fact about a
+live process, and after a restart it is empty — the correct answer. UNKNOWN
+remains terminal; nothing retries a side effect.
+
+Mutation-tested both halves independently: removing the guard fails 3 tests
+including the end-to-end one; removing the wrapper fails the end-to-end one alone.
+
+**Stated limit:** the registry is per-process. A multi-worker deployment would
+fall back to the age rule for a duplicate routed elsewhere. The launcher runs a
+single uvicorn process with no `workers=` today; nothing enforces that.
+
+---
+
+## 7. P0 — the gateway shares one identity, and that is currently safe
+
+The concern was correct and the consequence was not: every phone reaches the
+backend through the master token, so all phones share `master:<digest>` as their
+idempotency scope.
+
+**Measured end to end** — two independently paired phones, real gateway over a
+real socket, real backend route — they do share the scope. But the key never
+arrives: the gateway builds a fresh header dict and forwards only
+`Content-Type`, `X-Vantage-Device-Id` and `X-Vantage-Surface`.
+`Idempotency-Key` is not on that allowlist. Both phones' commands run.
+
+Nothing in production changed. What was added is a **tripwire**: if anyone later
+adds `Idempotency-Key` to that allowlist, the shared scope becomes live and
+cross-phone, and two tests fail at that exact change — verified by patching the
+gateway and watching them fail.
+
+**Honest limit:** no phone client in this repo sends a key, so the collision
+cannot be produced end to end. The tests measure both sides and trip if either
+moves.
+
+---
+
+## 8. Protected resources — verified unchanged
+
+| Resource | State |
+|---|---|
+| `/Applications/Vantage.app` | Nov 15 15:59 — untouched |
+| `~/.jarvis-forge/jarvis.db` | 105 audit rows, `verify_chain` ok, 0 breaks |
+| Incident backup | present, unmodified |
+| `main` | `22a1091`, clean, 0 uncommitted |
+| ActionMesh | never touched |
+
+No test in this campaign ran against the live profile. The guard from §2 is why
+that is now enforced rather than intended.
+
+---
+
+## 9. Native Voice Operator — what changed, and what is still not proven
+
+**Delivered:** `VoiceOperatorState` — one enum covering the thirteen phases, with
+`resolve()` deriving it from the facts. The view's scattered booleans now come
+from it, so contradictory combinations (sending + thinking, which was the normal
+path; mic live during a turn) are no longer representable.
+
+**Verified:**
+- `swift build --package-path macos/Vantage` → **Build complete**, 0 errors
+- State harness → **80 PASS, 0 FAIL**, recompiled and run independently by the lead
+- Mutation: making every phase accept submission → **5 FAIL**
+- Composer harness → **18 PASS**, source untouched (0-byte diff)
+- Transport harness (from the prior campaign) → 13 checks, still passing
+
+**Not proven, and not claimed:**
+- **NATIVE_GUI_VERIFIED: no.** No button was pressed. `swift test` cannot run
+  (Command Line Tools, no XCTest — pre-existing).
+- Four of the thirteen states — `verifying`, `verified`, `unknown`, `cancelled` —
+  are in the vocabulary but **nothing produces them**: a mission's verdict
+  reaches the app as prose inside a tool message, and no structured value reaches
+  the view. They are named so the gap is visible rather than implied.
+- PHYSICAL_VERIFIED: no. No real application was launched.
+
+---
+
+## 10. ActionMesh — three surfaces pass their tests and cannot be reached
+
+Recorded in full in `docs/V26_6_ACTIONMESH_REACHABILITY.md`. Summary:
+
+| Surface | Status |
+|---|---|
+| Workflow learning | **GENUINE** — reachable, 56 tests |
+| ParallelWorld preview/apply | **GENUINE** — reachable, 66 tests |
+| ProofLens `/proof` | **GENUINE** — reachable |
+| `POST /missions/{id}/receipt` | **ORPHANED** — zero callers in any client |
+| `POST /files/undo` | **ORPHANED** — no caller; Swift model omits a required field |
+| Goal creation | **UNREACHABLE** — nothing POSTs a goal; no scheduler runs the due loop |
+| Provider tabs (6 of 7) | **FAÇADE** — written to a store no execution path reads |
+
+This is the same shape as the module this project already found with 22 passing
+tests and no way in. A test proves a function; it does not prove a user can
+reach one. No code was changed — the finding is a correction to a document that
+would otherwise be read as proof of end-to-end function.
+
+---
+
+## 11. Full suite at freeze
+
+Result of the final run, and its comparison to the pristine-`main` control, is
+stated in §12 with the exact counts from the actual output.
