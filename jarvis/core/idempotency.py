@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from ..logging_setup import get_logger
 
@@ -81,6 +83,60 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
 #: "unknown" invites a human to check, while calling dead work "in progress"
 #: strands it forever.
 IN_FLIGHT_BUDGET_S: float = 300.0
+
+#: Keys this process is executing at this instant, keyed by ``(scope, key)``.
+#:
+#: Wall-clock age answers "how long since anything was recorded", which is not
+#: the same question as "is the owner alive". The record's ``updated_at`` is
+#: written once at claim and again only when the command finishes, so a
+#: legitimately long execution (a coding agent, a browser flow, a large file
+#: operation) is indistinguishable from a crash by age alone and would be
+#: reported UNKNOWN while it is still working. This registry is the live half of
+#: the answer: an entry exists exactly while this process is inside the
+#: execution for that key, and it is removed in a ``finally`` so no code path
+#: can leave one behind. It is deliberately in memory, for the same reason
+#: ``ControlTower`` keeps ``in_flight`` in memory: "a call is happening now" is
+#: a fact about a live process, which after a restart is false by construction
+#: -- and a false "in progress" is what strands work forever. A duplicate that
+#: finds no entry falls through to the age rule, which still reports a crashed
+#: record as UNKNOWN.
+_EXECUTING: Dict[Tuple[str, str], int] = {}
+_EXECUTING_LOCK = threading.Lock()
+
+
+@contextmanager
+def execution_in_progress(scope: str, key: str) -> Iterator[None]:
+    """Declare that this process owns the execution of ``(scope, key)`` now.
+
+    Re-entrant by depth, so a caller cannot remove an entry it did not add.
+    The entry is always removed on exit, including on cancellation or an
+    exception -- a registry that leaked would report dead work as in progress,
+    which is the failure this module exists to avoid.
+    """
+    ident = (str(scope), str(key))
+    with _EXECUTING_LOCK:
+        _EXECUTING[ident] = _EXECUTING.get(ident, 0) + 1
+    try:
+        yield
+    finally:
+        with _EXECUTING_LOCK:
+            depth = _EXECUTING.get(ident, 0) - 1
+            if depth > 0:
+                _EXECUTING[ident] = depth
+            else:
+                _EXECUTING.pop(ident, None)
+
+
+def is_executing_here(scope: str, key: str) -> bool:
+    """Whether this process is inside the execution for ``(scope, key)`` right now.
+
+    A ``True`` here is proof of a live owner -- it is this process, mid-request.
+    It says nothing about another process, and after a restart it is ``False``
+    for every key, which is exactly what makes it safe to consult before the
+    age rule rather than after it.
+    """
+    with _EXECUTING_LOCK:
+        return _EXECUTING.get((str(scope), str(key)), 0) > 0
 
 
 def _age_seconds(timestamp: str) -> float:

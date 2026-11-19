@@ -1157,12 +1157,36 @@ async def command(body: CommandBody, _: None = Protected,
             # exists -- measured: a record left at `executing` two hours earlier
             # still answered "still in progress".
             #
-            # A record older than the in-flight budget is therefore reported as
-            # UNKNOWN, never retried. Retrying is the one thing that must not
-            # happen: the effect may already have landed.
-            from ..core.idempotency import IN_FLIGHT_BUDGET_S, _age_seconds
+            # Age alone cannot tell them apart either. `updated_at` is written
+            # at claim and again only when the command finishes, so a
+            # legitimately long execution (six minutes of coding agent or
+            # browser work) is frozen at claim time and would be called UNKNOWN
+            # from minute five while its process is alive and working.
+            #
+            # A mission id cannot stand in for a clock here: the record is bound
+            # to its mission only at completion (the `update_state` below), so a
+            # record in this branch has no mission to look up. And mission state
+            # is not liveness in any case -- a killed process leaves its mission
+            # `running` forever (that is why `incomplete_missions` exists), so a
+            # non-terminal mission would answer "in progress" for dead work,
+            # which is the defect this file was fixed to stop reporting.
+            #
+            # What is proof of life: this process recording the keys it is
+            # inside at this instant (see `execution_in_progress`). An entry
+            # there is this very process, mid-request -- live, working, and
+            # cheap to check. It is in memory precisely because it is a fact
+            # about a running process; after a restart it is empty, which is the
+            # correct answer for a record whose owner is gone.
+            #
+            # So: a record past the in-flight budget with no live owner is
+            # reported as UNKNOWN, never retried. Retrying is the one thing
+            # that must not happen: the effect may already have landed.
+            from ..core.idempotency import (
+                IN_FLIGHT_BUDGET_S, _age_seconds, is_executing_here,
+            )
 
-            if _age_seconds(existing.updated_at) > IN_FLIGHT_BUDGET_S:
+            if not is_executing_here(scope, idem_key) and \
+                    _age_seconds(existing.updated_at) > IN_FLIGHT_BUDGET_S:
                 return CommandResponse(
                     session_id=body.session_id or "",
                     reply=("This command was accepted but its outcome is "
@@ -1180,16 +1204,26 @@ async def command(body: CommandBody, _: None = Protected,
                 intent="idempotent_in_flight",
             )
 
-    response = await core.handle(request_model)
-
     if idem_key:
-        try:
-            store.update_state(scope, idem_key, "completed",
-                               mission_id=response.mission_id or "")
-        except Exception:
-            # The command already ran; a bookkeeping failure must not turn a
-            # completed action into an error the person sees.
-            log.info("idempotency: could not record the final state")
+        # Declare this process the live owner for the whole execution window --
+        # planning, execution and the final bookkeeping -- so a duplicate that
+        # arrives while the command is still running is answered from evidence
+        # of life rather than from a timestamp frozen until the end. The entry
+        # is removed in a `finally` inside the context manager, so an exception
+        # or a cancellation cannot leave the record looking owned.
+        from ..core.idempotency import execution_in_progress
+
+        with execution_in_progress(scope, idem_key):
+            response = await core.handle(request_model)
+            try:
+                store.update_state(scope, idem_key, "completed",
+                                   mission_id=response.mission_id or "")
+            except Exception:
+                # The command already ran; a bookkeeping failure must not turn a
+                # completed action into an error the person sees.
+                log.info("idempotency: could not record the final state")
+    else:
+        response = await core.handle(request_model)
     return response
 
 
