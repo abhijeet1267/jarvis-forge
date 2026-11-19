@@ -9,6 +9,9 @@
 
 # --- Python -----------------------------------------------------------------
 .venv/
+# A worktree may symlink .venv to the shared one; a trailing slash matches
+# only a directory, so the link showed up as untracked and could be committed.
+.venv
 venv/
 env/
 __pycache__/
