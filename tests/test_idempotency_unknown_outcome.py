@@ -26,7 +26,7 @@ from jarvis.core.idempotency import (
     fingerprint_request,
 )
 from jarvis.db.database import get_db
-from tests.conftest import AUTH_HEADERS
+from tests.conftest import AUTH_HEADERS, TEST_TOKEN
 
 
 @pytest.fixture
@@ -35,7 +35,18 @@ def client():
 
 
 def _seed(scope: str, key: str, text: str, session: str, *, age: str) -> None:
-    """Write a record as a crashed process would have left it."""
+    """Write a record as a crashed process would have left it.
+
+    ``scope`` must be the credential-derived scope the route uses; for the
+    master-token client the conftest authenticates with, that is the digest of
+    ``TEST_TOKEN``. Deriving it here rather than hardcoding ``laptop_main`` keeps
+    this test honest when the scope contract changes: a wrong scope would make
+    the route miss the seeded record and the test would silently stop exercising
+    the crashed-request path.
+    """
+    import importlib
+
+    api_module = importlib.import_module("jarvis.api.app")
     store = IdempotencyStore(get_db())
     fingerprint = fingerprint_request(
         {"text": text, "source": "text", "session_id": session})
@@ -48,13 +59,21 @@ def _seed(scope: str, key: str, text: str, session: str, *, age: str) -> None:
         )
 
 
+def _master_scope() -> str:
+    """The idempotency scope a master-token caller gets."""
+    import importlib
+
+    api_module = importlib.import_module("jarvis.api.app")
+    return "master:" + api_module._token_digest(TEST_TOKEN)
+
+
 def _post(client, key: str, text: str, session: str):
     return client.post("/command", headers={"Idempotency-Key": key},
                        json={"text": text, "source": "text", "session_id": session})
 
 
 def test_a_record_older_than_the_budget_reports_unknown(client):
-    _seed("laptop_main", "stale-1", "open Calculator", "stale-sess", age="-2 hours")
+    _seed(_master_scope(), "stale-1", "open Calculator", "stale-sess", age="-2 hours")
     response = _post(client, "stale-1", "open Calculator", "stale-sess")
 
     assert response.status_code == 200, response.text
@@ -66,7 +85,7 @@ def test_a_record_older_than_the_budget_reports_unknown(client):
 
 def test_a_stale_record_is_never_executed_again(client):
     """The whole point: unknown means unknown, not "run it and see"."""
-    _seed("laptop_main", "stale-2", "open Calculator", "stale-sess-2", age="-2 hours")
+    _seed(_master_scope(), "stale-2", "open Calculator", "stale-sess-2", age="-2 hours")
     body = _post(client, "stale-2", "open Calculator", "stale-sess-2").json()
 
     assert body.get("mission_id", "") == "", (
@@ -77,7 +96,7 @@ def test_a_stale_record_is_never_executed_again(client):
 
 def test_a_fresh_record_still_says_in_progress(client):
     """The negative half: live work must not be mislabelled as unknown."""
-    _seed("laptop_main", "fresh-1", "open Calculator", "fresh-sess", age="-1 seconds")
+    _seed(_master_scope(), "fresh-1", "open Calculator", "fresh-sess", age="-1 seconds")
     body = _post(client, "fresh-1", "open Calculator", "fresh-sess").json()
 
     assert body["intent"] == "idempotent_in_flight", (

@@ -539,6 +539,10 @@ async def require_auth(request: Request) -> None:
     """Dependency that enforces the API token on protected routes."""
     settings = get_settings()
     if not settings.auth_enabled:
+        # Auth off is a deliberate local-development mode. There is no
+        # authenticated identity to expose, and the routes that need one fall
+        # back to the unauthenticated scope.
+        request.state.auth_scope = ""
         return
 
     presented = _presented_credential(request)
@@ -553,11 +557,32 @@ async def require_auth(request: Request) -> None:
         surface = record[1] if len(record) > 1 else ""
         if not _path_allowed(surface, request.url.path):
             _refuse_outside_surface(surface, request.url.path, presented)
+        # The scope an idempotency key belongs to must be the actor the backend
+        # actually authenticated -- never a header or body field the caller can
+        # set. The token is that identity: two actors cannot present the same
+        # token, and a caller cannot present a token it does not hold. A digest,
+        # not the token itself, so this value is safe to log or return.
+        request.state.auth_scope = "session:" + _token_digest(presented)
         return
 
     if not get_token_store().verify(presented):
         log.info("rejected unauthenticated request", extra_fields={"path": request.url.path})
         raise HTTPException(status_code=401, detail="Missing or invalid API token.")
+
+    # The master token: the local operator. One identity, whichever route it
+    # reaches, so its idempotency scope is stable across surfaces.
+    request.state.auth_scope = "master:" + _token_digest(presented)
+
+
+def _token_digest(token: str) -> str:
+    """A short, non-reversible identifier for a credential.
+
+    Used only to scope a record to its actor. Deliberately not the token: this
+    value is stored in the idempotency table and may appear in a log line.
+    """
+    import hashlib
+
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()[:32]
 
 
 def _refuse_outside_surface(surface: str, path: str, token: str) -> None:
@@ -1088,7 +1113,19 @@ async def command(body: CommandBody, _: None = Protected,
         if store is None:
             store = IdempotencyStore(core.db)
             core._idempotency = store
-        scope = str(device_id or "laptop_main")
+        # The scope is the *authenticated* actor, set by require_auth. It is not
+        # `device_id`: that value comes from `X-Vantage-Device-Id`, which the
+        # companion gateway forwards straight from the client, so any caller
+        # could choose it. Measured: a caller sending another actor's device id
+        # plus that actor's key either had its own command refused as a 409
+        # ("already used") or read the other actor's stored record. A scope a
+        # caller can name is not a scope.
+        scope = str(getattr(request.state, "auth_scope", "") or "")
+        if not scope:
+            # Auth disabled (local development) leaves no authenticated actor.
+            # Fall back to the device id so deduplication still works there, but
+            # this path only exists when the operator turned authentication off.
+            scope = str(device_id or "local")
         fingerprint = fingerprint_request(
             {"text": body.text, "source": body.source,
              "session_id": body.session_id or ""})

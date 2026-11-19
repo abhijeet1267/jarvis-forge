@@ -63,6 +63,14 @@ final class ConversationService: ObservableObject {
 
     private let api: APIClient
 
+    /// The key bound to the last `/command` submission that has not completed.
+    ///
+    /// A retry of *that* submission reuses this key, so the backend can tell
+    /// the retry from new work and refuse to run the side effect twice. It is
+    /// cleared on success and on a new conversation, and a new Send never
+    /// reuses it — see `CommandIdempotency.submission`.
+    private var pendingSubmission: CommandSubmission?
+
     /// How long a turn may take before it is called a timeout.
     ///
     /// The server's own budget for a conversation turn is 30 seconds, and the
@@ -400,6 +408,15 @@ final class ConversationService: ObservableObject {
             sessionId: conversation.outgoingSessionID
         )
 
+        // One key per logical submission. `send` is a new submission and always
+        // mints a new key; `retry` reuses the key of the submission it is
+        // retrying, so a request that may already have reached the backend is
+        // deduplicated there instead of running its side effect twice.
+        let submission = appendUserTurn
+            ? CommandIdempotency.newSubmission(trimmed)
+            : CommandIdempotency.retry(of: trimmed, pending: pendingSubmission)
+        pendingSubmission = submission
+
         do {
             let response: APIModels.CommandResponse = try await withTimeout(timeout) {
                 // The turn gets its own transport timeout. The client's default
@@ -407,8 +424,13 @@ final class ConversationService: ObservableObject {
                 // model turn off mid-answer -- the backend's own chat budget is
                 // 30s, so anything above that is the provider being slow, which
                 // the timeout path below reports in words.
-                try await self.api.post("/command", body: request, timeout: self.timeout)
+                try await self.api.post("/command", body: request,
+                                        timeout: self.timeout,
+                                        idempotencyKey: submission.key)
             }
+            // This submission completed; a later retry or re-send is new work
+            // and must not reuse its key.
+            pendingSubmission = nil
             // Adopt the session the server used, so the next turn joins this
             // conversation. The server mints one when the request did not
             // carry a session, which is the first turn of a new conversation.
@@ -476,6 +498,9 @@ final class ConversationService: ObservableObject {
         conversation.startNewConversation()
         lastError = nil
         lastPrompt = ""
+        // A submission left un-answered belongs to the old conversation. A
+        // later send with the same words is new work, not a retry of it.
+        pendingSubmission = nil
         // A plan parked in the old conversation belongs to it. Carrying it into
         // a fresh transcript would offer an approval with no visible plan above
         // it; the mission itself stays parked in Mission Control either way.
@@ -599,6 +624,58 @@ final class ConversationService: ObservableObject {
 /// behind it is slow. The person reading the transcript needs to be pointed at
 /// the provider, not at the backend.
 struct TurnTimeout: Error {}
+
+/// One logical `/command` submission, and the key that identifies it.
+///
+/// The backend deduplicates on `Idempotency-Key` (see `jarvis/core/idempotency.py`):
+/// a repeat of the same key with the same content is answered from the first
+/// attempt's record instead of running again, and the same key with *different*
+/// content is a 409. That constrains the client to exactly one correct shape:
+///
+/// - a key is minted **once per user Send**, so a new submission is new work;
+/// - the key travels with the submission, so a retry of that same submission
+///   (a timeout, a dropped connection) reuses it and is deduplicated;
+/// - a *different* text never reuses a key — the backend would answer 409 for
+///   a stale id, which would be a user-visible error for no reason.
+///
+/// This lives here, as plain values, because it is the rule that decides
+/// whether a duplicate runs twice; the service calls these functions rather
+/// than restating them, and `IntegrationHarness/idempotency_key_check.swift`
+/// executes them without a GUI.
+struct CommandSubmission: Equatable {
+    /// The text this key was minted for. A retry of different text must not
+    /// reuse the key.
+    let text: String
+    /// The value sent as `Idempotency-Key`.
+    let key: String
+}
+
+enum CommandIdempotency {
+
+    /// A key for a submission the person has just made.
+    ///
+    /// A fresh UUID every time: two identical Sends are two submissions, and
+    /// it is the *retry* path — not this one — that must be deduplicated.
+    static func newSubmission(_ text: String,
+                              makeKey: () -> String = { UUID().uuidString }) -> CommandSubmission {
+        CommandSubmission(text: text, key: makeKey())
+    }
+
+    /// The submission to send when retrying `text`.
+    ///
+    /// Reuses `pending`'s key only when it belongs to the same text; otherwise
+    /// mints a new one. The mismatch case is real: `retry()` re-sends
+    /// `lastPrompt`, which `turn` overwrites on every send, so a stale pending
+    /// submission can only appear if that invariant is broken — and then a 409
+    /// from the backend would be a worse outcome than a fresh key.
+    static func retry(of text: String, pending: CommandSubmission?,
+                      makeKey: () -> String = { UUID().uuidString }) -> CommandSubmission {
+        if let pending, pending.text == text {
+            return pending
+        }
+        return newSubmission(text, makeKey: makeKey)
+    }
+}
 
 /// A desktop plan that is parked, waiting for the person to answer it.
 ///

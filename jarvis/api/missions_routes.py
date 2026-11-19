@@ -208,6 +208,15 @@ def build_router(require_auth) -> APIRouter:
                 steps=list(body.get("steps") or []),
                 intent=intent,
             )
+        except MissionGraphError as exc:
+            # A plan whose dependencies cannot be satisfied would only strand a
+            # step at execution time. It is refused here, before anything is
+            # stored, with every problem named so the caller can fix the plan.
+            raise HTTPException(status_code=422, detail={
+                "error": "invalid_plan_graph",
+                "message": str(exc),
+                "errors": exc.errors,
+            })
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
         return _dump(mission)

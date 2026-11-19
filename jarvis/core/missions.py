@@ -241,6 +241,26 @@ class Mission:
             return "partial" if counts["verified"] else "unknown"
         return "verified"
 
+    # -- plan graph ---------------------------------------------------------
+    def graph_errors(self) -> List[Dict[str, Any]]:
+        """Why this plan's dependency graph cannot be executed, or ``[]``.
+
+        Computed from the stored steps, never cached and never repaired: a
+        mission recorded before creation-time validation existed is reported
+        with the graph it actually has. Nothing here rewrites the row.
+        """
+        return mission_graph_errors(self.steps)
+
+    def validate_graph(self) -> None:
+        """Raise `MissionGraphError` unless every step can become eligible.
+
+        Used by callers that must not execute a malformed plan; a mission that
+        merely loads is not rejected, so old records still read back.
+        """
+        errors = mission_graph_errors(self.steps)
+        if errors:
+            raise MissionGraphError(errors)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "mission_id": self.mission_id,
@@ -261,11 +281,173 @@ class Mission:
             "is_terminal": self.is_terminal,
             "condition_summary": self.condition_summary(),
             "verdict": self.verdict(),
+            # Read-only diagnosis of the stored plan, so an operator can see a
+            # legacy mission whose graph cannot run without anything being
+            # rewritten. An empty list is the normal case.
+            "graph_errors": self.graph_errors(),
         }
 
 
 class MissionTransitionError(ValueError):
     """An illegal state transition. Raised, never silently ignored."""
+
+
+class MissionGraphError(ValueError):
+    """A plan whose dependency graph cannot be executed as written.
+
+    Carries the structured errors so a route can report every problem at once
+    instead of the first one it hit. ``errors`` is a list of dicts with
+    ``step_id`` and ``reason``; ``str(exc)`` joins them for logs and for the
+    ``detail`` of a 4xx.
+    """
+
+    def __init__(self, errors: List[Dict[str, Any]]) -> None:
+        self.errors = list(errors or [])
+        super().__init__("; ".join(
+            f"step {e.get('step_id', '?')}: {e.get('reason', '')}"
+            for e in self.errors) or "the plan's dependency graph is invalid")
+
+
+def mission_graph_errors(steps: List[Any]) -> List[Dict[str, Any]]:
+    """Every way these steps cannot form an executable dependency graph.
+
+    The checks:
+
+    * **Duplicate step ids.** Two steps sharing an id make every reference to it
+      ambiguous and make a step's recorded status unattributable.
+    * **Empty step ids.** A blank id cannot be depended on or reported.
+    * **A dependency naming no step in the plan.** The step would stay
+      ``pending`` forever; ``scheduler.ready_steps`` treats an unknown id as
+      permanently unfinished.
+    * **A step depending on itself.** It can never become eligible.
+    * **A dependency cycle.** Every step in the cycle is permanently ineligible.
+
+    A step may depend on an id that appears *later* in the list; declaration
+    order is not execution order, so that is not an error. Only a genuinely
+    unexecutable graph is refused.
+
+    **Finished steps are exempt from the eligibility checks.** A step that is
+    ``done``, ``failed`` or ``skipped`` does not need to become eligible again,
+    and a dependency on it is satisfied (the scheduler treats those three as
+    finished). This is what keeps a legacy record readable and loadable: a
+    malformed edge that involved work which already ran is an oddity in the
+    record, not a reason to call a finished mission invalid. A malformed edge
+    that still blocks a *pending* step is reported, because that step really
+    cannot run. Creation passes only pending steps, so every malformed shape is
+    caught there.
+
+    The input is anything with ``step_id``, ``depends_on`` and optionally
+    ``status`` (a `MissionStep` or a dict's step), so the same function serves
+    creation, steering, and the read-only diagnosis on a loaded mission.
+    """
+    def _field(step: Any, name: str, default: Any) -> Any:
+        if isinstance(step, dict):
+            return step.get(name, default)
+        return getattr(step, name, default)
+
+    ids = [str(_field(step, "step_id", "") or "").strip() for step in steps]
+    statuses = [str(_field(step, "status", "pending") or "pending")
+                for step in steps]
+    finished_ids = {step_id for step_id, status in zip(ids, statuses)
+                    if step_id and status in ("done", "failed", "skipped")}
+    errors: List[Dict[str, Any]] = []
+
+    seen: set = set()
+    duplicates: List[str] = []
+    for index, step_id in enumerate(ids):
+        if not step_id:
+            errors.append({"step_id": "", "reason":
+                           f"step {index + 1} has an empty id, which cannot be "
+                           "depended on or reported"})
+            continue
+        if step_id in seen and step_id not in duplicates:
+            duplicates.append(step_id)
+        seen.add(step_id)
+    for step_id in duplicates:
+        errors.append({"step_id": step_id, "reason": (
+            f"step id {step_id!r} appears more than once; ids must be unique "
+            "so a step's status and dependencies name exactly one step")})
+
+    # A duplicate id makes the graph ambiguous; further per-step checks on it
+    # would report noise. Keep the duplicate error and check the rest.
+    known = set(ids) - {""}
+    # Which declared ids are finished. A dependency on a finished step is
+    # satisfied (the scheduler treats done/failed/skipped as finished), so such
+    # an edge can never strand anything.
+    finished_ids = {step_id for step_id, status in zip(ids, statuses)
+                    if step_id and status in ("done", "failed", "skipped")}
+    dependencies: Dict[str, List[str]] = {}
+    for step, step_id, status in zip(steps, ids, statuses):
+        if not step_id:
+            continue
+        deps = [str(d) for d in (_field(step, "depends_on", None) or [])]
+        if step_id in duplicates:
+            continue
+        if status in ("done", "failed", "skipped"):
+            # It already ran (or is deliberately skipped); whether its own
+            # dependencies exist no longer decides anything.
+            continue
+        missing = [d for d in deps if d not in known]
+        self_ref = [d for d in deps if d == step_id]
+        if self_ref:
+            errors.append({"step_id": step_id, "reason":
+                           f"step {step_id} depends on itself, so it can never "
+                           "become eligible"})
+        for dep in missing:
+            label = repr(dep) if dep else "an empty id"
+            errors.append({"step_id": step_id, "reason":
+                           f"step {step_id} depends on {label}, which is not a "
+                           "step in this plan; it would stay pending forever"})
+        # Only an edge from this pending step to another still-pending step can
+        # form a cycle that matters; unknown and self edges were reported above
+        # and finished dependencies are already satisfied.
+        dependencies[step_id] = [
+            d for d in deps
+            if d in known and d != step_id and d not in finished_ids]
+
+    # Cycle detection over the edges that survived (unknown, self, and
+    # finished-dependency edges are already settled above). Kahn's algorithm:
+    # peel off steps whose dependencies are all satisfied; anything left over
+    # is in, or depends on, a cycle. O(V+E), no recursion.
+    in_degree = {step_id: len(deps) for step_id, deps in dependencies.items()}
+    dependents: Dict[str, List[str]] = {step_id: [] for step_id in dependencies}
+    for step_id, deps in dependencies.items():
+        for dep in deps:
+            dependents[dep].append(step_id)
+    ready = [step_id for step_id, count in in_degree.items() if count == 0]
+    resolved = 0
+    while ready:
+        step_id = ready.pop()
+        resolved += 1
+        for dependent in dependents[step_id]:
+            in_degree[dependent] -= 1
+            if in_degree[dependent] == 0:
+                ready.append(dependent)
+
+    if resolved != len(dependencies):
+        stranded = sorted(step_id for step_id, count in in_degree.items()
+                          if count > 0)
+        remaining = set(stranded)
+        # Every stranded step still has a dependency inside the stranded set,
+        # so walking dependencies from one must revisit a node; the closed
+        # walk contains the cycle a person needs to see.
+        walk = [stranded[0]]
+        seen_at = {stranded[0]: 0}
+        cycle = [stranded[0]]
+        while True:
+            nxt = next((dep for dep in dependencies[walk[-1]]
+                        if dep in remaining), None)
+            if nxt is None or nxt in seen_at:
+                if nxt is not None:
+                    cycle = walk[seen_at[nxt]:] + [nxt]
+                break
+            seen_at[nxt] = len(walk)
+            walk.append(nxt)
+        errors.append({"step_id": cycle[0], "reason": (
+            "dependency cycle: " + " -> ".join(cycle) +
+            "; these steps can never become eligible: " + ", ".join(stranded))})
+
+    return errors
 
 
 class MissionService:
@@ -328,6 +510,15 @@ class MissionService:
 
         if not mission.request:
             raise ValueError("a mission needs the request that created it")
+
+        # A malformed dependency graph must be refused here, before the row is
+        # written. Once stored it reaches execution, where the only defence is
+        # the run-time stranded-step guard -- which catches the problem late and
+        # only on the paths that have it. Nothing has been persisted yet, so a
+        # refusal leaves no partial mission behind.
+        errors = mission_graph_errors(mission.steps)
+        if errors:
+            raise MissionGraphError(errors)
 
         self._insert(mission, actor=actor)
         log.info("mission created", extra_fields={

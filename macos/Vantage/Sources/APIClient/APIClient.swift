@@ -67,10 +67,17 @@ final class APIClient: ObservableObject {
     ///   one call. Used by a conversation turn, which legitimately waits on a
     ///   model. Without it, a provider taking longer than 8 seconds is killed
     ///   by the transport before the turn's own 60s budget is consulted.
+    /// - Parameter idempotencyKey: Sent as `Idempotency-Key` so the backend can
+    ///   tell a retry from new work. Defaults to nil, which sends no header:
+    ///   only a route that opts in (today `/command`) should carry one, and
+    ///   adding it to every request would change routes that never asked for
+    ///   deduplication.
     func post<T: Decodable>(_ path: String, body: Encodable? = nil,
                             timeout: TimeInterval? = nil,
+                            idempotencyKey: String? = nil,
                             as type: T.Type = T.self) async throws -> T {
-        var req = try makeRequest(path: path, method: "POST", body: body)
+        var req = try makeRequest(path: path, method: "POST", body: body,
+                                  idempotencyKey: idempotencyKey)
         if let timeout { req.timeoutInterval = timeout }
         return try await perform(req, as: type)
     }
@@ -825,7 +832,8 @@ final class APIClient: ObservableObject {
     /// laptop, addressing the backend's own origin, so it says so.
     private var ownOrigin: String { baseURL }
 
-    private func makeRequest(path: String, method: String, body: Encodable? = nil) throws -> URLRequest {
+    private func makeRequest(path: String, method: String, body: Encodable? = nil,
+                             idempotencyKey: String? = nil) throws -> URLRequest {
         // Percent-encode the path so an id containing a space or non-ASCII
         // character cannot produce an invalid URL (URL(string:) would just
         // return nil -> invalidURL). Split any query string off first: its own
@@ -863,6 +871,13 @@ final class APIClient: ObservableObject {
         }
         if let tok = token, !tok.isEmpty {
             req.setValue(tok, forHTTPHeaderField: "X-JARVIS-Token")
+        }
+
+        // Opt-in, per call. An empty key is not a key: the backend trims and
+        // ignores it, and sending a blank header would only make a wire log
+        // suggest deduplication was asked for when it was not.
+        if let key = idempotencyKey, !key.isEmpty {
+            req.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         }
 
         if let body = body {

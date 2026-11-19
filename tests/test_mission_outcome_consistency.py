@@ -73,6 +73,45 @@ def _mission(service, *, conditions=None, steps):
     return service.create("consistency audit", conditions=conditions, steps=steps)
 
 
+def _legacy_mission(service, *, conditions=None, steps):
+    """A mission whose malformed graph is in the store, as an old record would be.
+
+    Creation now refuses a missing dependency, a cycle, a self-reference and a
+    duplicate step id (``MissionService.create`` -> ``mission_graph_errors``).
+    That is the right place to catch a *new* plan. But the run-time guard in
+    ``run_parallel`` still has to protect missions that were stored before that
+    validation existed -- the campaign's "old persisted mission with malformed
+    dependency metadata" case -- and a guard whose only test builds its subject
+    through the very validation that now blocks it is not tested at all.
+
+    So this writes the row the way the old code would have: a valid mission is
+    created first (so every other column and invariant holds), then its stored
+    ``steps`` are replaced with the malformed plan. Nothing else is touched.
+    """
+    seed = service.create("consistency audit (legacy)", conditions=conditions,
+                          steps=[{"title": "placeholder", "tool": "read_file"}])
+    import json as _json
+
+    stored = {s.step_id: s for s in seed.steps}
+    # Give the placeholder the ids the caller named so the row is coherent.
+    repaired = []
+    for raw in steps:
+        step_id = raw["step_id"]
+        base = stored.get("S1")
+        repaired.append({
+            "step_id": step_id,
+            "title": raw.get("title", step_id),
+            "tool": raw.get("tool", "read_file"),
+            "depends_on": list(raw.get("depends_on") or []),
+            "status": "pending",
+        })
+    service.db.execute(
+        "UPDATE missions SET steps = ? WHERE mission_id = ?",
+        (_json.dumps(repaired), seed.mission_id),
+    )
+    return service.get(seed.mission_id)
+
+
 def _shape(mission):
     """The four views that must agree, in one comparable dict."""
     return {
@@ -325,7 +364,7 @@ async def test_core_invariant_is_violated_by_parallel_runner(service):
     and the mission is reported ``completed`` with verdict ``verified`` while
     its only step never ran.
     """
-    mission = _mission(
+    mission = _legacy_mission(
         service,
         conditions=[{"statement": "the outcome holds", "verifier": "file absent"}],
         steps=[{"step_id": "S1", "title": "never eligible", "tool": "read_file",
@@ -443,7 +482,7 @@ async def test_a_dependency_cycle_cannot_settle_as_success(service):
     unfinished steps is a planning failure, and it must not fall through to
     verification and settle on a condition that happens to hold.
     """
-    mission = _mission(
+    mission = _legacy_mission(
         service,
         conditions=[{"statement": "the outcome holds", "verifier": "file absent"}],
         steps=[{"step_id": "S1", "title": "a", "tool": "read_file", "depends_on": ["S2"]},
