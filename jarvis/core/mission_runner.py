@@ -350,6 +350,24 @@ class MissionRunner:
             if step.status in ("done", "skipped"):
                 continue
 
+            # The guard above only covers a mission that was *already* terminal
+            # when this call started. A cancel that lands while the loop is
+            # between steps -- the ordinary case for a person pressing Stop --
+            # is a separate decision, and `mission.steps` is a snapshot taken
+            # before it. Re-read the mission before each step so a cancel
+            # arriving mid-run stops the steps that have not started yet.
+            #
+            # Without this, a cancelled mission executed every remaining step
+            # and only then raised "cancelled -> verifying is not a legal
+            # transition" -- that is, the error came after the side effects.
+            # Measured: cancel during S1 left executed=['S1','S2'] and both
+            # steps rewritten to "done" while the mission stayed cancelled.
+            current = self.service.get(mission_id)
+            if current is not None and MissionState(current.state) in (
+                    MissionState.CANCELLED, MissionState.COMPLETED,
+                    MissionState.FAILED, MissionState.PARTIALLY_COMPLETED):
+                return current
+
             # The intent recorded for the original request is a second,
             # independent refusal beside the permission engine: the engine asks
             # "may this tool be used at all", the intent asks "was this what
