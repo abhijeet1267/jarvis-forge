@@ -439,6 +439,11 @@ class CommandResponse(BaseModel):
     #: workflow correlation id with its own "a caller may not choose one" rule,
     #: and overloading it made that rule indistinguishable from this one.
     mission_id: str = ""
+    #: True only when the backend genuinely cannot say what happened -- a
+    #: deduplicated request whose original outcome was never recorded because
+    #: the process stopped. Distinct from a failure (which is known) and from
+    #: "still running" (which has a live owner).
+    unknown: bool = False
     model_used: str = "rules"
     duration_ms: int = 0
     created_at: datetime = Field(default_factory=utcnow)

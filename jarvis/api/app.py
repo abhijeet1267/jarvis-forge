@@ -1111,8 +1111,31 @@ async def command(body: CommandBody, _: None = Protected,
                     mission_id=existing.mission_id,
                     intent="idempotent_replay",
                 )
-            # Received but not yet bound to a mission: another request is in
-            # flight. Answer without executing.
+            # Received but not yet bound to a mission. Either another request
+            # really is in flight, or a previous process claimed this key and
+            # died before recording an outcome. The two look identical in the
+            # table, and they are not the same answer: one is "wait", the other
+            # is "I do not know what happened". Reporting the second as "still
+            # in progress" would be a claim about a process that no longer
+            # exists -- measured: a record left at `executing` two hours earlier
+            # still answered "still in progress".
+            #
+            # A record older than the in-flight budget is therefore reported as
+            # UNKNOWN, never retried. Retrying is the one thing that must not
+            # happen: the effect may already have landed.
+            from ..core.idempotency import IN_FLIGHT_BUDGET_S, _age_seconds
+
+            if _age_seconds(existing.updated_at) > IN_FLIGHT_BUDGET_S:
+                return CommandResponse(
+                    session_id=body.session_id or "",
+                    reply=("This command was accepted but its outcome is "
+                           "unknown -- the backend stopped before recording "
+                           "what happened. I did not run it again. Check the "
+                           "result yourself, or resend with a new key to "
+                           "deliberately repeat it."),
+                    intent="idempotent_unknown",
+                    unknown=True,
+                )
             return CommandResponse(
                 session_id=body.session_id or "",
                 reply=("That command was already submitted and is still in "

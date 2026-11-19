@@ -73,6 +73,32 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
 """
 
 
+#: How long a record may sit in a non-terminal state before it is treated as a
+#: crashed request rather than a live one. A command that has not recorded an
+#: outcome in this long has no owner: its process is gone, or it has hung, and
+#: either way the caller must be told UNKNOWN rather than "still in progress".
+#: Generous because the cost of guessing wrong is asymmetric -- calling live work
+#: "unknown" invites a human to check, while calling dead work "in progress"
+#: strands it forever.
+IN_FLIGHT_BUDGET_S: float = 300.0
+
+
+def _age_seconds(timestamp: str) -> float:
+    """Seconds since a stored ``datetime('now')`` string, or ``inf`` if unreadable.
+
+    Stored timestamps are SQLite's ``YYYY-MM-DD HH:MM:SS`` in UTC. An
+    unparseable value is treated as infinitely old: the safe reading of "I
+    cannot tell when this happened" is not "it must be fresh".
+    """
+    import datetime as _dt
+
+    try:
+        then = _dt.datetime.strptime(str(timestamp).strip(), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return float("inf")
+    return (_dt.datetime.utcnow() - then).total_seconds()
+
+
 @dataclass(frozen=True)
 class Record:
     """One stored idempotency binding."""
