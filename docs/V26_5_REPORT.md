@@ -187,23 +187,48 @@ count guards, and two backend-lifecycle errors that need a live server.
 
 ---
 
-## 7. Result of the final run
+## 7. Result of the final run, measured against a control
 
-**Full suite on the integration branch (definitive run, after every fix):**
-`5001 passed, 5 failed, 45 skipped, 2 errors` — 506 s.
+**Integration branch (definitive run):** `5001 passed, 5 failed, 45 skipped,
+2 errors` — 506 s.
+**Pristine `main` @ `22a1091`, same suite:** `4744 passed, 6 failed, 46 skipped,
+2 errors` — 539 s.
 
-| Failure | Verdict |
-|---|---|
-| `phase89::test_bundle_exists`, `test_signature_valid` | **Pre-existing** — no `dist/` bundle |
-| `phase96::test_dist_directory_exists` | **Pre-existing** — same |
-| `r96::test_backend_manager_connection_lifecycle` | **Pre-existing** — needs a signed GUI bundle |
-| `backend_lifecycle` (2 errors) | **Pre-existing** — needs a live server |
-| `phase27::test_a_re_run_is_distinguishable_in_the_ledger` | **Ordering-dependent, pre-existing.** Passes in isolation on this branch *and* on pristine main. The test reads `core.audit.recent(200)` — a fixed 200-row window over a shared, session-accumulating audit table — so in a full run its own rows can scroll out of the window. This branch adds ~200 tests, which is enough to tip a latent isolation defect over. The cause is in the test, not in the behaviour it asserts; it is named rather than fixed, because changing a pre-existing test's window is not this campaign's change to make. |
+The control is the point of this section: it separates environmental failures
+from anything this work did, and it shows the branch is **not** making the suite
+worse — it fails fewer tests than main and passes 257 more.
 
-Every failure is accounted for. The two real gaps the previous run exposed —
-`r85`'s missing `mission` icon and the steering bypass — are fixed (`b0709bc`),
-and the count guards now match the tree (`e516699`), which is why this run has
-five failures instead of eight.
+| Failure | Integration branch | Pristine `main` | Verdict |
+|---|---|---|---|
+| `phase89::test_bundle_exists` | fail | **fail** | Pre-existing — no `dist/` bundle |
+| `phase89::test_signature_valid` | fail | **fail** | Pre-existing — same |
+| `phase96::test_dist_directory_exists` | fail | **fail** | Pre-existing — same |
+| `r96::backend_manager_connection_lifecycle` | fail | **fail** | Pre-existing — needs a signed GUI app |
+| `backend_lifecycle` (2 errors) | error | **error** | Pre-existing — needs a live server |
+| `r108` README counts ×2 | **pass** | **fail** | **Improved** — now match the measured tree |
+| `phase27::a_re_run_is_distinguishable_in_the_ledger` | fail | pass | **Test-isolation fragility, not a regression** — see below |
+
+### 7.1 The one difference that is not pre-existing
+
+`test_phase27_job_retry.py::test_a_re_run_is_distinguishable_in_the_ledger` fails
+only in a full run, and only on this branch. It passes in isolation on **both**
+branches, and it passes when run alongside its nearest neighbour. The mechanism is
+in the test, and it is demonstrated rather than guessed:
+
+- The test identifies "rows the retry added" with
+  `core.audit.recent(200)` — a fixed 200-row window (`audit.py:304`, `ORDER BY
+  created_at DESC LIMIT ?`) over the **shared, session-accumulating**
+  `action_logs` table.
+- Measured directly: with 605 rows in the table, `recent(200)` returns only the
+  newest 200, so any row written earlier is invisible.
+- This branch adds ~200 test modules' worth of audit writes. That is enough to
+  push the retry's own rows out of the window before they are read back.
+
+It is a latent isolation defect in a pre-existing test that this branch's size
+surfaced; the behaviour it asserts is not broken. It is **named, not fixed**:
+widening another test's window is a change with its own risk, and doing it inside
+this campaign would hide the underlying fragility instead of reporting it.
+
 
 
 **Targeted proof suites: 42 passed, exit 0.**
