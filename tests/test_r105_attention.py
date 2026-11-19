@@ -17,10 +17,24 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _clean():
+    """Clear every source /attention reads, not just the two obvious ones.
+
+    /attention gathers from four places: overdue planner tasks, due post
+    reminders, failed scheduled jobs, and failed workflow jobs. Clearing only
+    vantage_tasks and post_drafts left the other two, so this module's
+    "nothing to report" test passed alone and failed whenever an earlier test in
+    the session had left a failed job behind -- a full-suite-only failure with no
+    defect behind it. Clearing all four makes the assertion mean what it says.
+    """
     from jarvis.db.database import get_db
+
     db = get_db()
     db.execute("DELETE FROM vantage_tasks")
     db.execute("DELETE FROM post_drafts")
+    db.execute("DELETE FROM scheduled_jobs")
+    db.execute("DELETE FROM schedule_runs")
+    # `failed_jobs` reads the task table, which is a fourth source.
+    db.execute("DELETE FROM tasks")
     yield
 
 
