@@ -52,7 +52,7 @@ still mutation-tested below.
 |---|---|
 | Workers launched | **4**, one parallel wave, all `general-purpose` |
 | Peak concurrency | 4 |
-| Delivered | 4 (3 completed and reported; 1 still running) |
+| Delivered | **4 of 4**, all reported and all integrated |
 | Failed | 0 |
 
 | Assignment | Delivered | Independently checked by the lead |
@@ -102,7 +102,7 @@ command"** (suppressing the victim's action) or **`intent=idempotent_replay`**
 (reading the victim's mission). Scope is now a digest of the authenticated
 credential, set by `require_auth`. Mutation-tested; 2 tests fail on the old line.
 
-### 3.4 Creation accepted malformed mission graphs — **fixed** `09ee051`
+### 3.4 Creation accepted malformed mission graphs — **fixed** `18212a8`, `b0709bc`
 
 A missing dependency, self-reference, cycle or duplicate step id reached execution
 and was caught only late. `MissionService.create` now refuses them before the row
@@ -114,6 +114,23 @@ diagnosis and nothing rewrites a stored mission.
 `grep -rn "Idempotency-Key" macos/` returned nothing, so the server protection
 never reached the real Voice Operator. The Swift transport now mints one key per
 Send and reuses it across a retry of that submission.
+
+### 3.6 Steering was a second bypass of the new validation — **fixed** `b0709bc`
+
+Fixing creation alone would have been a half-fix: `apply_revision` writes the same
+`steps` column, and it still accepted a revision with a missing dependency, a
+cycle or a duplicate id. That would have been stored and then stranded exactly
+like a bad fresh plan — the defect re-entering through a door the first fix did
+not cover. The steering path now validates before its UPDATE, so a refused
+revision leaves the stored mission on the plan it had.
+
+### 3.7 Mission-backed audit rows rendered with no meaning — **fixed** `b0709bc`
+
+Mission-backed commands record `result="mission"`. The Activity view had no icon
+for it, so every such row fell through to a neutral grey circle — the exact class
+of gap `test_r85` exists to catch, and it caught this one. Drawn now as a list
+marker rather than a tick: the verdict lives on the mission, and a tick would
+assert more than the row knows.
 
 ---
 
