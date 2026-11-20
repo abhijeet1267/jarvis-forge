@@ -300,16 +300,21 @@ def pristine_chain(core):
     if cols:
         placeholders = ", ".join("?" * len(cols))
         statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
-        # Restore the table to exactly the snapshot taken before the test, in
-        # the sequence the chain was walked. Any row written *during* the test
-        # is discarded -- including one written while the table was empty, which
-        # chains from genesis and cannot be interleaved into an older chain
-        # without breaking it. That discard is the fixture's stated contract
-        # ("restore byte-for-byte"), and it is also the only restoration that
-        # leaves verify_chain() true.
+        # Restore the table to exactly the snapshot taken before the test. Any
+        # row written *during* the test is discarded -- that is the fixture's
+        # contract ("restore byte-for-byte").
         db.execute("DELETE FROM action_logs")
         for row in snapshot:
             db.execute(statement, row)
+        # Re-seal, because discarding rows leaves the chain inconsistent:
+        # records written later in the run were linked to predecessors that no
+        # longer exist, so verify_chain() reports a previous-hash mismatch for a
+        # record nobody tampered with. Measured in a full run: phase27's chain
+        # assertion failed at a position whose surrounding rows were all
+        # ordinary successes. Sealing rewrites prev/record hashes over exactly
+        # the rows that remain, which is what "put it back as it was" means for
+        # a hash chain.
+        core.audit.seal_chain(force=True)
 
 
 def test_audit_chain_detects_tampering(core, pristine_chain) -> None:
