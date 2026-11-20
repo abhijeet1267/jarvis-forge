@@ -1993,6 +1993,69 @@ extension APIModels {
         let evidence_id: String?
     }
 
+    /// `GET /missions/{id}/receipt` — the portable Outcome Receipt.
+    ///
+    /// Every field mirrors `jarvis.core.proofgraph.outcome_receipt` one for one.
+    /// The receipt reports a *plan*, not a row count (`plan_revision` vs
+    /// `record_version`), and it admits citations it could not resolve
+    /// (`unresolvable_evidence`) instead of dropping them. Conditions here omit
+    /// the verifier that `MissionCondition.to_dict` carries — a receipt is a
+    /// record of what was observed, so nothing is invented to fill that gap.
+    struct MissionReceipt: Codable {
+        let receipt_version: Int
+        let mission_id: String
+        let objective: String
+        let request: String
+        let state: String
+        let verdict: String
+        let plan_revision: Int
+        let record_version: Int
+        let conditions: [ReceiptCondition]
+        let steps: [ReceiptStep]
+        let recovery_attempts: Int
+        let evidence_references: [ReceiptEvidenceReference]
+        let unresolvable_evidence: [String]
+        let evidence_integrity: String
+        /// The receipt's own statement of what it does not establish.
+        let honesty: String
+
+        var id: String { mission_id }
+    }
+
+    struct ReceiptCondition: Codable, Identifiable {
+        let condition_id: String
+        let statement: String
+        let status: String
+        /// What the observer saw, when it ran. Optional so a condition that was
+        /// never observed (the honest "unknown") still decodes.
+        let observation: String?
+        let evidence: [String]
+
+        var id: String { condition_id }
+    }
+
+    struct ReceiptStep: Codable, Identifiable {
+        let step_id: String
+        let title: String
+        /// Optional, as `MissionStep` already treats these two: a step the
+        /// planner left without a tool must not fail the whole receipt.
+        let tool: String?
+        let status: String
+        let detail: String?
+
+        var id: String { step_id }
+    }
+
+    struct ReceiptEvidenceReference: Codable, Identifiable {
+        /// The condition this observation was recorded against. The same
+        /// evidence can back more than one condition, so the pair is the id.
+        let condition_id: String
+        let evidence_id: String
+        let observation: String
+
+        var id: String { condition_id + ":" + evidence_id }
+    }
+
     // MARK: - ParallelWorld
 
     struct FileOperation: Codable, Hashable {

@@ -18,6 +18,12 @@ struct MissionControlView: View {
     @State private var missions: [APIModels.Mission] = []
     @State private var selected: APIModels.Mission?
     @State private var proof: APIModels.MissionProof?
+    @State private var receipt: APIModels.MissionReceipt?
+    /// Set only when the receipt read *failed*, so the panel can distinguish
+    /// "not asked for yet" from "asked and could not be read". Silence on a
+    /// failed read would read as a mission with no receipt.
+    @State private var receiptError: String?
+    @State private var receiptLoading = false
     @State private var isLoading = true
     @State private var errorMessage: String?
     /// The goal being composed. Creating a mission from here is the whole point
@@ -58,6 +64,10 @@ struct MissionControlView: View {
                                        isSelected: selected?.mission_id == mission.mission_id)
                                 .onTapGesture {
                                     selected = mission
+                                    // A receipt belongs to the mission it was
+                                    // read for; keeping the last one visible
+                                    // would attribute evidence to the wrong
+                                    // mission. loadProof clears it as well.
                                     Task { await loadProof(mission.mission_id) }
                                 }
                         }
@@ -66,7 +76,10 @@ struct MissionControlView: View {
 
                 if let mission = selected {
                     controls(for: mission)
-                    ProofLensPanel(mission: mission, proof: proof)
+                    ProofLensPanel(mission: mission, proof: proof,
+                                   receipt: receipt, receiptError: receiptError,
+                                   receiptLoading: receiptLoading,
+                                   loadReceipt: { await loadReceipt(mission.mission_id) })
                 }
             }
             .padding(V.Space.gutter)
@@ -90,10 +103,32 @@ struct MissionControlView: View {
 
     private func loadProof(_ missionID: String) async {
         proof = nil
+        // A receipt read answers a question about one mission; selecting a
+        // different one must not re-use it.
+        receipt = nil
+        receiptError = nil
         do {
             proof = try await api.get("/missions/\(missionID)/proof")
         } catch {
             proof = nil
+        }
+    }
+
+    /// Read the Outcome Receipt on demand.
+    ///
+    /// Not loaded with ProofLens because it is the exportable record, asked for
+    /// when a person wants it — a GET, so asking twice costs nothing and
+    /// changes nothing. A failure is reported as a failed read, never as a
+    /// mission that has no receipt.
+    private func loadReceipt(_ missionID: String) async {
+        receiptLoading = true
+        receiptError = nil
+        defer { receiptLoading = false }
+        do {
+            receipt = try await api.get("/missions/\(missionID)/receipt")
+        } catch {
+            receipt = nil
+            receiptError = error.localizedDescription
         }
     }
 
@@ -431,6 +466,10 @@ private struct VerdictBadge: View {
 private struct ProofLensPanel: View {
     let mission: APIModels.Mission
     let proof: APIModels.MissionProof?
+    let receipt: APIModels.MissionReceipt?
+    let receiptError: String?
+    let receiptLoading: Bool
+    let loadReceipt: () async -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.s) {
@@ -468,6 +507,181 @@ private struct ProofLensPanel: View {
                     .font(V.Font.caption)
                     .foregroundColor(V.textTertiary)
             }
+
+            receiptSection
+        }
+    }
+
+    /// The Outcome Receipt: an exportable record of the same evidence, plus
+    /// what each step did. It is read on request, not with ProofLens.
+    @ViewBuilder
+    private var receiptSection: some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            HStack(spacing: V.Space.s) {
+                Button(receiptLoading ? "Reading receipt…"
+                       : (receipt == nil ? "Show outcome receipt" : "Re-read receipt")) {
+                    Task { await loadReceipt() }
+                }
+                .buttonStyle(VPrimaryButtonStyle())
+                .disabled(receiptLoading)
+                Spacer()
+            }
+
+            if let error = receiptError {
+                Text("The receipt could not be read: \(error)")
+                    .font(V.Font.caption)
+                    .foregroundColor(V.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let receipt {
+                ReceiptPanel(receipt: receipt)
+            }
+        }
+        .padding(V.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V.surfaceAlt)
+        .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
+            .stroke(V.border, lineWidth: 1))
+    }
+}
+
+/// What the receipt says, field by field. Every line shown is a field the
+/// server sent; a field that is empty is omitted rather than given placeholder
+/// text, so a reviewer can tell what the receipt actually recorded.
+private struct ReceiptPanel: View {
+    let receipt: APIModels.MissionReceipt
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            HStack(spacing: V.Space.s) {
+                VerdictBadge(verdict: receipt.verdict)
+                Text("Plan revision \(receipt.plan_revision) · record v\(receipt.record_version)")
+                    .font(V.Font.caption)
+                    .foregroundColor(V.textTertiary)
+                Spacer()
+            }
+
+            if !receipt.objective.isEmpty {
+                Text(receipt.objective)
+                    .font(V.Font.cardTitle)
+                    .foregroundColor(V.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Step outcomes. A step ran is not a step succeeded, so the status
+            // is shown as the server wrote it.
+            if !receipt.steps.isEmpty {
+                Text("Steps").font(V.Font.label).foregroundColor(V.textSecondary)
+                ForEach(receipt.steps) { step in
+                    VStack(alignment: .leading, spacing: V.Space.xxs) {
+                        HStack(spacing: V.Space.xs) {
+                            Text(step.title.isEmpty ? step.step_id : step.title)
+                                .font(V.Font.body).foregroundColor(V.text)
+                            Spacer(minLength: V.Space.s)
+                            Text(step.status)
+                                .font(V.Font.mono)
+                                .foregroundColor(statusTone(step.status))
+                        }
+                        if let tool = step.tool, !tool.isEmpty {
+                            Text("tool: \(tool)")
+                                .font(V.Font.mono).foregroundColor(V.textTertiary)
+                        }
+                        if let detail = step.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(V.Font.caption)
+                                .foregroundColor(V.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(V.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(V.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: V.Radius.control))
+                }
+            }
+
+            // Conditions: what was asked, what was seen. An unknown stays
+            // labelled unknown — it is never rendered as a pass.
+            if !receipt.conditions.isEmpty {
+                Text("Conditions").font(V.Font.label).foregroundColor(V.textSecondary)
+                ForEach(receipt.conditions) { condition in
+                    VStack(alignment: .leading, spacing: V.Space.xxs) {
+                        Text(condition.statement)
+                            .font(V.Font.body).foregroundColor(V.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(condition.status)
+                            .font(V.Font.mono)
+                            .foregroundColor(statusTone(condition.status))
+                        if let observation = condition.observation, !observation.isEmpty {
+                            Text(observation)
+                                .font(V.Font.mono).foregroundColor(V.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if condition.status != "verified" {
+                            Text("No observation was recorded for this condition.")
+                                .font(V.Font.caption).foregroundColor(V.warning)
+                        }
+                        if !condition.evidence.isEmpty {
+                            Text("evidence: \(condition.evidence.joined(separator: ", "))")
+                                .font(V.Font.mono).foregroundColor(V.textTertiary)
+                        }
+                    }
+                    .padding(V.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(V.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: V.Radius.control))
+                }
+            }
+
+            if !receipt.evidence_references.isEmpty {
+                Text("Evidence references")
+                    .font(V.Font.label).foregroundColor(V.textSecondary)
+                ForEach(receipt.evidence_references) { ref in
+                    Text("\(ref.condition_id) · \(ref.evidence_id): \(ref.observation)")
+                        .font(V.Font.mono)
+                        .foregroundColor(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            // Citations the receipt could not resolve. Named, not hidden.
+            if !receipt.unresolvable_evidence.isEmpty {
+                Text("Evidence this receipt could not resolve: "
+                     + receipt.unresolvable_evidence.joined(separator: ", "))
+                    .font(V.Font.caption)
+                    .foregroundColor(V.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if receipt.recovery_attempts > 0 {
+                Text("Recovery attempts: \(receipt.recovery_attempts)")
+                    .font(V.Font.caption).foregroundColor(V.textSecondary)
+            }
+
+            // The verification statement and the receipt's own limits: the two
+            // sentences that say what this receipt does and does not establish.
+            if !receipt.evidence_integrity.isEmpty {
+                Text(receipt.evidence_integrity)
+                    .font(V.Font.caption)
+                    .foregroundColor(V.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !receipt.honesty.isEmpty {
+                Text(receipt.honesty)
+                    .font(V.Font.caption)
+                    .foregroundColor(V.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func statusTone(_ status: String) -> Color {
+        switch status {
+        case "verified", "done": return V.success
+        case "failed": return V.danger
+        case "unknown": return V.warning
+        default: return V.textSecondary
         }
     }
 }
