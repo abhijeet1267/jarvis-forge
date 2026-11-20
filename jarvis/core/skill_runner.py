@@ -114,6 +114,7 @@ async def run_skill(
     available_capabilities: Optional[List[str]] = None,
     allowed_scope: Optional[List[str]] = None,
     max_risk: Optional[int] = None,
+    confirmations=None,
 ) -> Dict[str, Any]:
     """Execute a stored skill and return what actually happened.
 
@@ -125,6 +126,11 @@ async def run_skill(
     Returns the mission id, verdict, mission payload and the skill's measured
     reliability after this run. A refusal (disabled skill, failed precondition,
     capability not available) raises `SkillRunError` before anything executes.
+
+    ``confirmations`` is the permission engine's own confirmation lookup, so a
+    resume carrying an id the engine has expired is refused rather than spent.
+    Optional because a test may drive the runner with a stand-in gate that has
+    no store behind it; production callers pass the engine's.
     """
     from .skills import SkillStore, validate_skill
 
@@ -196,7 +202,8 @@ async def run_skill(
     runner = MissionRunner(mission_service,
                            execute_step=execute_step,
                            permission=permission,
-                           leases=_leases_for(approval))
+                           leases=_leases_for(approval),
+                           confirmations=confirmations)
     result = await runner.run(
         mission.mission_id,
         verifiers=verifiers if verifiers is not None else default_verifiers,

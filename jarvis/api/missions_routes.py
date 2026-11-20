@@ -503,6 +503,9 @@ def build_router(require_auth) -> APIRouter:
             execute_step=_executor_factory(core),
             permission=_gate_factory(core),
             audit=_audit(),
+            # The engine's own record, so an id it has expired cannot resume
+            # a parked step. Matching the id on the step alone was not enough.
+            confirmations=core.policy.get_confirmation,
         )
         verifiers = _verifiers_from(body.get("verifiers") or {})
         try:

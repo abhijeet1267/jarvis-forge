@@ -195,6 +195,7 @@ async def run_as_mission(core: Any, request: Any, plan: Any) -> Optional[Any]:
         execute_step=_executor_factory(core),
         permission=_gate_factory(core, requested_surface=surface),
         audit=_audit(),
+        confirmations=core.policy.get_confirmation,
     )
     try:
         return await runner.run(mission.mission_id, verifiers=verifiers,
