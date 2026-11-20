@@ -394,3 +394,40 @@ disagreed and sealing left the chain still broken. Measured before the fix:
 fail — the first sealed before verifying, which rewrites every hash and hides the
 defect. The corrected version inspects break details before sealing, and
 reverting `verify_chain`'s ordering makes it fail.
+
+---
+
+## 17. V26.7 addendum — the isolation guard covered one of five writers
+
+The guard from §2 sat in `Database.__init__`. A worker audited every stateful
+path and measured, not inferred, that four other writers went around it:
+
+| Writer | Guarded by Database? | Measured |
+|---|---|---|
+| `Database` / `get_db()` | yes | refused correctly |
+| `setup_logging` (any `get_logger`) | **no** | wrote `jarvis.log` into the real profile |
+| `SkillStore` | **no** | wrote `skills.json` |
+| `GoalStore` | **no** | wrote `goals.json` |
+| `Journal`, `UndoStore`, pairing, TLS, design | **no** | same class |
+
+So a controlled process with `JARVIS_TEST_CONTROL` set and no `JARVIS_HOME` could
+still write into `~/.jarvis-forge` — the exact failure the guard exists to
+prevent, through paths it did not cover.
+
+**Fixed** at `9ecd75d`: the check moved to `Settings.ensure_dirs()`, the one call
+every writer goes through (database directory, log file, skill and goal stores,
+journal, pairing and TLS stores).
+
+Verified both directions:
+
+```
+controlled import, no JARVIS_HOME   -> ProfileIsolationError, nothing created
+product import, no control marker   -> works, creates its own home
+```
+
+Mutation-tested: removing the check fails 2 tests, including the end-to-end
+import one.
+
+**The lesson is about placement, not diligence.** Guarding the constructor that
+opens the database felt like guarding the choke point. It was one of five, and
+only an audit of every writer showed that.
