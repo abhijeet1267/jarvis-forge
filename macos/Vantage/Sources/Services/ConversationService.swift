@@ -43,6 +43,36 @@ final class ConversationService: ObservableObject {
     /// `isThinking` turn never claims a plan is executing.
     @Published private(set) var isExecutingApproval = false
 
+    /// The verdict the backend recorded for the mission the last turn belongs
+    /// to, when that turn produced one.
+    ///
+    /// `/command` answers with a mission *id* and no verdict — the record it
+    /// names is the thing that can say "verified", because the backend's own
+    /// Mission.verdict() reads the acceptance conditions. So the id is turned
+    /// into the record here, once, after the turn, and the verdict is kept.
+    ///
+    /// It is cleared at the start of every new turn and on a new conversation.
+    /// A verdict left standing would describe work the person has already
+    /// moved past. When the fetch fails, the value stays nil: the turn still
+    /// answered, and "the record could not be read" is not "the mission
+    /// failed".
+    @Published private(set) var lastMissionVerdict: String?
+
+    /// The state the same record carried (`completed`, `cancelled`, …).
+    ///
+    /// Kept beside the verdict rather than folded into it: a cancelled mission
+    /// can still carry a verdict computed from whatever conditions it had, and
+    /// "stopped" is the more specific thing to report.
+    @Published private(set) var lastMissionState: String?
+
+    /// Which turn the latest mission read belongs to.
+    ///
+    /// Bumped at the start of every turn. A read issued for an older turn
+    /// compares against this before writing, so a slow response cannot land a
+    /// finished mission's verdict under a question that is still being
+    /// answered.
+    private var missionReadSerial = 0
+
     /// Whether the backend can answer conversationally at all.
     ///
     /// This is not decoration. With no provider configured, the backend falls
@@ -115,6 +145,29 @@ final class ConversationService: ObservableObject {
             conversation.appendUser(trimmed)
             conversation.append(result.message, role: .tool,
                                 meta: ChatMessage.MessageMeta(model: "mac-control"))
+            // Mac control reports a typed verification status rather than a
+            // mission: a launch read back from the process table is
+            // `verified`, and one that went out but could not be observed is
+            // `unverified` — the same distinction the mission verdict draws,
+            // so it maps onto the same vocabulary instead of being flattened
+            // into "the tool message said something".
+            missionReadSerial += 1
+            lastMissionState = nil
+            switch result.status {
+            case .verified:
+                lastMissionVerdict = "verified"
+            case .unverified:
+                lastMissionVerdict = "unknown"
+            case .failed:
+                lastMissionVerdict = "failed"
+            case .cancelled:
+                lastMissionVerdict = nil
+                lastMissionState = "cancelled"
+            case .refused:
+                // A refusal is not a mission outcome: nothing ran and the
+                // person was told why. It stays an ordinary turn.
+                lastMissionVerdict = nil
+            }
             return conversation.messages.last
         }
         return await turn(trimmed, appendUserTurn: true)
@@ -194,7 +247,19 @@ final class ConversationService: ObservableObject {
             let parked = Self.pendingSteps(of: current)
             return Self.parkedNotice(parked) + "\n" + Self.describeSteps(parked)
         }
+        recordMission(current)
         return Self.describe(current)
+    }
+
+    /// Record the mission the desktop path already holds.
+    ///
+    /// Unlike `/command`, `/missions/{id}/run` answers with the whole mission,
+    /// so no second read is needed: the verdict and state on this value are
+    /// the record's own.
+    private func recordMission(_ mission: APIModels.Mission) {
+        missionReadSerial += 1
+        lastMissionVerdict = mission.verdict
+        lastMissionState = mission.state
     }
 
     /// Say a plan is parked without overstating how far it got.
@@ -223,6 +288,9 @@ final class ConversationService: ObservableObject {
         guard let pending = pendingDesktopApproval else { return }
         pendingDesktopApproval = nil
         lastError = nil
+        // The resume produces a new mission outcome; the parked one is gone.
+        lastMissionVerdict = nil
+        lastMissionState = nil
         isThinking = true
         isExecutingApproval = true
         defer {
@@ -255,6 +323,7 @@ final class ConversationService: ObservableObject {
                 role: .tool, meta: ChatMessage.MessageMeta(model: "desktop-mission"))
             return
         }
+        recordMission(resumed)
         conversation.append(Self.describe(resumed), role: .tool,
                             meta: ChatMessage.MessageMeta(model: "desktop-mission"))
     }
@@ -399,6 +468,12 @@ final class ConversationService: ObservableObject {
         }
         lastPrompt = trimmed
         lastError = nil
+        // The verdict describes the turn before this one. Clearing it here
+        // means a new question never sits under a finished mission's result,
+        // and bumping the serial invalidates any read still in flight.
+        missionReadSerial += 1
+        lastMissionVerdict = nil
+        lastMissionState = nil
         isThinking = true
         defer { isThinking = false }
 
@@ -467,12 +542,54 @@ final class ConversationService: ObservableObject {
                     + "is configured, so this is the closest reference I have.)"
             }
             conversation.appendAssistant(text, meta: meta)
+            // After the answer is on screen: the extra mission read must not
+            // sit between the person's Send and what the backend said.
+            recordMissionOutcome(of: response, serial: missionReadSerial)
             return conversation.messages.last
         } catch {
             let reason = describe(error)
             lastError = reason
             conversation.appendError(reason)
             return nil
+        }
+    }
+
+    /// Read the mission a `/command` response named and record its verdict.
+    ///
+    /// The reply is prose; the mission record is the structured answer. The id
+    /// is the only thing `/command` gives, so this is one extra read per turn
+    /// that produced a mission — issued after the answer is on screen, so it
+    /// never sits between the person's Send and what the backend said.
+    ///
+    /// `serial` is the turn this read belongs to. A read that completes after
+    /// the person has sent again is discarded: the newer turn already cleared
+    /// the verdict, and an older result landing on it would show a finished
+    /// mission's phase under a question that is still being answered.
+    ///
+    /// A read failure is not a turn failure: the answer already arrived, and
+    /// the record being unreachable says nothing about what the mission did.
+    /// Nothing is recorded then, which resolves to no terminal phase rather
+    /// than to a verdict nobody produced.
+    private func recordMissionOutcome(of response: APIModels.CommandResponse,
+                                      serial: Int) {
+        // The backend's own "I cannot say what happened" flag. It is more
+        // specific than any record: the mission may still read `running` from
+        // a process that is gone, and reporting that as work in progress is
+        // exactly the defect the flag exists to stop. It is known now, so it
+        // does not need the read.
+        if response.unknown == true {
+            lastMissionVerdict = "unknown"
+            lastMissionState = nil
+            return
+        }
+        guard let id = response.mission_id, !id.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let mission: APIModels.Mission = try? await self.api.get("/missions/\(id)")
+            else { return }
+            guard serial == self.missionReadSerial else { return }
+            self.lastMissionVerdict = mission.verdict
+            self.lastMissionState = mission.state
         }
     }
 
@@ -511,6 +628,9 @@ final class ConversationService: ObservableObject {
         conversation.startNewConversation()
         lastError = nil
         lastPrompt = ""
+        // A verdict belongs to the conversation it was produced in.
+        lastMissionVerdict = nil
+        lastMissionState = nil
         // A submission left un-answered belongs to the old conversation. A
         // later send with the same words is new work, not a retry of it.
         pendingSubmission = nil

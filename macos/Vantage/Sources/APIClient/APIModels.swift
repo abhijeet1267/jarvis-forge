@@ -234,6 +234,20 @@ enum APIModels {
         let duration_ms: Int?
         let session_id: String?
         let blocked_reason: String?
+
+        // --- Mission identity ---------------------------------------------
+        //
+        // The server records the command as a mission and names it here. It
+        // carries no verdict: the record it names is read separately
+        // (`GET /missions/{mission_id}`), and its `state`/`verdict` are the
+        // structured answer to "did it work". Without this field the app
+        // could not even ask.
+        let mission_id: String?
+        /// True only when the backend cannot say what happened — a
+        /// deduplicated command whose original outcome was never recorded.
+        /// Distinct from a failure (known) and from "in progress" (has an
+        /// owner), so it maps to its own phase rather than to `failed`.
+        let unknown: Bool?
     }
 
     // MARK: - Confirmations

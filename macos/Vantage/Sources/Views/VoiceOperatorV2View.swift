@@ -100,7 +100,31 @@ struct VoiceOperatorV2View: View {
             isResumingApprovedPlan: chat.isExecutingApproval,
             hasPendingApproval: displayedApproval != nil,
             hasText: !composerText.isEmpty,
-            hasError: !(chat.lastError ?? "").isEmpty))
+            hasError: !(chat.lastError ?? "").isEmpty,
+            missionVerdict: chat.lastMissionVerdict,
+            missionState: chat.lastMissionState))
+    }
+
+    /// What the backend said about the mission this turn ran, if the phase is
+    /// a finished one.
+    ///
+    /// Only terminal phases get a line. A mid-flight phase has no verdict yet,
+    /// and printing an old one beside "Working…" would say two things at once
+    /// — the contradiction the phase model exists to remove.
+    ///
+    /// The wording claims only what the record supports. `unknown` does not
+    /// mean "it did not work": the command's tools may have read their own
+    /// results back, and the reply says so. It means the *acceptance conditions*
+    /// were never independently checked, which is exactly what the backend
+    /// records for an action that ran on the inline path — so the line must not
+    /// contradict the transcript above it.
+    private var missionOutcomeLine: String? {
+        switch operatorState {
+        case .verified: return "Verified — the result was read back, not assumed."
+        case .unknown: return "Ran, but the outcome was not independently verified."
+        case .cancelled: return "Cancelled before it finished."
+        default: return nil
+        }
     }
 
     private var canSend: Bool {
@@ -188,6 +212,12 @@ struct VoiceOperatorV2View: View {
                 Text(subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(V.textSecondary)
+                if let outcome = missionOutcomeLine {
+                    Text(outcome)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(operatorState == .verified ? V.success : V.warning)
+                        .accessibilityLabel("Mission outcome: \(outcome)")
+                }
             }
             Spacer()
             if !displayedMessages.isEmpty {
