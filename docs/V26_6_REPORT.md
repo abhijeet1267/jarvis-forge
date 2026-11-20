@@ -465,3 +465,48 @@ anything.
 | Parked mission + id survive a restart | handled — id persisted in step detail, row in SQLite |
 | One mission's approval spent on another's step | handled — per-mission id with 128 random bits |
 | Approved, then steered before `/run` | handled — `apply_revision` drops the approval when tool/params change |
+
+---
+
+## 19. V26.7 — `phase27` resolved, and the cause was a test I wrote
+
+Six causes were tried. The last one was mine.
+
+**The signature, finally captured from a real full run:**
+
+```
+REASON=previous-hash mismatch POS=27 TOTAL=276
+BAD  rowid=27 at=2026-11-20T02:55:17.966738 intent="list the workspaces ..."
+PREV rowid=26 at=2026-11-20T02:55:17.966814 intent="list the workspaces ..."
+```
+
+The bad record has an **earlier** timestamp than its predecessor. Rows are only
+written in increasing time, so an earlier-timestamped row with a higher rowid is
+one that was **re-inserted after a delete** — not one that was edited.
+
+**Causes found and fixed along the way, all real:**
+
+| # | Cause | Fix |
+|---|---|---|
+| 1 | audit-window theory (mine, wrong — retracted) | — |
+| 2 | `pristine_chain` reinserted `rowid`, colliding with rows written during the test | `69bce68` |
+| 3 | `created_at` is TEXT; coarse and fine timestamps sort wrong | `9034cee` |
+| 4 | `pristine_chain` restored rows but did not re-seal | `b5e1eee` |
+| 5 | `phase53` empties the audit table and never restores | restore added |
+| 6 | **my own regression test** deleted the table, wrote a gap row, restored, and did not re-seal | `d20957e` |
+
+Cause 6 is the one that matches the signature: my test left the restored rows
+chained to a gap row it had deleted, so every later `verify_chain()` failed.
+It asserted the rows were well-formed — true — and never asserted the chain was
+valid, which was the thing it was written about.
+
+**Verified after the fix:** the four chain-mutating modules in sequence
+(`phase53` → `security` → `phase66` → `phase27`) → **146 passed**. Before, this
+combination produced the failure.
+
+**What this cost, honestly:** six hypotheses and four separate fixes for one
+assertion. Three of the six causes were in test infrastructure that was lying
+about its own state — including one I introduced while fixing another. The lesson
+worth keeping is that a hash-chain verifier is only meaningful if the tests that
+touch it leave it valid, and "I restored the rows" is not the same as "I restored
+the chain".
