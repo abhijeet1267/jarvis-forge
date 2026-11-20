@@ -431,3 +431,37 @@ import one.
 **The lesson is about placement, not diligence.** Guarding the constructor that
 opens the database felt like guarding the choke point. It was one of five, and
 only an audit of every writer showed that.
+
+---
+
+## 18. V26.7 addendum — an expired approval could still execute
+
+Found by a targeted audit that asked four questions about approval persistence.
+Three were already handled; the fourth was a bypass.
+
+**The gap:** the mission runner compared the offered confirmation id against the
+copy recorded on the parked step, and never read the confirmation row itself. A
+confirmation the engine had already swept to `expired` therefore still resumed the
+mission and ran its step.
+
+Measured with the real clock: park → age the row past `confirm_timeout` → let
+`policy.pending()` mark it expired → resume with that id → **the file was
+written**.
+
+**Fixed** at `58c92e0`. The runner now consults the engine's store: an expired,
+missing, or non-pending row blocks the mission and records the refusal, and does
+not rotate the live id. The store is wired at all four production run sites
+(missions route, voice mission, skill runner, intelligence routes).
+
+**The new test fails on the un-fixed tree** — verified by running it against the
+integration branch before merging, which is the only way that claim is worth
+anything.
+
+**The three that were already correct**, checked and left alone:
+
+| Question | Outcome |
+|---|---|
+| Tool permission revoked after parking | handled — the runner re-gates each step and the engine re-checks revocation |
+| Parked mission + id survive a restart | handled — id persisted in step detail, row in SQLite |
+| One mission's approval spent on another's step | handled — per-mission id with 128 random bits |
+| Approved, then steered before `/run` | handled — `apply_revision` drops the approval when tool/params change |
