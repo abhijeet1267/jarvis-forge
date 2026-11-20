@@ -2109,6 +2109,31 @@ extension APIModels {
         let applied: Bool
         let results: [FileApplyEntry]
         let rolled_back: [String]?
+        /// What `apply` wrote, so `/files/undo` can reverse exactly those files.
+        ///
+        /// The backend's undo takes this object back verbatim and refuses where a
+        /// file changed since. It was being decoded away, which is why the undo
+        /// route had no caller: the client could apply but never reverse.
+        ///
+        /// Kept opaque deliberately. The entries carry `original_b64`, which is
+        /// the entire previous file content encoded -- large, and nothing the UI
+        /// has any business reading. Passing it through unchanged is both the
+        /// smaller decode and the one that cannot misrepresent what undo would do.
+        let journal: JSONValue?
+    }
+
+    /// The caller-held record of what an apply wrote, passed back unchanged.
+    struct FileUndoRequest: Codable {
+        let journal: JSONValue
+        /// Undo is a write. The backend refuses without an explicit approval,
+        /// so this is not a default that can be forgotten.
+        let approved: Bool
+    }
+
+    struct FileUndoResult: Codable {
+        let undone: Bool
+        let refused: String?
+        let results: [FileApplyEntry]
     }
 
     struct FileApplyEntry: Codable {

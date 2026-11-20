@@ -15,6 +15,11 @@ struct ParallelWorldView: View {
     @State private var operations: [APIModels.FileOperation] = []
     @State private var preview: APIModels.FilePreview?
     @State private var applyResult: APIModels.FileApplyResult?
+    /// The journal from the last apply, held only long enough to undo it.
+    @State private var pendingUndoJournal: APIModels.JSONValue?
+    @State private var showUndoConfirm = false
+    @State private var undoNote: String?
+    @State private var undoFailed = false
     @State private var errorMessage: String?
     @State private var busy = false
     @State private var selectedPath: String?
@@ -257,6 +262,54 @@ struct ParallelWorldView: View {
                     }
                 }
             }
+            if result.applied, let journal = result.journal {
+                // Undo is a write, so it asks first and names what it will
+                // touch. The backend refuses any file that changed since the
+                // apply rather than overwriting newer work, so this cannot
+                // silently discard someone's edit.
+                Button("Undo this apply…") {
+                    pendingUndoJournal = journal
+                    showUndoConfirm = true
+                }
+                .disabled(busy)
+                if let note = undoNote {
+                    Text(note).font(V.Font.caption)
+                        .foregroundColor(undoFailed ? V.danger : V.textSecondary)
+                }
+            }
+        }
+        .confirmationDialog("Reverse what this apply wrote?",
+                            isPresented: $showUndoConfirm, titleVisibility: .visible) {
+            Button("Undo \(result.results.count) change(s)", role: .destructive) {
+                if let journal = pendingUndoJournal {
+                    Task { await runUndo(journal) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingUndoJournal = nil }
+        } message: {
+            Text("Files edited since this apply are refused, not overwritten.")
+        }
+    }
+
+    /// Ask the backend to reverse exactly the journal this apply returned.
+    private func runUndo(_ journal: APIModels.JSONValue) async {
+        busy = true
+        undoNote = nil
+        defer { busy = false; pendingUndoJournal = nil }
+        do {
+            let outcome = try await api.post(
+                "/files/undo",
+                body: APIModels.FileUndoRequest(journal: journal, approved: true),
+                as: APIModels.FileUndoResult.self)
+            undoFailed = !outcome.undone
+            undoNote = outcome.undone
+                ? "Undone: \(outcome.results.count) file(s) restored."
+                : "Not undone: \(outcome.refused ?? "the backend refused")"
+            applyResult = nil
+            await runPreview()
+        } catch {
+            undoFailed = true
+            undoNote = "Undo failed: \(error.localizedDescription)"
         }
     }
 
