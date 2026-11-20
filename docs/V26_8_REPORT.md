@@ -162,3 +162,40 @@ satisfying a test and satisfying its intent.
 (`security find-identity` returns none). This is an **ad-hoc signed development
 bundle**, not a distributable signed release. Those are different claims and only
 the first is made.
+
+---
+
+## 8. `phase27` — intermittent, and I am not going to call it fixed
+
+Two back-to-back full runs on near-identical trees:
+
+| Run | Result |
+|---|---|
+| V26.7 final | `5037 passed, 5 failed` — phase27 **not** among them |
+| V26.8 consolidated | `5057 passed, 2 failed` — phase27 **among them** |
+
+Same assertion both times (`verify_chain()["ok"] is True`), same file state.
+That is the definition of intermittent, and it means the five fixes so far have
+removed several *real* causes without removing the last one.
+
+**What is ruled out, by measurement:**
+
+- The four chain-mutating modules in order (`security` → `phase53` → `phase66` →
+  `phase27`): **146 passed, three consecutive runs.** So the poison is not in
+  them, whatever its source.
+- `phase66` tampers against a `tmp_path` database under a monkeypatched `_DB`, so
+  it never touches the shared ledger.
+- Audit ordering is now `rowid` everywhere in production code, so a
+  mixed-precision timestamp can no longer reorder the chain.
+
+**What is known:** something earlier in the full-suite order corrupts the shared
+audit table in a way these four modules do not reproduce. That is a narrower and
+more honest statement than "fixed", and it is the state I am leaving it in:
+**intermittent, with a documented reproduction** (full suite at this HEAD, failure
+at position 27 with an earlier-timestamped re-inserted row).
+
+Anyone picking this up should bisect the *full* suite by file range rather than
+trust the four-module grouping, which I now know passes regardless.
+
+I would rather hand over an accurate intermittent finding than a green tick on a
+test that will fail again.
