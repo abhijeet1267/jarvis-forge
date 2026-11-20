@@ -59,10 +59,38 @@ def planner(registry):
 
 @pytest.fixture()
 def fresh():
-    """Its own core. The session `core` is shared, and this phase writes rows."""
+    """Its own core, and it puts the shared ledger back when it is done.
+
+    This module writes into ``action_logs`` -- some tests empty it, one inserts
+    rows with forged ``record_hash`` values. The database is session-shared, so
+    leaving that behind poisoned every later test that verifies the chain: the
+    next ``record()`` chained from genesis after the table had been emptied, and
+    ``verify_chain`` then reported a previous-hash mismatch for a record nobody
+    touched. Measured in a full run at position 27 of 276, where the bad record
+    carried an earlier timestamp than its predecessor -- the signature of a
+    re-inserted row, not of an edited one.
+
+    Snapshot and restore, then re-seal: the discarded rows advanced the chain
+    while they existed, so the restored rows need their hashes rewritten over
+    exactly the sequence that remains.
+    """
     from jarvis.core.orchestrator import JarvisCore
 
-    return JarvisCore()
+    core = JarvisCore()
+    db = core.audit.db
+    rows = db.query("SELECT rowid, * FROM action_logs ORDER BY rowid")
+    cols = [c for c in (list(rows[0].keys()) if rows else []) if c != "rowid"]
+    snapshot = [tuple(r[c] for c in cols) for r in rows]
+
+    yield core
+
+    if cols:
+        placeholders = ", ".join("?" * len(cols))
+        statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+        db.execute("DELETE FROM action_logs")
+        for row in snapshot:
+            db.execute(statement, row)
+        core.audit.seal_chain(force=True)
 
 
 def _tools(plan):
