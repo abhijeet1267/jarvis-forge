@@ -351,3 +351,46 @@ seen in isolation.
 **Honest limit on the mutation evidence:** I could not demonstrate the `r105`
 mutation against a small file pair, because no test in that pair creates a failed
 job. The reproducing range is the evidence, not a mutation run.
+
+---
+
+## 16. Addendum — a product defect in the audit chain, found while chasing a test
+
+The `phase27` failure resisted three separate explanations. The fourth was right,
+and it was not a test problem at all.
+
+**`last_hash()`, `verify_chain()` and `seal_chain()` all ordered by `created_at`
+as TEXT.** `record()` writes microsecond-precision ISO
+(`2026-11-20T02:09:10.823084+00:00`). A caller that stamps its own row typically
+writes second precision (`2026-11-20T02:09:10+00:00`). In ASCII `'.'` sorts below
+`'+'`, so the coarser row orders **before** the finer row that followed it.
+
+Measured directly:
+
+```
+record() format:   2026-11-20T02:09:10.823084+00:00
+external format:   2026-11-20T02:09:10+00:00
+text sort: external < record?  True
+```
+
+Consequence: a well-formed ledger containing one externally-stamped row links
+its chain to the wrong predecessor, and `verify_chain()` reports a
+previous-hash mismatch for a record nobody tampered with.
+
+**This is a product defect, not a test artefact.** Any caller inserting a
+coarser-precision row into the audit log corrupts ordering for every record after
+it. The test that surfaced it (`test_phase53`) writes exactly such rows.
+
+**Fixed** at `9034cee`: the chain is an append log, so append order (`rowid`) is
+the truth. All three functions now walk by `rowid`. A backdated or unhashed row
+is still detected — its hash does not match its actual predecessor — so the
+protection that motivated `created_at` ordering is preserved.
+
+`seal_chain` had to move with them: with a legacy row present the two orders
+disagreed and sealing left the chain still broken. Measured before the fix:
+`checked=1` after a full reseal. After: `checked=3, ok=True`.
+
+**Regression test** at `3eeaa99`, and it took two attempts to write one that can
+fail — the first sealed before verifying, which rewrites every hash and hides the
+defect. The corrected version inspects break details before sealing, and
+reverting `verify_chain`'s ordering makes it fail.
