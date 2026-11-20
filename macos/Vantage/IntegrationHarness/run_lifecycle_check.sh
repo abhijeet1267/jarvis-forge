@@ -50,6 +50,7 @@ SRV=$!
 swiftc -O -o "$OUT/harness" \
   "$APP/Sources/Services/BackendManager.swift" \
   "$APP/Sources/Services/BackendLifecycle.swift" \
+  "$APP/Sources/Services/OutputCapture.swift" \
   "$APP/Sources/APIClient/APIClient.swift" \
   "$APP/Sources/APIClient/APIModels.swift" \
   "$OUT/main.swift"
@@ -152,6 +153,7 @@ mkdir -p "$OUT/parser_src" && cp "$OUT/parser_main.swift" "$OUT/parser_src/main.
 swiftc -O -o "$OUT/parser_check" \
   "$APP/Sources/Services/BackendLifecycle.swift" \
   "$APP/Sources/Services/BackendManager.swift" \
+  "$APP/Sources/Services/OutputCapture.swift" \
   "$APP/Sources/APIClient/APIClient.swift" \
   "$APP/Sources/APIClient/APIModels.swift" \
   "$OUT/parser_src/main.swift"
