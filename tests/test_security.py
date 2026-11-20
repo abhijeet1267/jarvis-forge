@@ -364,6 +364,46 @@ def test_unhashed_legacy_records_are_reported_not_silently_passed(
     assert core.audit.verify_chain()["ok"] is False
 
 
+def test_a_coarser_timestamp_does_not_reorder_the_chain(core, pristine_chain) -> None:
+    """Timestamps are TEXT, and two spellings of one instant sort differently.
+
+    record() writes microsecond ISO (`...:10.823084+00:00`). A caller that
+    stamps its own row often writes second precision (`...:10+00:00`). In ASCII
+    '.' sorts below '+', so the coarser row used to order BEFORE the finer row
+    that followed it -- and because last_hash() and verify_chain() both ordered
+    by created_at, the chain linked to the wrong predecessor and reported a
+    previous-hash mismatch for a perfectly well-formed ledger.
+
+    The chain is an append log, so append order (rowid) is the truth. This pins
+    that a coarser-precision row inserted in sequence does not break it.
+    """
+    core.audit.record(intent="before-coarse", tool="get_time", result="success")
+    # A row stamped to the second, inserted the way an external writer would.
+    core.audit.db.execute(
+        "INSERT INTO action_logs (log_id, intent, tool, result, detail, created_at) "
+        "VALUES ('COARSE-TEST', 'coarse', 'get_time', 'success', '{}', "
+        "'2026-11-20T02:00:00+00:00')"
+    )
+    core.audit.record(intent="after-coarse", tool="get_time", result="success")
+
+    # The coarse row has no hash, so it IS reported -- that is correct. What must
+    # not happen is the well-formed rows being reported as REORDERED because of a
+    # string comparison. Checked before sealing: sealing rewrites every hash in
+    # whatever order it walks, which would hide the very defect under test.
+    result = core.audit.verify_chain()
+    details = result.get("break_details") or []
+    assert any("no hash" in d.get("reason", "") for d in details), (
+        f"the unhashed coarse row was not reported at all: {result}")
+    reordered = [d for d in details if "reordered" in d.get("reason", "")]
+    assert not reordered, (
+        "a coarser timestamp made well-formed rows look reordered; the chain is "
+        f"ordering by text, not by append order: {reordered}")
+
+    # And sealing still produces a chain the verifier accepts.
+    assert core.audit.seal_chain() >= 1
+    assert core.audit.verify_chain()["ok"] is True
+
+
 def test_seal_chain_is_idempotent(core) -> None:
     """Sealing an already-sealed chain must be a no-op."""
     core.audit.seal_chain()  # ensure everything is sealed
