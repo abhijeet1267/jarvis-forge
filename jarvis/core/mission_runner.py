@@ -280,7 +280,8 @@ class MissionRunner:
     """Drives one mission through gating, execution and independent verification."""
 
     def __init__(self, service: MissionService, *, execute_step=None,
-                 permission=None, audit=None, leases=None) -> None:
+                 permission=None, audit=None, leases=None,
+                 confirmations=None) -> None:
         self.service = service
         #: `execute_step(action, ctx)` -> ActionResult-shaped object. Injected so
         #: a test can drive the runner without a live agent registry, and so the
@@ -292,6 +293,12 @@ class MissionRunner:
         #: against a scoped grant. It is checked *in addition to* the permission
         #: engine, never instead of it.
         self._leases = leases
+        #: `(confirmation_id) -> record-or-None`, the permission engine's own
+        #: confirmation store. The id on a parked step says what was shown; the
+        #: row is what carries whether it is still alive (expiry is the engine's
+        #: rule, enforced by its sweeper). Injected for the same reason as the
+        #: gate: a runner with no store cannot claim an id is unexpired.
+        self._confirmations = confirmations
 
     # -- public -------------------------------------------------------------
     async def run(self, mission_id: str, *, verifiers: Optional[Dict[str, Verifier]] = None,
@@ -408,11 +415,41 @@ class MissionRunner:
                          (not parked_conf and
                           offered == str(gate.get("confirmation_id") or "").strip())))
 
+                # Matching the recorded id is not enough: the engine's own
+                # record of that id decides whether the answer is still alive.
+                # Checked only for an id that already matched, so a wrong
+                # credential keeps the refusal it had (and, critically, does not
+                # rotate the live one -- see the park branch below).
+                expiry_refusal = self._approval_expiry(offered) if approved_here else ""
+                if expiry_refusal:
+                    approved_here = False
+
                 if approved_here:
                     self.service.mark_step(
                         mission_id, step.step_id, status="pending",
                         detail=f"approved ({gate.get('confirmation_id')}); running",
                         actor=actor)
+                elif expiry_refusal:
+                    # The id was the right one and is now dead. Parking on it
+                    # would wait forever on an answer that can never be given;
+                    # parking with the fresh id the gate minted for THIS run
+                    # would put a working credential in the response to a
+                    # refused one -- the rotation pattern an earlier fix
+                    # forbids. So the stale id is cleared, the refusal is
+                    # recorded, and the mission BLOCKS: recovering it is a
+                    # deliberate act (`BLOCKED -> PLANNED|RUNNING`), and the
+                    # next run is a fresh ask that mints a fresh id.
+                    self.service.mark_step(
+                        mission_id, step.step_id, status="pending",
+                        detail=("no live approval: the parked answer expired "
+                                "before the step was used"),
+                        actor=actor)
+                    self._record_refusal(mission, step, "expired_approval",
+                                         expiry_refusal)
+                    return self.service.transition(
+                        mission_id, MissionState.BLOCKED, actor=actor,
+                        reason=f"step {step.step_id} could not resume: "
+                               f"{expiry_refusal}")
                 else:
                     # CONFIRM is neither a refusal nor a permission: the engine
                     # is asking a person. Park in AWAITING_APPROVAL with the
@@ -680,6 +717,45 @@ class MissionRunner:
                                status="done" if outcome.ok else "failed",
                                detail=outcome.detail, actor=actor)
         return step, "" if outcome.ok else outcome.detail
+
+    def _approval_expiry(self, confirmation_id: str) -> str:
+        """Why the approval named by ``confirmation_id`` is no longer alive, or "".
+
+        The id recorded on a parked step is a *copy* of what the person was
+        shown. The confirmation row is the engine's own record of whether that
+        answer is still usable, and the engine's expiry sweeper moves it to
+        ``expired`` once ``confirm_timeout`` passes -- the rule that keeps an
+        unanswered request from becoming a standing authorization. The mission
+        path compared the id and never read the row, so an answer the engine had
+        itself expired still resumed and executed the step (measured
+        2026-11-20). This consults the row before the id is honoured.
+
+        A missing store is not a refusal: the tests that drive the runner with a
+        stand-in gate have no policy database, and inventing an expiry rule they
+        cannot see would be worse than not having one. A store that is attached
+        but has no row for the id refuses -- an approval this runner cannot
+        corroborate is not one it may spend.
+        """
+        if self._confirmations is None or not confirmation_id:
+            return ""
+        try:
+            record = self._confirmations(confirmation_id)
+        except Exception as exc:      # a store that cannot answer is not a pass
+            return (f"the approval {confirmation_id} could not be checked "
+                    f"against the confirmation store: {exc}")
+        if record is None:
+            return (f"the approval {confirmation_id} is not a confirmation this "
+                    "engine issued, so it cannot authorize the step")
+        state = str(record.get("state") or "").lower()
+        if state == "expired":
+            return (f"the approval {confirmation_id} has expired; the person was "
+                    "asked too long ago and the answer no longer authorizes the step")
+        if state and state != "pending":
+            # `approved` is the ordinary value once the engine's own resolver
+            # has marked it; `denied` means the operator answered no.
+            return (f"the approval {confirmation_id} was {state}, not pending, "
+                    "so it cannot resume this step")
+        return ""
 
     def _spend_lease(self, step, mission: Mission,
                      approval: Optional[Dict[str, Any]]) -> Optional[str]:
