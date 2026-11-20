@@ -12,8 +12,10 @@ shape of the refusal and touches nothing.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -141,3 +143,53 @@ def test_the_diagnostic_launcher_provides_an_isolated_home(tmp_path):
         f"the launcher did not export an isolated home: {home!r}")
     assert not Path(home).exists(), (
         "the launcher left its temporary home behind after exit")
+
+def test_ensure_dirs_refuses_the_real_home_under_control(controlled):
+    """The guard must cover every writer, not only the database.
+
+    A controlled probe was measured writing `jarvis.log`, `skills.json` and
+    `goals.json` into the real profile through SkillStore/GoalStore/setup_logging,
+    because `check_home` ran only inside Database.__init__. `ensure_dirs` is the
+    one call every writer goes through, so it is where the check belongs.
+    """
+    from jarvis.config import Settings
+
+    settings = Settings()
+    settings.home = Path.home() / ".jarvis-forge"
+    with pytest.raises(ProfileIsolationError):
+        settings.ensure_dirs()
+
+
+def test_ensure_dirs_creates_a_temporary_home_under_control(controlled, tmp_path):
+    """The suite must still be able to make its own directories."""
+    from jarvis.config import Settings
+
+    settings = Settings()
+    settings.home = tmp_path / "fresh-home"
+    settings.ensure_dirs()
+    assert (tmp_path / "fresh-home").is_dir()
+
+
+def test_importing_the_app_under_control_without_a_home_writes_nothing():
+    """The incident path, end to end: no JARVIS_HOME, control set, import only.
+
+    Verified in a subprocess with a fake HOME, so the real profile is never the
+    thing being checked - the assertion is that nothing appears under it.
+    """
+    import subprocess
+
+    fake_home = Path(tempfile.mkdtemp(prefix="vantage-fakehome-"))
+    try:
+        code = ("import sys; sys.path.insert(0, %r); import jarvis.api.app"
+                % str(REPO_ROOT))
+        env = {k: v for k, v in os.environ.items() if k != "JARVIS_HOME"}
+        env["HOME"] = str(fake_home)
+        env[CONTROL_ENV] = "pytest"
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                              text=True, timeout=120, cwd=str(REPO_ROOT), env=env)
+        created = fake_home / ".jarvis-forge"
+        assert not created.exists(), (
+            "a controlled import with no JARVIS_HOME created the profile "
+            f"directory at {created}; output: {(proc.stdout + proc.stderr)[:300]}")
+    finally:
+        shutil.rmtree(fake_home, ignore_errors=True)

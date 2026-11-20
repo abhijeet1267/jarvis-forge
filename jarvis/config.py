@@ -540,6 +540,15 @@ class Settings(BaseSettings):
         return not _provider_requires_key(self.ai_provider)
 
     def ensure_dirs(self) -> None:
+        # Every stateful path creates its directory here -- the database, the
+        # log file, SkillStore, GoalStore, Journal, the pairing and TLS stores.
+        # Guarding this one call covers all of them; guarding Database alone did
+        # not, and a controlled probe was measured writing jarvis.log, skills.json
+        # and goals.json into the real profile through those other paths.
+        # Imported inside the method to avoid a config <-> db import cycle.
+        from .db.isolation import check_home
+
+        check_home(self.home)
         self.home.mkdir(parents=True, exist_ok=True)
 
 
