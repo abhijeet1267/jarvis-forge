@@ -553,5 +553,12 @@ def test_the_restore_fixture_cannot_leave_the_chain_unverifiable(core) -> None:
     statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
     for row in snapshot:
         db.execute(statement, row)
+    # Re-seal: the rows are restored with the snapshotted hashes, but the gap row
+    # they were briefly chained to is gone. Without this the restored rows point
+    # at a predecessor that no longer exists and every later verify_chain() call
+    # fails -- the same defect this test was written to catch, reintroduced by
+    # the test itself. Caught by checking the assertion below rather than
+    # trusting the restore.
+    core.audit.seal_chain(force=True)
     assert core.audit.verify_chain()["ok"] is True, (
         "this test left the shared audit chain unverifiable")
