@@ -510,3 +510,56 @@ about its own state — including one I introduced while fixing another. The les
 worth keeping is that a hash-chain verifier is only meaningful if the tests that
 touch it leave it valid, and "I restored the rows" is not the same as "I restored
 the chain".
+
+---
+
+## 20. V26.7 final state
+
+**Branch:** `fix/v26-integrated-identity`, **72+ commits ahead of `main`**, clean
+tree, nothing pushed.
+
+**Full suite (final):** `5037 passed, 5 failed, 45 skipped, 0 errors` — 514 s.
+
+| Failure | Prerequisite | Classification |
+|---|---|---|
+| `phase89::test_bundle_exists` | a built `dist/Vantage.app` — `dist/` does not exist | ENVIRONMENTAL |
+| `phase89::test_signature_valid` | that bundle plus a signing identity | ENVIRONMENTAL |
+| `phase96::test_dist_directory_exists` | the same `dist/` output | ENVIRONMENTAL |
+| `r96::test_backend_manager_connection_lifecycle` | runs `run_lifecycle_check.sh`, which needs the built app | ENVIRONMENTAL |
+
+**Trajectory:** 5,001 passed / 5 failed / 2 errors → **5,037 passed / 5 failed /
+0 errors**. The two errors are gone (they were a missing `.venv` in the worktree,
+not a defect). `phase27` is gone. `r108`'s count guard is gone. None of the
+remaining four is a source defect; all reproduce on pristine `main`.
+
+**Defects fixed this campaign, with evidence:**
+
+| Commit | Defect | Proof |
+|---|---|---|
+| `58c92e0` | An **expired approval could resume a parked mission and execute** | test fails on the un-fixed tree, verified before merging |
+| `9ecd75d` | Isolation guard covered 1 of 5 home writers; a controlled import wrote `jarvis.log` into the real profile | mutation fails 2 tests incl. end-to-end |
+| `466d01f` | Three Voice Operator states had a structured source the client never decoded; a `draft` mission reported UNKNOWN | build + 80 harness checks; 86 live records decoded |
+| `69bce68`, `9034cee`, `b5e1eee`, `92d4472`, `d20957e` | Five distinct causes of a shared-state audit-chain corruption — the last one was a test the lead wrote | four chain-mutating modules in sequence: 146 passed |
+| `8a63d28` | `/attention`'s cleanup covered 2 of 5 sources and left task rows behind | measured: 15 leaked items from `tasks` |
+
+**Verified this campaign:**
+
+- Feature-OFF: flags default off; `/command` returns its live data on the inline
+  path ("I know 16 applications…"), unchanged.
+- Isolation both directions: controlled import refuses before writing; product
+  import still creates and uses its own home.
+- Chain integrity on the live profile: 105 rows, `ok=True`, 0 breaks.
+
+**Still not proven, and named as such:**
+
+- **NATIVE_GUI_VERIFIED: no.** No button press, no app launched, no screen
+  observed. `swift test` cannot run here (Command Line Tools, no XCTest).
+- **PHYSICAL_VERIFIED: no.**
+- `verifying` is unproduced in the Voice Operator: the backend passes through it
+  only while checking conditions and every route returns after it settles. A fact
+  set from a read-after-turn would be a busy state that never clears — Send would
+  refuse forever. Producing it needs a mid-turn signal, which is a backend change
+  and is not pretended.
+- Four ActionMesh surfaces remain IMPLEMENTED_UNREACHABLE (receipt route,
+  `/files/undo`, goal creation, six provider tabs). Recorded in
+  `docs/V26_6_ACTIONMESH_REACHABILITY.md`.
