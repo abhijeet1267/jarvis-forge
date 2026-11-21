@@ -289,6 +289,16 @@ struct HomeView: View {
     }
 
     private var backendDetail: String {
+        // The state outranks the health payload. `/health` can answer while
+        // identity resolution has already rejected the backend -- a foreign
+        // profile, another checkout, a service that is not Vantage at all --
+        // and this used to print "201 tools · Provider: openai" underneath a red
+        // Down pill with no explanation anywhere in the window. When the state
+        // is an error, that error *is* the detail; the health numbers are only
+        // a description of a backend this app has decided not to trust.
+        if case .error(let message) = backend.state {
+            return message.isEmpty ? "Backend unreachable" : message
+        }
         if let h = backend.health {
             var parts: [String] = ["\(h.tools ?? 0) tools"]
             if let src = h.llm_source { parts.append("LLM: \(src)") }
