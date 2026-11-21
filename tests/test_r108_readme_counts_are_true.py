@@ -21,7 +21,12 @@ def _readme() -> str:
 def test_the_readme_test_module_count_is_real():
     match = re.search(r"tests/\s+(\d+) modules", _readme())
     assert match, "the README no longer publishes a module count"
-    actual = len(list((REPO / "tests").glob("*.py")))
+    # `test_*.py`, not `*.py`: the README says "modules", and what a reader
+    # counts as a test module is a file of tests. `tests/` also holds
+    # `conftest.py`, `envcaps.py` and `isolated_server.py`, which are support
+    # code with no tests in them. Counting those made the guard demand a number
+    # three higher than the honest one and fail against a README that was right.
+    actual = len(list((REPO / "tests").glob("test_*.py")))
     assert int(match.group(1)) == actual, (
         f"the README says {match.group(1)} test modules; there are {actual}")
 
