@@ -7,11 +7,51 @@
 Every claim below is tagged **GUI-VERIFIED** (observed in a captured window),
 **RUNTIME-VERIFIED** (an actual process answered), or **NOT VERIFIED**.
 
+## Installed build
+
+**GUI-VERIFIED, after the user authorised the install.** The previous app was
+backed up to `~/Vantage-backups/Vantage-20261121-112515.app` (18 MB), then the
+staging-free candidate was installed to `/Applications/Vantage.app` (25 MB,
+`codesign --verify --strict` → *valid on disk*, `satisfies its Designated
+Requirement`; `com.jarvisforge.vantage` 0.2.0).
+
+What was installed is the **`.app` bundle directly, not a DMG**. The user asked
+for a DMG; producing a disk image was not done, and this report does not claim
+it was.
+
+The bundle carries **no staged backend** (`Contents/Resources/` is empty, no
+`run.py`, no `python_path.txt`). That is deliberate: a bundle with a staged
+`run.py` makes itself `source_root` and then disagrees with the checkout whose
+backend is already listening. Staging-free, the app resolves the checkout,
+probes `:8765`, finds `state: ours` and attaches.
+
+Launched from `/Applications` (PID 59237), **GUI-VERIFIED** against the live
+production backend:
+
+| Check | Result |
+|---|---|
+| Backend pill / footer | **Running** · **Backend connected** |
+| Home data | 200 tools · Provider: 9router · real attention item *"Workflow failed: verify /tasks detail contract"* · 5 Devices · 1/7 AI Providers |
+| Spawned a backend? | **No** — `pgrep -P 59237` empty; it attached |
+| Production backend | **PID 8809 unchanged**, still bound `127.0.0.1:8765` |
+| `/health/identity` | `pid 8809`, `branch main`, `source_root /Users/abhijeetmiskin/AppData/Vantage`, `stale false` |
+| `backend_lifecycle.py status` | `state: ours`, `pid 8809`, `safe_to_restart: true` |
+| Real `~/.jarvis-forge/` | no `attention_acks.json` created there (isolation held) |
+
+![Installed build against the live backend](screenshots/v27_installed_live.png)
+
+**Not verified on the installed copy:** that a killed live backend can be
+restarted from it. `safe_to_restart` is `true` and the recovery path was
+GUI-VERIFIED on the working candidate, but the installed copy was deliberately
+not exercised by killing PID 8809 — that is the user's live backend, and the
+campaign forbids taking it down for a test. The installer is also unsigned for
+distribution (ad-hoc), so Gatekeeper on another Mac would need an override.
+
 ## Environment protection
 
 | Resource | State |
 |---|---|
-| `/Applications/Vantage.app` | untouched (mtime Nov 15 15:59, 19.3 MB) |
+| `/Applications/Vantage.app` | replaced with the working candidate 2026-11-21, on the user's explicit *yes*; prior app preserved at `~/Vantage-backups/Vantage-20261121-112515.app` |
 | Production backend `:8765` | PID **8809 unchanged** across every test |
 | `~/.jarvis-forge/` | no `attention_acks.json` was ever created there |
 | Canonical `main` | untouched; all work in `v27-product` |
