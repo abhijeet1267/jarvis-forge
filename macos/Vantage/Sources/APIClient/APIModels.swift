@@ -80,6 +80,12 @@ enum APIModels {
         let branch: String?
         let source_root: String?
         let python: String?
+        /// The data home (profile) the answering backend is serving, collapsed
+        /// to `~` by the server. `source_root` names the *checkout*, which two
+        /// launches of the same checkout share even when they were given
+        /// different `JARVIS_HOME` values; this field is the one that tells
+        /// them apart. Absent from a build that predates it (older backend).
+        let profile: String?
     }
 
     /// The backend's own verdict on whether its running code is older than the

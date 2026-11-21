@@ -65,6 +65,14 @@ printf "%s" "$MODE" > "$TMP/mode"
 "$DIR/build_render.sh" "$TMP/main.swift" "$TMP/render"
 
 mkdir -p "$TMP/home"
+# The app is launched with JARVIS_HOME=$TMP/home, an explicit profile, so the
+# fake backend must report that SAME profile or the app's isolation guard would
+# (correctly) refuse it and every mode would render an error. A dedicated
+# profile-mismatch mode reports a different one on purpose.
+printf "%s" "$TMP/home" > "$TMP/profile"
+if [ "$MODE" = "profile-mismatch" ]; then
+  printf "%s" "/tmp/a-different-profile" > "$TMP/profile"
+fi
 # `free` shows the recovery button for an unowned port: the fake backend still
 # answers the app (so the page renders normally), while the lifecycle script is
 # pointed at a port nothing listens on.

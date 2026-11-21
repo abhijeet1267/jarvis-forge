@@ -354,7 +354,7 @@ final class BackendManager: ObservableObject {
             let message: String
             switch e {
             case .unauthorized:
-                message = "Not authorized — the backend is running but rejected the API token. Check ~/.jarvis-forge/api_token."
+                message = "Not authorized — the backend is running but rejected the API token. Check \(APIClient.shared.tokenFilePath)."
             case .unreachable:
                 message = "Backend unreachable — retrying…"
                 // A non-401 HTTP error from /health still means something is
@@ -395,6 +395,16 @@ final class BackendManager: ObservableObject {
         guard let response = try? await identityFetcher() else { return }
         identity = response.identity
         stale = response.code?.stale ?? false
+        // A 401 on /health is often a *symptom* of the real problem: the app was
+        // launched for an explicit profile but the backend on the port serves a
+        // different one, so the token this app holds was never the one that
+        // backend accepts. Say the cause (profile mismatch) instead of leaving
+        // only "Not authorized", which sends the person to the token file for a
+        // problem the token cannot fix.
+        if let refusal = profileRefusal(for: response.identity) {
+            warning = nil
+            state = .error(refusal)
+        }
     }
 
     /// The full refresh the UI asks for: /health, then /health/identity.
@@ -510,6 +520,18 @@ final class BackendManager: ObservableObject {
             return
         }
 
+        // The profile guard comes before the checkout guard: two launches of the
+        // *same* checkout can still be pointed at *different* profiles, and the
+        // checkout check cannot see that. This is what stops an app told to use
+        // a disposable `JARVIS_HOME` from attaching to the production backend on
+        // `:8765` (same folder, different profile) and reading its credentials.
+        // `identity` stays set so Settings can still show what answered.
+        if let refusal = profileRefusal(for: id) {
+            warning = nil
+            state = .error(refusal)
+            return
+        }
+
         if let sourceRoot = id.source_root, !sourceRoot.isEmpty {
             let expected = BackendManager.findProjectDir()
             if !Self.sameDirectory(sourceRoot, expected) {
@@ -539,6 +561,59 @@ final class BackendManager: ObservableObject {
         let fa = URL(fileURLWithPath: (a as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL
         let fb = URL(fileURLWithPath: (b as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL
         return fa.path == fb.path
+    }
+
+    /// Whether the person launched this app with an *explicit* profile — a
+    /// `JARVIS_HOME` that is set and names a directory other than the default
+    /// `~/.jarvis-forge`. An empty value counts as unset.
+    ///
+    /// This is the switch that decides whether an existing backend on the port
+    /// may be adopted at all. It exists because `source_root` cannot answer the
+    /// question that matters here: two launches from the *same checkout* share a
+    /// source root but can be pointed at *different profiles*. The profile is
+    /// the only fact that separates them.
+    static func requestedProfileIsExplicit() -> Bool {
+        let raw = ProcessInfo.processInfo.environment["JARVIS_HOME"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw, !raw.isEmpty else { return false }
+        return !Self.sameDirectory(
+            raw, NSHomeDirectory() + "/.jarvis-forge")
+    }
+
+    /// The sentence refusing a backend that serves a different profile than the
+    /// one this app was launched for, or `nil` when it is safe to adopt it.
+    ///
+    /// The rule: if the person asked for an explicit profile, the backend on the
+    /// port must be serving that same profile. A backend reporting a different
+    /// one is normally the user's *production* profile on `:8765`, and adopting
+    /// it would read and mutate state — and read credentials — the caller asked
+    /// to keep separate. So it is refused, never silently adopted, and the
+    /// message names both profiles so the mismatch is a stated fact.
+    ///
+    /// A backend that does not report its profile (a build predating the field)
+    /// cannot be proven *not* to be another profile, so under an explicit
+    /// profile it is refused too, rather than guessed at. When no explicit
+    /// profile was requested (an ordinary launch), this returns `nil` and the
+    /// existing attach-to-8765 behaviour is preserved exactly.
+    ///
+    /// `profile` is compared with `sameDirectory`, not hashed: a hash would have
+    /// to be computed identically in Swift and Python, and it is not — on macOS
+    /// `/tmp` is a symlink to `/private/tmp`, so the two languages canonicalise
+    /// the same path differently. Keeping the comparison in one language (this
+    /// one) makes it exact.
+    func profileRefusal(for id: APIModels.BackendIdentity?) -> String? {
+        guard Self.requestedProfileIsExplicit() else { return nil }
+        let requested = Self.resolvedHome()
+        if let reported = id?.profile, !reported.isEmpty {
+            if Self.sameDirectory(reported, requested) { return nil }
+            return "This app was launched for profile \(requested), but the backend on "
+                + "\(backendURL) is serving a different profile (\(reported)). Nothing was "
+                + "attached, so no other profile's data or credentials were used. Stop that "
+                + "backend, or start one for this profile (\(Self.restartCommand))."
+        }
+        return "The backend on \(backendURL) does not report which profile it serves, so this "
+            + "app cannot prove it is not a different profile. Restart it to load a build that "
+            + "reports its profile (\(Self.restartCommand))."
     }
 
     /// One line per lifecycle step, kept in the process and written beside the
