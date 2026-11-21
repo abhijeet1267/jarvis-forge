@@ -875,12 +875,26 @@ async def health_identity() -> Dict[str, Any]:
     looking identical -- which is how a stale process went unnoticed for a day.
 
     It discloses only build/runtime facts (version, revision, start time, pid,
-    source root): no settings, no environment values, no secrets. The full
-    report stays on the authenticated ``/health``.
+    source root, profile): no settings, no environment values, no secrets. The
+    full report stays on the authenticated ``/health``.
+
+    ``profile`` is the data home this process is serving, collapsed to ``~`` so
+    no user name travels over this unauthenticated, phone-reachable route. It is
+    the one field that tells two launches of the *same checkout* apart when they
+    were given different ``JARVIS_HOME`` values -- ``source_root`` is identical
+    for both, which is how an app asked for a disposable profile could attach to
+    the production backend and read its state. A client that requested an
+    explicit profile refuses a backend reporting a different one.
     """
     from ..runtime.identity import identity, staleness, fingerprint
 
-    return {"identity": identity(), "code": staleness(), "fingerprint": fingerprint()}
+    ident = identity()
+    home = str(get_settings().home)
+    user_home = str(Path.home())
+    if user_home != "/" and (home == user_home or home.startswith(user_home + "/")):
+        home = "~" + home[len(user_home):]
+    ident["profile"] = home
+    return {"identity": ident, "code": staleness(), "fingerprint": fingerprint()}
 
 @app.get("/health/code")
 async def code_freshness(_: None = Protected) -> Dict[str, Any]:
@@ -6663,8 +6677,15 @@ async def send_ai_message(body: dict = Body(None), _: None = Protected) -> Dict[
         raise HTTPException(status_code=503, detail="No AI provider configured")
 
     # The secret lives in the keychain, not in config -- so the adapter is built
-    # with the stored key, over the configured endpoint and model.
-    api_key = KeychainStorage.retrieve(provider_id)
+    # with the stored key, over the configured endpoint and model. Resolve it through
+    # ``effective_key`` so this gate reads the *same* key the adapter and
+    # ``llm_enabled`` use: a key saved on the Text & Chat tab (stored under
+    # ``category.text``, not under the provider id) configured this provider and made
+    # ``llm_enabled`` true, so gating here on the provider-only lookup would 401 a
+    # chat the rest of the stack reports ready. ``effective_key`` still prefers the
+    # provider's own key and never hands one vendor's key to another.
+    from ..gateway.selection import effective_key
+    api_key = effective_key(settings, provider_id)
     if not api_key and getattr(PROVIDERS.get(provider_id), "REQUIRES_KEY", True):
         raise HTTPException(
             status_code=401,

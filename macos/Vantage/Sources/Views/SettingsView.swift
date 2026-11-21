@@ -701,7 +701,7 @@ struct ConnectionSettings: View {
                         .help("Re-read the token file from disk")
                 }
 
-                DetailRow(label: "File", value: "~/.jarvis-forge/api_token", monospaced: true)
+                DetailRow(label: "File", value: APIClient.shared.tokenFilePath, monospaced: true)
 
                 Text(tokenLoaded
                      ? "Requests are authenticated with this token. Only whether it is present is shown here — never the token itself."

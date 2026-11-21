@@ -16,6 +16,11 @@ struct ApprovalsView: View {
     @State private var errorMessage: String?
     @State private var lastLoaded: Date?
     @State private var banner: String?
+    /// A decision the backend refused to honour (expired, already resolved, no
+    /// longer allowed, mission-owned), or a network/HTTP failure while sending
+    /// it. Kept apart from `errorMessage` because `load()` clears that on every
+    /// read — setting it there would wipe the message before it ever rendered.
+    @State private var decisionError: String?
     /// A card whose decision is being sent. One at a time: the answer is a
     /// mutating call, and a person should not be able to answer two cards from
     /// one gesture.
@@ -38,6 +43,14 @@ struct ApprovalsView: View {
             if let banner {
                 Notice(kind: .success, message: banner, actionTitle: "Dismiss") {
                     self.banner = nil
+                }
+                .padding(.horizontal, V.Space.gutter)
+                .padding(.bottom, V.Space.s)
+            }
+
+            if let decisionError {
+                Notice(kind: .warning, message: decisionError, actionTitle: "Dismiss") {
+                    self.decisionError = nil
                 }
                 .padding(.horizontal, V.Space.gutter)
                 .padding(.bottom, V.Space.s)
@@ -155,6 +168,8 @@ struct ApprovalsView: View {
         guard deciding == nil else { return }
         deciding = confirmationId
         defer { deciding = nil }
+        // A new decision supersedes whatever the last one reported.
+        decisionError = nil
         do {
             // The approver's session is sent, because the backend records *who*
             // answered: a confirmation answered on the phone and one answered on
@@ -162,16 +177,31 @@ struct ApprovalsView: View {
             // apart.
             let response = try await api.resolveConfirmation(
                 confirmationId, approve: approve, sessionId: Self.approverSession)
-            banner = approve ? "Approved." : "Denied."
-            // The reply is spoken after approval — a server message, never an
-            // invented confirmation.
-            if let reply = response.reply, !reply.isEmpty, approve {
-                VoiceService.shared.speak(reply)
+            // A 2xx is not a decision. When an approve is refused — expired,
+            // already resolved, no longer allowed, mission-owned — the backend
+            // answers HTTP 200 with `decision: "BLOCK"` and a reply, so trusting
+            // the status would draw — and speak — a refusal as if the action ran.
+            // A successful approve comes back `EXECUTE`. A *deny* also returns
+            // `BLOCK` by design (the engine blocks the action on "no"), so this
+            // check is approve-specific; `approve == false` is never a refusal.
+            let refused = approve && response.decision == "BLOCK"
+            if refused {
+                decisionError = response.reply.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "The server did not apply that approval."
+            } else {
+                banner = approve ? "Approved." : "Denied."
+                // The reply is spoken after approval — a server message, never an
+                // invented confirmation. Only a real execution, never a refusal.
+                if let reply = response.reply, !reply.isEmpty, approve {
+                    VoiceService.shared.speak(reply)
+                }
             }
         } catch {
             // A failed decision changes nothing: the request is still pending,
-            // and saying otherwise would be a lie.
-            errorMessage = error.localizedDescription
+            // and saying otherwise would be a lie. Recorded in `decisionError`,
+            // not `errorMessage`: `load()` clears the latter on every read, so
+            // the message used to vanish before it was ever drawn.
+            decisionError = "Could not send that decision: \(error.localizedDescription)"
         }
         await load()
     }

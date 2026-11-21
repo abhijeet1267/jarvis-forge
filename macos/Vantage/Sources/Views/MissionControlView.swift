@@ -18,6 +18,10 @@ struct MissionControlView: View {
     @State private var missions: [APIModels.Mission] = []
     @State private var selected: APIModels.Mission?
     @State private var proof: APIModels.MissionProof?
+    /// Set only when the proof read *failed*, so the panel can tell "still
+    /// reading" from "asked and could not be read". Swallowing this made a
+    /// failed read render as a permanent "Reading the evidence…".
+    @State private var proofError: String?
     @State private var receipt: APIModels.MissionReceipt?
     /// Set only when the receipt read *failed*, so the panel can distinguish
     /// "not asked for yet" from "asked and could not be read". Silence on a
@@ -76,7 +80,7 @@ struct MissionControlView: View {
 
                 if let mission = selected {
                     controls(for: mission)
-                    ProofLensPanel(mission: mission, proof: proof,
+                    ProofLensPanel(mission: mission, proof: proof, proofError: proofError,
                                    receipt: receipt, receiptError: receiptError,
                                    receiptLoading: receiptLoading,
                                    loadReceipt: { await loadReceipt(mission.mission_id) })
@@ -103,14 +107,24 @@ struct MissionControlView: View {
 
     private func loadProof(_ missionID: String) async {
         proof = nil
+        proofError = nil
         // A receipt read answers a question about one mission; selecting a
-        // different one must not re-use it.
+        // different one must not re-use it — nor leave its in-flight loading
+        // flag set on the newly selected mission's panel.
         receipt = nil
         receiptError = nil
+        receiptLoading = false
         do {
-            proof = try await api.get("/missions/\(missionID)/proof")
+            let loaded: APIModels.MissionProof = try await api.get("/missions/\(missionID)/proof")
+            // The read is asynchronous. If a different mission was selected
+            // while it ran, this evidence answers the old question and must not
+            // appear under the new one.
+            guard selected?.mission_id == missionID else { return }
+            proof = loaded
         } catch {
+            guard selected?.mission_id == missionID else { return }
             proof = nil
+            proofError = error.localizedDescription
         }
     }
 
@@ -123,10 +137,21 @@ struct MissionControlView: View {
     private func loadReceipt(_ missionID: String) async {
         receiptLoading = true
         receiptError = nil
-        defer { receiptLoading = false }
+        defer {
+            // Only the selected mission owns the loading flag; a stale read for
+            // a mission that is no longer selected must not clear it.
+            if selected?.mission_id == missionID { receiptLoading = false }
+        }
         do {
-            receipt = try await api.get("/missions/\(missionID)/receipt")
+            let loaded: APIModels.MissionReceipt = try await api.get("/missions/\(missionID)/receipt")
+            // A receipt belongs to the mission it was read for. If the selection
+            // changed while this ran, attaching it here would attribute this
+            // evidence to the wrong mission — the exact mistake this panel
+            // exists to prevent.
+            guard selected?.mission_id == missionID else { return }
+            receipt = loaded
         } catch {
+            guard selected?.mission_id == missionID else { return }
             receipt = nil
             receiptError = error.localizedDescription
         }
@@ -410,7 +435,7 @@ private struct MissionRow: View {
             HStack(spacing: V.Space.s) {
                 Text(mission.state.replacingOccurrences(of: "_", with: " "))
                     .font(V.Font.caption)
-                    .foregroundColor(V.textTertiary)
+                    .foregroundColor(stateTone(mission.state))
                 if let summary = mission.condition_summary, !summary.isEmpty {
                     Text("· \(summaryLine(summary))")
                         .font(V.Font.caption)
@@ -433,6 +458,24 @@ private struct MissionRow: View {
                 return "\(n) \(key)"
             }
         return parts.joined(separator: ", ")
+    }
+
+    /// The state's own tone, distinct from the verdict badge.
+    ///
+    /// `failed`, `partially_completed` and `cancelled` are physically different
+    /// outcomes that all wear the same grey word today, so a mission that
+    /// crashed and one the operator stopped read alike. The word is unchanged
+    /// (it is the meaning); only its tone now separates danger, partial, and
+    /// stopped. The verdict badge stays the authority on *verification*, which
+    /// is a separate question from how the run ended.
+    private func stateTone(_ state: String) -> Color {
+        switch state {
+        case "failed": return V.danger
+        case "partially_completed": return V.warning
+        case "cancelled": return V.textTertiary
+        case "completed": return V.textSecondary
+        default: return V.textTertiary
+        }
     }
 }
 
@@ -466,6 +509,7 @@ private struct VerdictBadge: View {
 private struct ProofLensPanel: View {
     let mission: APIModels.Mission
     let proof: APIModels.MissionProof?
+    let proofError: String?
     let receipt: APIModels.MissionReceipt?
     let receiptError: String?
     let receiptLoading: Bool
@@ -501,6 +545,12 @@ private struct ProofLensPanel: View {
                 Text(proof.evidence_integrity)
                     .font(V.Font.caption)
                     .foregroundColor(V.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let error = proofError {
+                // A failed read is not "still reading": say which it was.
+                Text("The evidence could not be read: \(error)")
+                    .font(V.Font.caption)
+                    .foregroundColor(V.danger)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Reading the evidence…")

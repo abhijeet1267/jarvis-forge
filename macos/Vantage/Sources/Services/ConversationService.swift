@@ -693,8 +693,10 @@ final class ConversationService: ObservableObject {
         if let apiError = error as? APIError {
             switch apiError {
             case .unauthorized:
-                return "The backend rejected this app's credential. "
-                    + "Check that the API token exists at ~/.jarvis-forge/api_token."
+                // The hint built by APIClient names the token file actually in
+                // use (honoring JARVIS_HOME) and where that stops being the
+                // real problem, so it is shown rather than re-derived here.
+                return apiError.localizedDescription
             case .rateLimited:
                 return "The provider is rate-limiting. Wait a moment and try again."
             case .transport(let msg):

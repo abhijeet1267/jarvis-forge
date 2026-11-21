@@ -274,6 +274,51 @@ class JarvisCore:
             limit=self.CONVERSATION_HISTORY_LIMIT,
         )
 
+    def _plan_with_entity_resolution(self, request: CommandRequest) -> Plan:
+        """Plan ``request``, resolving a pronoun ONLY as a fallback.
+
+        V2's entity memory exists for the one case the rule planner cannot
+        handle on its own: a sentence whose object is a vague pronoun
+        ("close it", "quit that") that a previous mission verified. The rule
+        planner deliberately refuses such a sentence, so the resolver turns it
+        into a concrete one.
+
+        Resolution is a *fallback*, not a pre-pass. The original bug ran the
+        rewrite unconditionally before planning, so it also rewrote sentences
+        the planner already understood. A pronoun is a normal English word:
+        "did it work" and "cancel that" are handled by rules (``current_task``,
+        ``stop_task``), and rewriting either to "did <app> work" / "cancel
+        <app>" sent a working follow-up to ``unknown``. "what time is it" was
+        rewritten to "what time is <app>", a valid-looking sentence that no
+        longer answers the question the person asked.
+
+        So the order is: plan the sentence as spoken. Only when the planner
+        reached no goal at all (``intent == "unknown"``) is the resolver
+        consulted, and its result is planned again. When the memory holds no
+        verified entity -- or the sentence names none -- the original plan
+        (the planner's own refusal) stands, exactly as with the flag off.
+        Nothing is authorized here: the resolved sentence travels the ordinary
+        ToolSpec/permission path, and a resolution never widens authority.
+        """
+        plan = self.planner.parse(request.text, request.context)
+        if plan.intent != "unknown" or not getattr(
+                self.settings, "voice_operator_v2_enabled", False):
+            return plan
+        from ..voice.resolve import resolve_reference
+
+        resolved = resolve_reference(request.text, self.entity_memory,
+                                     request.session_id, kind="app")
+        if not resolved:
+            return plan
+        resolved_plan = self.planner.parse(resolved, request.context)
+        # Only a rewrite that actually reaches a goal is worth taking. If the
+        # substitution still parses to "unknown", keep the planner's honest
+        # refusal for the sentence the person actually said.
+        if resolved_plan.intent == "unknown":
+            return plan
+        log.info("voice operator v2: resolved a pronoun reference")
+        return resolved_plan
+
     @staticmethod
     def _audit_token(result: Any) -> str:
         """The status token the audit log stores for a result.
@@ -492,23 +537,14 @@ class JarvisCore:
         # holds, and resolving it here keeps this surface on the same
         # behaviour as /command. The model still proposes everything else.
         #
-        # V2 (flagged): a pronoun may also refer to what the last mission
-        # actually verified. The rewrite happens *before* planning, so the
-        # resolved sentence takes the ordinary path through the same ToolSpec
-        # validation and permission gate. Nothing is authorized here; when the
-        # memory has no verified entity (or more than one could fit) the text
-        # is passed through untouched and the planner refuses the pronoun
-        # exactly as it always has.
-        request_text = request.text
-        if getattr(self.settings, "voice_operator_v2_enabled", False):
-            from ..voice.resolve import resolve_reference
-
-            resolved = resolve_reference(request_text, self.entity_memory,
-                                         request.session_id, kind="app")
-            if resolved:
-                log.info("voice operator v2: resolved a pronoun reference")
-                request_text = resolved
-        plan = self.planner.parse(request_text, request.context)
+        # V2 (flagged): a pronoun may refer to what the last mission actually
+        # verified. Planning resolves such a reference only as a fallback --
+        # when the spoken sentence reached no goal on its own -- so a follow-up
+        # the rules already understand ("did it work", "what time is it") is
+        # answered as spoken rather than having its pronoun rewritten. The
+        # resolved sentence then travels the ordinary path through the same
+        # ToolSpec validation and permission gate. Nothing is authorized here.
+        plan = self._plan_with_entity_resolution(request)
         if plan.referent is not None:
             self._resolve_email_referent(request, plan)
             if plan.direct_reply:
@@ -1121,18 +1157,12 @@ class JarvisCore:
 
         # --- Stage 1: intent + planning -------------------------------------
         # Same V2 pronoun rewrite as the other command surface, so "close it"
-        # behaves identically whether it arrives by voice or by typing. The
-        # resolved name is planned and gated exactly like a typed one.
-        request_text = request.text
-        if getattr(self.settings, "voice_operator_v2_enabled", False):
-            from ..voice.resolve import resolve_reference
-
-            resolved = resolve_reference(request_text, self.entity_memory,
-                                         request.session_id, kind="app")
-            if resolved:
-                log.info("voice operator v2: resolved a pronoun reference")
-                request_text = resolved
-        plan = self.planner.parse(request_text, request.context)
+        # behaves identically whether it arrives by voice or by typing. It is a
+        # fallback: only a sentence the rules could not route has its pronoun
+        # resolved, so a follow-up the planner already understands is not
+        # rewritten underneath it. The resolved name is planned and gated
+        # exactly like a typed one.
+        plan = self._plan_with_entity_resolution(request)
         response.intent = plan.intent
         response.plan = plan
         response.model_used = plan.planner

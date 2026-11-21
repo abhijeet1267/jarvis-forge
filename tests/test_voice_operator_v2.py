@@ -113,3 +113,48 @@ def test_pronoun_refusal_text_is_still_present_in_planner():
     with open(planner_module.__file__, "r", encoding="utf-8") as handle:
         text = handle.read()
     assert "Never infer a broad target from a vague pronoun" in text
+
+
+def test_resolution_is_a_fallback_not_a_prepass(core):
+    """A rule the planner already understands must not be rewritten away.
+
+    Resolution used to run *before* planning and rewrite every pronoun. A
+    pronoun is an ordinary English word, so sentences the rule chain handles
+    correctly -- "did it work" (``current_task``), "cancel that"
+    (``stop_task``), "what time is it" (``time``) -- had their pronoun
+    substituted and were re-parsed into ``unknown``. Resolution must run only
+    when the spoken sentence reached no goal on its own.
+    """
+    core.settings.voice_operator_v2_enabled = True
+    core.entity_memory.record("s1", "app", "Finder", verified=True, evidence="process")
+
+    for text, expected_intent in (
+        ("did it work", "current_task"),
+        ("did that work", "current_task"),
+        ("cancel that", "stop_task"),
+        ("stop this", "stop_task"),
+        ("what time is it", "time"),
+    ):
+        plan = core._plan_with_entity_resolution(_request(text))
+        assert plan.intent == expected_intent, (
+            f"{text!r} was rewritten away from {expected_intent!r} to {plan.intent!r}")
+
+
+def test_resolution_still_handles_a_bare_pronoun(core):
+    """The case the feature exists for -- a pronoun the rules refuse -- resolves."""
+    core.settings.voice_operator_v2_enabled = True
+    core.entity_memory.record("s1", "app", "Finder", verified=True, evidence="process")
+
+    plan = core._plan_with_entity_resolution(_request("close it"))
+    assert plan.intent == "close_app"
+    assert plan.actions and plan.actions[0].params.get("app") == "finder"
+
+
+def test_fallback_off_leaves_pronoun_refused(core):
+    """With the flag off, the same pronoun plan is the planner's own refusal."""
+    core.settings.voice_operator_v2_enabled = False
+    core.entity_memory.record("s1", "app", "Finder", verified=True, evidence="process")
+
+    plan = core._plan_with_entity_resolution(_request("close it"))
+    assert plan.intent == "unknown"
+    assert plan.reply_kind == "not_understood"

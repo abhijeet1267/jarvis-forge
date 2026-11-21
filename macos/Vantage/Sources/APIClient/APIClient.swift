@@ -51,6 +51,32 @@ final class APIClient: ObservableObject {
         (token ?? "").isEmpty == false
     }
 
+    /// The token file this process actually reads, as an absolute path.
+    /// Error and diagnostic text must name this, not the default: with
+    /// `JARVIS_HOME` set, `~/.jarvis-forge/api_token` is not the file in use.
+    var tokenFilePath: String { tokenURL.path }
+
+    /// An actionable sentence for a rejection, naming the token file actually
+    /// in use and the most likely cause in this process's state. A directory
+    /// that does not exist and a missing file are different problems from a
+    /// token the backend refused, and they are fixed differently.
+    func authorizationHint() -> String {
+        let profile = tokenURL.deletingLastPathComponent().path
+        var isDirectory: ObjCBool = false
+        let profileExists = FileManager.default.fileExists(atPath: profile, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+        if !profileExists {
+            return "Not authorized. The profile directory \(profile) does not exist, so no "
+                + "API token could be read from \(tokenURL.path). Start the Vantage backend "
+                + "so it creates the profile."
+        }
+        if !hasToken {
+            return "Not authorized. No API token found at \(tokenURL.path). The backend "
+                + "writes this file when it first starts."
+        }
+        return "Not authorized. The backend rejected the API token at \(tokenURL.path)."
+    }
+
     func refreshToken() -> String? {
         token = readToken()
         return token
@@ -937,7 +963,7 @@ final class APIClient: ObservableObject {
         case 200...299:
             return
         case 401:
-            throw APIError.unauthorized
+            throw APIError.unauthorized(authorizationHint())
         case 429:
             throw APIError.rateLimited
         default:
@@ -956,7 +982,7 @@ final class APIClient: ObservableObject {
 
 enum APIError: LocalizedError, Equatable {
     case invalidURL(String)
-    case unauthorized
+    case unauthorized(String)
     case rateLimited
     case httpError(Int, String)
     case transport(String)
@@ -966,8 +992,8 @@ enum APIError: LocalizedError, Equatable {
         switch self {
         case .invalidURL(let url):
             return "Invalid URL: \(url)"
-        case .unauthorized:
-            return "Not authorized. Check that the API token exists at ~/.jarvis-forge/api_token."
+        case .unauthorized(let message):
+            return message
         case .rateLimited:
             return "Too many requests. Slow down."
         case .httpError(let code, let detail):
