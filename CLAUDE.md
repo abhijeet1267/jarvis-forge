@@ -45,7 +45,8 @@ task queue are the source of truth across sessions.
 .venv/bin/python -m pytest -q -p no:cacheprovider          # full suite (slow; run per-file when iterating)
 .venv/bin/python -m pytest tests/<file>.py -q -p no:cacheprovider
 build_app.py && install_app.sh          # macOS bundle (needs pillow; see requirements.txt)
-swift build -C macos/Vantage            # native macOS app (SPM)
+swift build --package-path macos/Vantage  # native macOS app (SPM)
+# (`swift build -C macos/Vantage` does not work: `-C` is not a swift build flag.)
 # Android native: cd android && ./gradlew assembleRelease   (no wrapper script yet)
 ```
 
@@ -72,8 +73,7 @@ skip by weakening the test.
   untrusted input. Model-proposed actions go through the permission engine —
   the model never bypasses it.
 - Do not push, publish releases, or touch the remote unless the user
-  explicitly authorizes it for that action. (Repo is ahead of origin by
-  ~69 commits; that is pre-existing.)
+  explicitly authorizes it for that action.
 
 ## Working rules
 
@@ -104,8 +104,11 @@ not re-report them as live defects.
   `installers/android/build_apk.sh` is marked DEPRECATED, the release invokes
   `./android/build_apk.sh`, and `tests/test_release_pipeline.py` enforces both
   (3 passed).
-- **`android/` (canonical) is still untracked by git** — `git ls-files android/`
-  returns 0 files. Unchanged; it must not be `git clean`ed away.
+- **`android/` is committed** (since `32f7371`, 2026-11-14) — `git ls-files
+  android/` lists 64 files and `git status android/` is clean. The "untracked,
+  must never be `git clean`ed" warning is retired; `android/` is protected by
+  being in git now, which is strictly better. What remains is that it **cannot
+  be built on this machine** — there is no JDK and no Android SDK installed.
 - ~~Native Android client uses the legacy `/phone` + `/auth/session` contract; no
   cert pinning~~ **fixed**: the client redeems `POST /companion/pairing-redeem`
   and `PinnedCertificateTrustManager` computes the leaf's SHA-256 and throws
