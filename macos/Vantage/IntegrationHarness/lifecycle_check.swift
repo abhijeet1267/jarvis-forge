@@ -15,6 +15,7 @@ let BASE = "/tmp/bm_harness"
 let MODEF = BASE + "/mode"
 let PORTF = BASE + "/port"
 let ROOTF = BASE + "/source_root"
+let PROFILEF = BASE + "/profile"
 
 func readModeFile(_ p: String) -> String {
     (try? String(contentsOfFile: p, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -40,6 +41,9 @@ setenv("JARVIS_HOME", scratch, 1)
 // hand-written copy drifted the moment the resolver learned to search.
 let expectedRoot = BackendManager.resolvedProjectDir()
 try? expectedRoot.write(toFile: ROOTF, atomically: true, encoding: .utf8)
+// The fake backend must report the SAME profile this driver launched with, or
+// the app's profile guard would (correctly) refuse it in every normal mode.
+try? scratch.write(toFile: PROFILEF, atomically: true, encoding: .utf8)
 print("harness: backend on \(port)")
 
 func describe(_ s: BackendManager.State) -> String {
@@ -178,6 +182,34 @@ check("foreign folder -> connect() starts nothing (stays error, never starting)"
 
 // Restore this checkout's root for the remaining cases.
 try? expectedRoot.write(toFile: ROOTF, atomically: true, encoding: .utf8)
+
+// 9b. Same checkout, DIFFERENT profile -> refused. This is the isolation defect:
+// an app launched for a disposable JARVIS_HOME must not attach to a backend from
+// the same checkout that serves another (e.g. the production) profile. `source_root`
+// matches here, so only the profile guard can catch it. The state must name both
+// profiles and must stay an error; connect() must still start nothing.
+let otherProfile = NSTemporaryDirectory() + "/bm_other_profile_\(Int.random(in: 0..<999999))"
+try? otherProfile.write(toFile: PROFILEF, atomically: true, encoding: .utf8)
+writeMode("up")
+await m.refresh()
+guard case .error(let profMsg) = m.state else {
+    check("profile mismatch -> error", false, describe(m.state))
+    exit(1)
+}
+check("profile mismatch -> error", true, "")
+check("profile mismatch -> names the mismatch, not the folder",
+      profMsg.contains("different profile") && !profMsg.contains("different folder"),
+      profMsg)
+check("profile mismatch -> says nothing was attached",
+      profMsg.contains("Nothing was attached"), profMsg)
+await m.connect()
+let afterProfConnect = describe(m.state)
+check("profile mismatch -> connect() starts nothing (stays error, never starting)",
+      afterProfConnect.hasPrefix("error"), afterProfConnect)
+check("profile mismatch -> still running is NOT claimed",
+      afterProfConnect != "running", afterProfConnect)
+// Restore the matching profile for the remaining cases.
+try? scratch.write(toFile: PROFILEF, atomically: true, encoding: .utf8)
 
 // 10. Foreign service -> error, never healthy
 writeMode("foreign-service")
