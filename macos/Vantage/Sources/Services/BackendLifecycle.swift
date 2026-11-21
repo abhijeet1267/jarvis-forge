@@ -286,13 +286,28 @@ actor BackendLifecycle {
 
     /// The same interpreter the project itself uses when present; otherwise a
     /// system Python. Absence of all of them is a typed error, not a crash.
+    ///
+    /// A packaged bundle has no `.venv`, so this used to fall through to
+    /// `/usr/bin/python3` — which exists but cannot import fastapi. The
+    /// lifecycle action then failed inside the child and the UI only saw a
+    /// silent non-zero exit, so "Start Backend" did nothing after a crash.
+    /// The bundle ships a working interpreter and records it in
+    /// `python_path.txt` (relative, beside run.py); prefer it when it is there.
     private func resolvePython(repo: URL) throws -> URL {
-        let candidates = [
-            repo.appendingPathComponent(".venv/bin/python").path,
+        var candidates: [String] = []
+        candidates.append(repo.appendingPathComponent(".venv/bin/python").path)
+        if let recorded = try? String(contentsOf: repo.appendingPathComponent("python_path.txt"),
+                                      encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !recorded.isEmpty {
+            candidates.append(recorded.hasPrefix("/")
+                ? recorded
+                : repo.appendingPathComponent(recorded).path)
+        }
+        candidates.append(contentsOf: [
             "/usr/bin/python3",
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
-        ]
+        ])
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }

@@ -56,6 +56,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # `run.py` below was invoked as `.venv/bin/python`, but `.venv` is
+      # gitignored and nothing in this workflow created it -- so the spawn failed
+      # with 127, the 60s poll timed out, and the job failed before pytest ever
+      # ran. The step looked like a backend defect and was purely a missing
+      # premise. Create the venv and install into the same one the step uses.
+      - name: Create the virtualenv the backend step expects
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+
       # The voice tests' premise is "a capture backend is installed and macOS
       # consent varies". A bare runner has no ffmpeg, so the honest state there is
       # no_backend -- which is a different scenario, not a passing one. Install the
@@ -81,11 +92,16 @@ jobs:
       # point of those files is that they check what the server actually sends.
       - name: Start the backend the wire-contract tests pin
         run: |
+          # The readiness probe deliberately hits `/health`, which is
+          # unauthenticated. The previous version sent a token read from
+          # `$HOME/.jarvis-forge/api_token` -- a file that exists on a developer's
+          # machine and never on a fresh runner, so the substitution was empty and
+          # the header pointless. `/health` answers without one; keep the probe
+          # to what it actually needs to prove (the server bound and is serving).
           .venv/bin/python run.py > "$RUNNER_TEMP/backend.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/backend.pid"
           for i in $(seq 1 60); do
-            if curl -sf -o /dev/null "http://127.0.0.1:8765/health" \
-               -H "X-JARVIS-Token: $(cat "$HOME/.jarvis-forge/api_token" 2>/dev/null)"; then
+            if curl -sf -o /dev/null "http://127.0.0.1:8765/health"; then
               echo "backend is answering"; exit 0
             fi
             sleep 1

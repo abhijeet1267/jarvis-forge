@@ -557,8 +557,7 @@ final class BackendManager: ObservableObject {
         startupTrace.append(line)
         if startupTrace.count > 200 { startupTrace.removeFirst(startupTrace.count - 200) }
         // Best effort: a trace that cannot be written must not stop a start.
-        let home = ProcessInfo.processInfo.environment["JARVIS_HOME"]
-            ?? (NSHomeDirectory() + "/.jarvis-forge")
+        let home = Self.resolvedHome()
         let path = home + "/backend-startup.log"
         if let handle = FileHandle(forWritingAtPath: path) {
             handle.seekToEndOfFile()
@@ -567,6 +566,19 @@ final class BackendManager: ObservableObject {
         } else {
             try? (line + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// The profile this app and the backend it starts both use.
+    ///
+    /// One rule, in one place. It was previously written out at each call site,
+    /// which is how the spawn path came to omit it entirely while `trace()` and
+    /// `APIClient` honoured it -- so an app opened without `JARVIS_HOME` logged to
+    /// the real profile, read its token from the real profile, and then started a
+    /// backend in the real profile. `APIClient.swift` reads the same variable with
+    /// the same default; keep the two in step.
+    static func resolvedHome() -> String {
+        ProcessInfo.processInfo.environment["JARVIS_HOME"]
+            ?? (NSHomeDirectory() + "/.jarvis-forge")
     }
 
     private func startBackend() async {
@@ -630,6 +642,25 @@ final class BackendManager: ObservableObject {
         if FileManager.default.fileExists(atPath: bundledPackages) {
             env["PYTHONNOUSERSITE"] = "1"   // ignore ~/.local, which would shadow them
         }
+
+        // Two inherited variables must be corrected before spawning, both measured.
+        //
+        // 1. `JARVIS_GUARDIAN_PID` is a watchdog handle: `run.py` arms
+        //    start_guardian_from_env(), which kills the backend once that pid is
+        //    no longer its parent. Inheriting OUR parent's pid therefore tells the
+        //    new backend to watch a process that never spawned it -- it exits
+        //    within a poll interval. That is how a launched dev bundle ended up
+        //    replacing the backend that was already running: the old process was
+        //    not signalled by this app, it was told to die by a guardian id it was
+        //    never given. Cleared here, and `run.py` inherits no such claim.
+        // 2. The profile. `scripts/backend_lifecycle.py` always passes JARVIS_HOME
+        //    to the backend it starts (:673); this spawner did not, so an app
+        //    opened with `open -n` -- which carries no JARVIS_HOME -- made its
+        //    child fall back to ~/.jarvis-forge. A development bundle then wrote
+        //    into the user's real profile. Passing it explicitly means the child
+        //    always lands in the same home the app itself reads.
+        env.removeValue(forKey: "JARVIS_GUARDIAN_PID")
+        env["JARVIS_HOME"] = Self.resolvedHome()
         proc.environment = env
 
         // Drain the child's output. A Pipe that nobody reads fills its buffer and
@@ -798,13 +829,24 @@ final class BackendManager: ObservableObject {
         // Common checkout locations. `AppData/vantage/jarvis-forge` was the only
         // spelling this used to try, so an ordinary clone in `AppData/Vantage` --
         // or in `~/code`, or with any other capitalisation -- found nothing and
-        // the app sat there connected to no backend. Search the folders rather
-        // than enumerating one guess.
+        // the app sat there connected to no backend.
+        //
+        // This is a FALLBACK for a bundle installed with no checkout nearby, and it
+        // is deliberately deterministic: the fixed locations are tried in the order
+        // written, and the `~/AppData` listing is sorted. It used to be unsorted,
+        // and `contentsOfDirectory` returns filesystem order -- which on this machine
+        // (13 qualifying checkouts) is not alphabetical. The consequence was worse
+        // than picking "a" checkout: `checkIdentity()` uses this same value to judge
+        // whether a *running* backend belongs to this app, so the verdict for one
+        // unchanged backend alternated between `.running` and "different folder"
+        // across launches of the same binary. Sorting does not make the guess
+        // correct; it makes it stable and inspectable. A launch that must be
+        // unambiguous says so with `JARVIS_PROJECT_DIR`.
         let home = NSHomeDirectory()
         var roots = [home, home + "/AppData", home + "/code", home + "/dev",
                      home + "/Documents", home + "/Projects", home + "/src"]
         if let names = try? FileManager.default.contentsOfDirectory(atPath: home + "/AppData") {
-            roots.append(contentsOf: names.map { home + "/AppData/" + $0 })
+            roots.append(contentsOf: names.sorted().map { home + "/AppData/" + $0 })
         }
 
         for root in roots {

@@ -442,13 +442,57 @@ def ownership_payload(port: int) -> Optional[Dict[str, Any]]:
     return {**record, "pid_alive": pid_alive(record.get("pid"))}
 
 
+def backend_interpreter() -> str:
+    """The interpreter a started backend runs under.
+
+    A checkout uses its venv. A packaged bundle has none: it stages its packages
+    beside ``run.py`` and records the interpreter it was built against in
+    ``python_path.txt`` (written by ``scripts/bundle_python.sh``, relative to the
+    same directory). Returning the venv path there made every start fail with
+    "No such file or directory", so the app's own "Start Backend" button could
+    never bring a crashed backend back. Honouring the recorded interpreter keeps
+    an app-initiated start and a CLI start the same process shape in both
+    layouts.
+    """
+    venv = REPO / ".venv" / "bin" / "python"
+    if venv.exists():
+        return str(venv)
+    recorded = REPO / "python_path.txt"
+    try:
+        text = recorded.read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if text:
+        path = Path(text)
+        return str(path if path.is_absolute() else (REPO / path))
+    return str(venv)
+
+
+def backend_env() -> Dict[str, str]:
+    """Environment for a started backend, with the bundle's packages on the path.
+
+    A bundle's interpreter imports fastapi only when both its root (for
+    ``run.py``) and its staged ``site-packages`` are on ``PYTHONPATH`` --
+    exactly what ``BackendManager.startBackend`` sets for an in-process spawn.
+    Without it the child died on ``import fastapi`` and the lifecycle action
+    reported only a silent non-zero exit.
+    """
+    env = dict(os.environ)
+    staged = REPO / "site-packages"
+    if staged.is_dir():
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(REPO), str(staged)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        env["PYTHONNOUSERSITE"] = "1"
+    return env
+
+
 def spawn_command(port: int, host: str) -> list:
     """The argv a started backend runs. A seam, so a test can serve a stub.
 
     The real command is this checkout's own interpreter and launcher: an
     app-initiated start and a CLI start must produce the same process shape.
     """
-    return [str(REPO / ".venv" / "bin" / "python"), str(REPO / "run.py"),
+    return [backend_interpreter(), str(REPO / "run.py"),
             "serve", "--port", str(port), "--host", host]
 
 
@@ -669,7 +713,7 @@ def start(port: int, home: Optional[str] = None) -> Tuple[bool, str]:
             return ok, message
         # A listener that vanished between the probe and describe(): fall through
         # to a normal start, which fails visibly if it was real after all.
-    env = dict(os.environ)
+    env = backend_env()
     env["JARVIS_HOME"] = str(profile)
     host = _bind_host(str(profile))
     log_file = profile / "backend.log"

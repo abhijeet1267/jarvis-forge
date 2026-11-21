@@ -219,6 +219,16 @@ struct HomeView: View {
         .background(V.background)
         .navigationTitle("Home")
         .task { await loadAll() }
+        // Home is the first screen shown, so it appears while a cold launch is
+        // still starting the backend: `.task` runs immediately, every section
+        // fetch fails against a port that is not listening yet, and the page
+        // then keeps saying "the backend did not answer" while the pill beside
+        // it reads "Running". Nothing reloaded on recovery, so the only cure was
+        // to click Retry. Reload when the connection becomes usable.
+        .onChange(of: backend.state) { newValue in
+            guard newValue == .running else { return }
+            Task { await loadAll() }
+        }
         .refreshable { await loadAll() }
     }
 

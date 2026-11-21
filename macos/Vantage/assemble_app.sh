@@ -48,7 +48,13 @@ if [ -f "${PROJECT_DIR}/run.py" ]; then
     echo "==> Staging backend from ${PROJECT_DIR}"
     for item in run.py jarvis dashboard scripts native pyproject.toml requirements.txt; do
         if [ -d "${PROJECT_DIR}/${item}" ]; then
-            rsync -a --exclude '__pycache__' --exclude '*.pyc' \
+            # `--delete` so a file REMOVED from the checkout also disappears from
+            # the bundle. Without it the staged copy silently accumulates dead
+            # modules: the bundle's backend reports its own Resources dir as its
+            # source_root (jarvis/runtime/identity.py), so a stale copy audits
+            # itself as current and the app shows "healthy" while running code
+            # that no longer exists in the checkout.
+            rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
                   "${PROJECT_DIR}/${item}/" "${RESOURCES}/${item}/"
         elif [ -f "${PROJECT_DIR}/${item}" ]; then
             cp "${PROJECT_DIR}/${item}" "${RESOURCES}/"

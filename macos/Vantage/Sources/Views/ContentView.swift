@@ -85,6 +85,18 @@ struct ContentView: View {
             // question, so asking at launch is safe and changes nothing.
             await backend.refreshLifecycle()
         }
+        // The lifecycle verdict is what produces the footer's recovery button
+        // ("Start Backend" / "Restart Backend…"), and it was read exactly once
+        // here at launch. A backend that later exited left that verdict stale,
+        // so `recoveryTitle` stayed nil: the footer said the backend had died
+        // and offered nothing to bring it back. Re-read it whenever the
+        // connection changes — including on the way back to `.running`, or the
+        // "Start Backend" button stays on screen after the backend it started
+        // is already answering. This only reads status; it never signals
+        // anything.
+        .onChange(of: backend.state) { _ in
+            Task { await backend.refreshLifecycle() }
+        }
         // No .onDisappear { disconnect() }: this app is a service monitor.
         // Teardown happens once, on quit, in VantageApp.applicationWillTerminate.
     }
@@ -135,6 +147,7 @@ struct ContentView: View {
             case .capabilities: CapabilityRoutingView()
             case .devices:      DevicesView()
             case .approvals:    ApprovalsView()
+            case .attentionCenter: AttentionCenterView()
             case .activity:     ActivityView()
             case .memory:       MemoryView()
             case .settings:     SettingsView()
@@ -170,7 +183,7 @@ private struct VantageSidebar: View {
                     group("People & Work", [.work, .people])
                     group("Configure", [.providers, .capabilities, .devices, .preferences, .settings])
                     group("Trust & Privacy", [.safety, .egress, .autonomy])
-                    group("Oversight", [.assurance, .undo, .approvals, .activity, .memory])
+                    group("Oversight", [.assurance, .undo, .approvals, .attentionCenter, .activity, .memory])
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
@@ -385,7 +398,7 @@ private struct StatusFooter: View {
 enum NavItem: String, Identifiable, CaseIterable {
     case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
-         activity, memory, settings
+         activity, memory, settings, attentionCenter
     // Phase 3
     case briefing, capture, documents, preferences
 
@@ -437,6 +450,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .capabilities: return "Capabilities"
         case .devices: return "Devices"
         case .approvals: return "Approvals"
+        case .attentionCenter: return "Attention Center"
         case .activity: return "Activity"
         case .memory: return "Memory"
         case .settings: return "Settings"
@@ -489,6 +503,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .capabilities: return "sparkles.rectangle.stack"
         case .devices: return "macbook.and.iphone"
         case .approvals: return "checkmark.shield.fill"
+        case .attentionCenter: return "bell.badge.fill"
         case .activity: return "clock.arrow.circlepath"
         case .memory: return "brain.head.profile"
         case .settings: return "gearshape.fill"

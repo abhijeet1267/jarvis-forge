@@ -4507,7 +4507,8 @@ def _meeting_conflict(events: List[Any], meeting: Any) -> Optional[Dict[str, Any
 
 
 @app.get("/attention")
-async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
+async def attention_endpoint(_: None = Protected,
+                             include_acknowledged: bool = False) -> Dict[str, Any]:
     """Everything that needs a person right now, gathered from real state.
 
     Four honest sources, each read from the thing that owns it:
@@ -4521,8 +4522,17 @@ async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
 
     Nothing is invented to fill the list: an empty list means none of these are
     true, and each item names the surface where it can be resolved.
+
+    Acknowledgements (``POST /attention/ack``) never remove an item or touch
+    the row behind it -- the source state is audit evidence. An acknowledged
+    item still appears, flagged ``acknowledged: true`` with its ``ack_key``,
+    because a list that silently hid what a person muted would stop being an
+    honest account of what is wrong. ``include_acknowledged`` adds the note and
+    timestamp of the acknowledgement to those items; it does not filter
+    anything out, by the same rule.
     """
     from datetime import datetime as _dt
+    from ..core.attention_acks import AttentionAcks
     from ..core.post_service import PostService
     from ..scheduler.store import ScheduleStore
 
@@ -4588,7 +4598,75 @@ async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
             "ref": draft.draft_id,
         })
 
-    return {"count": len(items), "items": items}
+    # Stamp each item with its stable key and whether a person already saw it.
+    # An item with no ref has no identity to remember, so it stays flagged
+    # unacknowledged rather than borrowing another item's key.
+    acks = AttentionAcks().entries()
+    acknowledged_count = 0
+    for item in items:
+        ref = item.get("ref")
+        key = f"{item['kind']}:{ref}" if ref else ""
+        if key:
+            item["ack_key"] = key
+            item["acknowledged"] = key in acks
+        else:
+            item["acknowledged"] = False
+        if item["acknowledged"]:
+            acknowledged_count += 1
+            if include_acknowledged:
+                item["ack_at"] = acks[key].get("at", "")
+                item["ack_note"] = acks[key].get("note", "")
+
+    return {"count": len(items), "acknowledged_count": acknowledged_count,
+            "items": items}
+
+
+class AttentionAckBody(BaseModel):
+    key: str
+    note: str = ""
+
+
+class AttentionUnackBody(BaseModel):
+    key: str
+
+
+def _validated_ack_key(key: Any) -> str:
+    """Reject anything that is not ``{lowercase kind}:{non-empty ref}``."""
+    from ..core.attention_acks import is_valid_ack_key
+
+    if not is_valid_ack_key(key):
+        raise HTTPException(
+            status_code=422,
+            detail=("key must look like 'kind:ref' -- a lowercase kind, a "
+                    "colon, a non-empty ref -- and be at most 256 characters"))
+    return str(key)
+
+
+@app.post("/attention/ack")
+def acknowledge_attention_item(body: AttentionAckBody, _: None = Protected) -> Dict[str, Any]:
+    """Record that a person has seen one attention item. Idempotent.
+
+    This mutes nothing and deletes nothing: the job or schedule row that
+    produced the item is left exactly as it was, and the item keeps appearing,
+    flagged ``acknowledged: true``. Acknowledging twice returns the original
+    timestamp rather than failing.
+    """
+    from ..core.attention_acks import AttentionAcks
+
+    key = _validated_ack_key(body.key)
+    at = AttentionAcks().ack(key, note=body.note or "")
+    return {"acknowledged": True, "key": key, "at": at}
+
+
+@app.post("/attention/unack")
+def unacknowledge_attention_item(body: AttentionUnackBody,
+                                 _: None = Protected) -> Dict[str, Any]:
+    """Remove an acknowledgement, so a recurring failure can surface again."""
+    from ..core.attention_acks import AttentionAcks
+
+    key = _validated_ack_key(body.key)
+    removed = AttentionAcks().unack(key)
+    return {"acknowledged": False, "key": key, "removed": removed}
 
 
 @app.get("/posts")
