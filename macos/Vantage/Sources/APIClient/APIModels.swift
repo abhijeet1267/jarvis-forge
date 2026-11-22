@@ -1322,6 +1322,10 @@ extension APIModels {
         let options: [String: String]?
         let has_key: Bool?
         let configured: Bool?
+        /// Whether a local listener answered when the catalogue was read.
+        /// `nil` for a hosted vendor: nothing was probed, so nothing is claimed.
+        /// Distinct from `configured`, which only says a provider and URL are set.
+        let reachable: Bool?
         let tested_at: Double?
         let test_ok: Bool?
         let test_note: String?

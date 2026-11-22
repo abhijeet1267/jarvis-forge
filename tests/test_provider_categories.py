@@ -363,3 +363,54 @@ def test_modality_matching_narrows_to_the_job():
     assert _model_fits(image_model, "image")
     assert not _model_fits(chat_model, "image")
     assert _model_fits(silent, "image"), "a provider that publishes nothing is not narrowed"
+
+# ---------------------------------------------------------------------------
+# Reachability is a different claim from configuration
+# ---------------------------------------------------------------------------
+
+def test_configured_and_reachable_are_separate_claims(home):
+    """A dead local pool is configured, and the screen must be able to say so.
+
+    `configured` only means the block has a provider and a base URL. chat2api points
+    at 127.0.0.1:8099 and takes no key, so it reported `configured: true` while
+    nothing was listening -- and the tab said "Configured — untested", which reads
+    as a to-do rather than as "the local gateway is not running". The two facts are
+    now reported separately.
+    """
+    pc.set_category("text", home=home, provider="chat2api",
+                    base_url="http://127.0.0.1:8099/v1")
+    block = {c["category"]: c["settings"] for c in pc.catalogue(home)}["text"]
+    assert block["configured"] is True
+    # Nothing is expected to answer on 8099 in the test environment. If something
+    # does, the assertion is vacuous rather than wrong -- so assert the *shape*.
+    assert block["reachable"] in (True, False)
+    if pc.reachability("http://127.0.0.1:8099/v1") is False:
+        assert block["reachable"] is False
+
+
+def test_a_remote_vendor_is_never_asserted_reachable(home):
+    """Hosted vendors are not probed: nil, never True, never False."""
+    pc.set_category("text", home=home, provider="openai",
+                    base_url="https://api.openai.com/v1")
+    block = {c["category"]: c["settings"] for c in pc.catalogue(home)}["text"]
+    assert block["configured"] is True
+    assert block["reachable"] is None
+
+
+def test_reachability_answers_none_for_an_unset_url_and_false_for_a_dead_one():
+    assert pc.reachability("") is None
+    assert pc.reachability("https://api.openai.com/v1") is None
+    assert pc.reachability("http://127.0.0.1:8099/v1") is False
+
+
+def test_reachability_sees_a_real_listener():
+    import socket
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        assert pc.reachability(f"http://127.0.0.1:{port}/v1") is True
+    finally:
+        srv.close()

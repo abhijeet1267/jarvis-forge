@@ -23,11 +23,14 @@ it never holds one.
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 #: The seven visible tabs, in the order the UI shows them.
 CATEGORIES: tuple = (
@@ -360,6 +363,56 @@ def clear_key(category: str, home: Optional[Path] = None) -> None:
 # Provider catalogue for the UI
 # ---------------------------------------------------------------------------
 
+def _loopback_port(base_url: str) -> Optional[int]:
+    """The port of a loopback endpoint, or ``None`` when the address is remote.
+
+    Only loopback is probed. A hosted vendor's availability is not this process's to
+    assert, and reaching out to one on every catalogue read would be a network call
+    the screen never asked for. ``client.kickstart``-style services that bind
+    ``0.0.0.0`` still resolve to a loopback host here, which is the useful case:
+    ``chat2api`` and nine-router are both local gateways.
+    """
+    try:
+        parsed = urlparse(base_url or "")
+        host = (parsed.hostname or "").strip().lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if host == "localhost":
+        return parsed.port
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return parsed.port
+    except ValueError:
+        pass
+    return None
+
+
+def reachability(base_url: str, *, timeout: float = 0.25) -> Optional[bool]:
+    """Whether a loopback endpoint accepts a TCP connection right now.
+
+    ``True`` connected, ``False`` refused, ``None`` not a loopback address or no port
+    to probe. This is deliberately *not* called ``configured``: the structural claim
+    and the liveness claim are different facts, and collapsing them is what made a
+    dead `chat2api` pool (``127.0.0.1:8099``, nothing listening) report as ready while
+    the UI showed "Configured — untested".
+
+    A bare TCP connect proves a listener accepts, not that it speaks the protocol --
+    the same limitation ``gateway_reachable`` documents. The default timeout is short
+    because this runs inside a screen load and a refused loopback connect returns at
+    once; the 0.25s only bounds the pathological case of a firewalled local port.
+    """
+    port = _loopback_port(base_url)
+    if port is None:
+        return None
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def catalogue(home: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Everything the seven tabs need, in one payload.
 
@@ -378,6 +431,12 @@ def catalogue(home: Optional[Path] = None) -> List[Dict[str, Any]]:
                  "default_base_url": DEFAULT_BASE_URLS.get(pid, "")}
                 for pid in CATEGORY_PROVIDERS[category]
             ],
-            "settings": settings[category].public(),
+            "settings": {
+                **settings[category].public(),
+                # A separate claim from `configured`. `configured` says the block has a
+                # provider and a base URL; this says a local listener answered when the
+                # screen loaded. Hosted vendors stay `None` -- unprobed, never asserted.
+                "reachable": reachability(settings[category].base_url or ""),
+            },
         })
     return out
