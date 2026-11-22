@@ -143,6 +143,49 @@ async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     )
 
 
+async def browser_page_info(ctx: ToolContext, browser_session: str = "") -> Any:
+    """Report the current page's title and URL.
+
+    The controller could always answer this (`page_title`, `current_url`), but
+    neither had a tool, so "what is this page called" reached no capability at all
+    and fell through to the model -- which answered with a dictionary definition of
+    the phrase. A page's own metadata is the one answer that cannot be guessed.
+    """
+    from .browser_controller import PLAYWRIGHT_AVAILABLE
+
+    if not PLAYWRIGHT_AVAILABLE:
+        return _not_available("browser.page_info", ctx.device_id)
+
+    session_id = (browser_session or "").strip() or _controller().latest_session_for(
+        ctx.session_id) or ""
+    if not session_id:
+        return fail("browser.page_info",
+                    "There is no page open in this conversation. Say \"open <url>\" first.",
+                    device=ctx.device_id)
+
+    title = await _controller().page_title(session_id)
+    url = await _controller().current_url(session_id)
+    if not title.ok and not url.ok:
+        return fail("browser.page_info",
+                    "I could not read this page's title or address; the session may "
+                    "have closed.", device=ctx.device_id)
+
+    name = (title.output or {}).get("title") or ""
+    address = (url.output or {}).get("url") or ""
+    if name and address:
+        message = f"This page is “{name}” at {address}."
+    elif name:
+        message = f"This page is “{name}”."
+    else:
+        message = f"This page is at {address}."
+    # `verified` is about the observation, not the page's trustworthiness: the title
+    # came from the live browser, so it is a real reading. The content itself is
+    # still untrusted data.
+    return ok("browser.page_info", message, device=ctx.device_id,
+              verified=bool(name or address), title=name, url=address,
+              browser_session=session_id)
+
+
 async def browser_click(ctx: ToolContext, browser_session: str = "", selector: str = "") -> Any:
     """Click an element on an open page."""
     from .browser_controller import PLAYWRIGHT_AVAILABLE
@@ -344,6 +387,20 @@ SPECS: List[tuple] = [
             tags=["browser", "read"],
         ),
         browser_read,
+    ),
+    (
+        ToolSpec(
+            name="browser_page_info",
+            description="Report the title and address of the open browser page.",
+            agent="laptop",
+            risk=RiskLevel.READ,
+            reversible=True,
+            requires_confirmation=False,
+            parameters={"browser_session": "string"},
+            required_parameters=[],
+            tags=["browser", "read"],
+        ),
+        browser_page_info,
     ),
     (
         ToolSpec(
