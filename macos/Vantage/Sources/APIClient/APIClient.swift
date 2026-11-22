@@ -488,6 +488,17 @@ final class APIClient: ObservableObject {
                               as: APIModels.CodingTaskResult.self)
     }
 
+    /// Ask the configured model provider to propose a fix, and return the diff.
+    ///
+    /// Read-only: the backend tool this calls has no write path. Applying is a
+    /// separate, confirmation-gated call, so a proposal can be reviewed first.
+    func proposeCodeFix(workspaceID: String, goal: String, paths: String = "") async throws -> APIModels.CodingProposalResult {
+        struct Body: Codable { let goal: String; let paths: String }
+        return try await post("/workspaces/\(workspaceID)/propose-fix",
+                              body: Body(goal: goal, paths: paths),
+                              as: APIModels.CodingProposalResult.self)
+    }
+
     /// Which known applications are installed and running on this Mac.
     func appStatus() async throws -> [APIModels.AppStatus] {
         let reply: APIModels.AppStatusList =

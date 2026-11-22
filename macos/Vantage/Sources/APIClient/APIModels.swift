@@ -790,12 +790,33 @@ enum APIModels {
     }
     struct AgentList: Codable { let agents: [AgentSummary]? }
 
+    struct CodingBackend: Codable, Identifiable, Equatable {
+        let id: String
+        let label: String
+        let available: Bool
+        let detail: String?
+    }
+
     struct CodingAvailability: Codable {
         let available: Bool
         let agent: String?
         let detail: String?
         let requires_approval: Bool?
+        /// Each coding path this machine can run, with its own state. `available`
+        /// above is true when *any* of these is — so a screen can say which one
+        /// to use instead of "coding is unavailable" while a provider is fine.
+        let backends: [CodingBackend]?
     }
+    /// A fix the model proposed for one file. `diff` is what a person reviews;
+/// nothing has been written when this arrives.
+    struct CodingProposalResult: Codable {
+        let path: String
+        let diff: String
+        let summary: String?
+        let applies: Bool?
+        let reason: String?
+    }
+
     struct CodingTaskResult: Codable {
         let ok: Bool
         let job_id: String?

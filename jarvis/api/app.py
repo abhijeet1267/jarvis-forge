@@ -5743,6 +5743,39 @@ async def workspaces_propose(
     return change.as_dict()
 
 
+@app.post("/workspaces/{workspace_id}/propose-fix")
+async def workspaces_propose_fix(
+    workspace_id: str, body: dict = Body(None), _: None = Protected
+) -> Dict[str, Any]:
+    """Ask the configured model provider for a fix and return its diff.
+
+    Distinct from `/propose` above, which takes an explicit old/new pair from the
+    caller. This one is the autonomous path: the caller supplies a goal, the model
+    reads the workspace and proposes. It writes nothing -- applying is a separate,
+    confirmation-gated step -- so a proposal can be reviewed before it is real.
+
+    Read-only by construction: the tool it wraps has no write path. `Protected`
+    rather than same-origin, matching the other read-shaped workspace routes.
+    """
+    from ..coding.provider_agent import propose_code_fix
+    from ..tools.base import ToolContext
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a goal is required")
+
+    ctx = ToolContext(settings=get_settings(), device_id="laptop_main")
+    result = await propose_code_fix(ctx, workspace_id=workspace_id, goal=goal,
+                                    paths=str(body.get("paths") or ""))
+    if not getattr(result, "ok", False):
+        detail = getattr(result, "error", "") or "the provider proposed nothing"
+        # 409 for "no provider / not configured": a prerequisite, not a bad request.
+        status = 409 if "provider" in detail.lower() else 422
+        raise HTTPException(status_code=status, detail=detail)
+    return result.output if isinstance(result.output, dict) else {"output": result.output}
+
+
 @app.post("/workspaces/{workspace_id}/apply")
 async def workspaces_apply(
     workspace_id: str, body: ChangeBody, _: None = Protected

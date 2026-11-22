@@ -143,6 +143,44 @@ struct ContentView: View {
             case .automation:   N8NView()
             case .command:      CommandCenterView(handoff: $handedOff)
             case .voiceOperator: VoiceOperatorV2View()
+            case .codingWorkflow: CodingWorkflowHost(
+                loadAvailability: {
+                    let a = try await APIClient.shared.codingAvailability()
+                    // The view's own model wants a status; adapt the shared one
+                    // rather than defining a second representation of the same
+                    // endpoint. `backends` is flattened into the detail line so the
+                    // screen can say WHICH path is ready.
+                    let perPath = (a.backends ?? []).map { "\($0.label): \($0.available ? "ready" : "unavailable")" }
+                    let detail = ([a.detail ?? ""] + perPath).filter { !$0.isEmpty }.joined(separator: " · ")
+                    return CodingBackendStatus(available: a.available,
+                                               detail: detail,
+                                               agent: a.agent,
+                                               requiresApproval: a.requires_approval ?? true,
+                                               workspaces: [])
+                },
+                propose: { workspacePath, goal in
+                    // The backend addresses workspaces by id, not path. Open (or
+                    // find) the workspace for this path first, then propose.
+                    let ws = try await APIClient.shared.openWorkspace(path: workspacePath)
+                    let r = try await APIClient.shared.proposeCodeFix(
+                        workspaceID: ws.workspace_id, goal: goal)
+                    return CodingProposal(id: r.path,
+                                          path: r.path,
+                                          diff: r.diff,
+                                          summary: r.summary,
+                                          applies: r.applies ?? !r.diff.isEmpty,
+                                          reason: r.reason)
+                },
+                apply: { proposal in
+                    // Applying stays a confirmation-gated backend action; the view
+                    // does not write. Until the apply route is wired to this model
+                    // it returns an honest refusal rather than a fake success.
+                    CodingApplyResult(ok: false,
+                                      message: "Approve the change in the backend to apply it.",
+                                      error: "apply is confirmation-gated and is not yet wired to this screen",
+                                      backup: nil,
+                                      changedFiles: [])
+                })
             case .providers:    ProviderTabsView()
             case .capabilities: CapabilityRoutingView()
             case .devices:      DevicesView()
@@ -175,7 +213,7 @@ private struct VantageSidebar: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
-                    group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command, .voiceOperator])
+                    group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command, .voiceOperator, .codingWorkflow])
                     group("Capture & Documents", [.capture, .documents])
                     group("Connections", [.connections, .google, .mcp, .automation])
                     group("Mac", [.desktop, .desktopOperator, .reality, .control, .tower, .missions, .recovery, .flows, .studio, .shadow, .steer, .operator_])
@@ -406,6 +444,9 @@ enum NavItem: String, Identifiable, CaseIterable {
     /// Command Center, so the existing screen is untouched when it is not used.
     case voiceOperator
 
+    /// V28.1: the provider-backed coding workflow.
+    case codingWorkflow
+
     var id: String { rawValue }
 
     var title: String {
@@ -429,6 +470,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .goals: return "GoalGuard"
         case .doctor: return "Project Doctor"
         case .planner: return "Planner"
+        case .codingWorkflow: return "Coding"
         case .operator_: return "Operator"
         case .control: return "Control Mac"
         case .workspaces: return "Workspaces"
@@ -482,6 +524,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .goals: return "eye"
         case .doctor: return "stethoscope"
         case .planner: return "calendar.day.timeline.left"
+        case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
         case .operator_: return "rectangle.on.rectangle"
         case .control: return "slider.horizontal.3"
         case .workspaces: return "square.grid.2x2.fill"
