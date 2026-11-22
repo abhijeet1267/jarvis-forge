@@ -199,6 +199,7 @@ class RulePlanner:
             self._emergency_stop,
             self._help,
             self._vantage_self,
+            self._mission_status,
             self._list_apps,
             self._frontmost_app,
             self._screenshot,
@@ -1478,10 +1479,50 @@ class RulePlanner:
         )
 
     def _list_directory(self, text: str, raw: str) -> Optional[Intent]:
-        captured = self._match(r"\b(?:list|show me)\b.*?\b(?:contents of|files in|folder)\b\s*(.*)", raw)
-        if captured is None:
+        """List a directory's contents: "list the files", "show files in this
+        folder", "what files are here", "show the contents of this directory".
+
+        The target is an explicit path when the sentence names one ("list files
+        in /tmp", "show files in ~/Documents"); otherwise the configured file
+        workspace (``settings.file_workspace``). It never falls back to the
+        whole home directory -- "list the files" answering with every file under
+        ``~`` is both overwhelming and outside what the person asked for.
+
+        Deferred to other routes: a sentence about code constructs ("list the
+        functions in this source file"), a request to *write* a program ("write
+        a program that lists files"), a sentence naming a specific file with an
+        extension (a read), and managed domains ("list my calendar events").
+        Those contain "list"/"files" but are not a directory listing.
+        """
+        if not (
+            re.search(r"\b(list|show|display|what)\b", text)
+            and re.search(r"\b(files?|folders?|director(?:y|ies)|contents?)\b", text)
+        ):
             return None
-        path = self._arg(captured) or "~"
+        # Not a listing: code inspection, a coding/writing request, a specific
+        # file (read it instead), or a managed-domain query.
+        if re.search(
+            r"\b(functions?|classes?|methods?|variables?|imports?|definitions?|"
+            r"code|source files?|source code)\b",
+            text,
+        ):
+            return None
+        if re.search(r"\b(write|create|generate|program|script|compose)\b", text):
+            return None
+        if re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", raw, re.I):
+            return None
+        if re.search(r"\b(calendar|events?|appointments?|meetings?)\b", text):
+            return None
+
+        # An explicit directory in the sentence wins; anything else ("this
+        # folder", "my workspace", "here") is the configured workspace.
+        explicit = self._match(
+            r"\b(?:in|inside|under|of)\s+((?:~|\.{1,2})?/[^\s,.;!?]+)", raw
+        )
+        if explicit:
+            path = self._arg(explicit)
+        else:
+            path = os.path.expanduser(get_settings().file_workspace)
         return Intent("list_directory", tool="list_directory", params={"path": path})
 
     def _compress(self, text: str, raw: str) -> Optional[Intent]:
@@ -1882,6 +1923,28 @@ class RulePlanner:
                 r"\s*(?:read|refresh)\s+(?:the\s+)?page\s*[.!]?\s*", text, _re.I):
             return Intent("browser_read", tool="browser_read", params={})
 
+        # "what is this page called" / "which website am I on" / "give me the url"
+        # ask for the page's own metadata. Before this rule they reached
+        # `ask_question`, which sends the sentence to the model with no session in
+        # hand -- so "what is this page called" was answered with a dictionary
+        # definition of the phrase rather than the page's title. `page_title` and
+        # `current_url` have existed on the controller all along with no tool over
+        # them; `browser_page_info` is that tool, and this is its route.
+        #
+        # Checked before the read rule above so "what is this page called" cannot be
+        # swept into read: it asks for a name, not the body text.
+        if _re.search(r"\bwhat(?:'s|\s+is)\s+(?:this|the)\s+(?:page|site|website|tab)\s+"
+                      r"(?:called|named|titled)\b", text, _re.I) or \
+                _re.search(r"\b(?:title|name)\s+of\s+(?:this|the)\s+(?:page|site|website|tab)\b",
+                           text, _re.I):
+            return Intent("browser_page_info", tool="browser_page_info", params={})
+        if _re.search(r"\b(?:which|what)\s+(?:website|site|page|url)\s+(?:am\s+i\s+on|is\s+(?:this|open))\b",
+                      text, _re.I) or \
+                _re.fullmatch(r"\s*(?:give\s+me\s+)?(?:the\s+)?(?:url|address|link)\s*[.!]?\s*",
+                              text, _re.I) or \
+                _re.search(r"\bwhat(?:'s|\s+is)\s+the\s+(?:url|address)\b", text, _re.I):
+            return Intent("browser_page_info", tool="browser_page_info", params={})
+
         # Deliberately NO rule for click/type/save. Phase 28 drew this line and two
         # tests protect it: a sentence must not be able to *act* on a page. Those
         # tools stay reachable as confirmable proposals, never as a typed route --
@@ -2279,6 +2342,47 @@ class RulePlanner:
                              r"(actions?|commands?|activity)\b", text):
             return Intent("recent_activity", tool="get_recent_activity", confidence=0.9)
         return None
+
+    def _mission_status(self, text: str, raw: str) -> Optional[Intent]:
+        """Status questions about a *mission*, answered from the mission ledger.
+
+        ``what is my mission status``, ``is my task finished`` and ``what is
+        running right now`` reached ``unknown`` (or, worse, the job table): the
+        existing ``current_task`` route reads jobs and ``explain_failure`` reads a
+        finished failure, and neither is "what is the state of my mission". This
+        route is deliberately narrow -- it fires only when the sentence names a
+        mission/task/job in a status shape, asks "show (my) current mission", or
+        asks what is running -- so it cannot steal "my tasks" (the task list),
+        "show my current task" (the job report), or an ordinary named command. A
+        mission id in the sentence is carried through so the tool reports that
+        exact mission and nothing else.
+        """
+        mission_word = r"(?:mission|task|job)"
+        if not (
+            re.search(rf"\b{mission_word}\b[^?.!]*\b(status|state|progress)\b", text)
+            or re.search(rf"\b(status|state|progress)\b[^?.!]*\b{mission_word}\b", text)
+            or re.search(rf"\bshow\s+(?:me\s+)?(?:the\s+|my\s+)?current\s+mission\b", text)
+            or re.search(rf"\bis\s+(?:my|the)\s+{mission_word}\s+"
+                         rf"(?:finished|done|complete|completed|over|still\s+going)\b",
+                         text)
+            or re.search(rf"\bhas\s+(?:my|the)\s+{mission_word}\s+"
+                         rf"(?:finished|completed|stopped)\b", text)
+            or re.search(r"\bwhat\s+(?:is|s)\s+running\s+(?:right\s+)?now\b", text)
+            or re.search(r"\bwhat\s+happened\s+(?:to|with)\s+my\s+last\s+(?:mission|job)\b",
+                         text)
+        ):
+            return None
+        # A mission id the sentence names is reported by that id alone.
+        explicit = self._match(r"\b(MIS-[0-9a-fA-F]+)\b", raw) or ""
+        focus = ""
+        if not explicit:
+            if re.search(r"\bwhat\s+happened\s+(?:to|with)\s+my\s+last\s+(?:mission|job)\b",
+                         text):
+                focus = "last"
+            elif re.search(r"\brunning\b", text):
+                focus = "running"
+        return Intent("mission_status", tool="get_mission_status",
+                      params={"mission_id": explicit, "focus": focus}, confidence=0.9)
 
     def _frontmost_app(self, text: str, raw: str) -> Optional[Intent]:
         """"show the current application" -- one application, not the list of them.
