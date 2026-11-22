@@ -245,6 +245,32 @@ final class APIClient: ObservableObject {
         try await get("/google/tasks/lists")
     }
 
+    // MARK: - Advanced features
+
+    /// The optional capability flags, as the backend currently understands them.
+    ///
+    /// The response is the *running process's* view, so `restartRequired` on an
+    /// entry means a saved preference has not been loaded yet. Rendering the
+    /// preference instead of the effective value would report an unapplied change
+    /// as active.
+    func advancedFeatures() async throws -> AdvancedFeaturesResponse {
+        try await get("/ai/advanced-features")
+    }
+
+    /// Store an opt-in/out and return the state as the backend now sees it.
+    ///
+    /// The route is same-origin guarded, which `makeRequest` already satisfies for
+    /// loopback calls; a paired phone has no way to reach it. The returned entry is
+    /// authoritative — the caller must not assume the write took effect, because a
+    /// save that needs a restart comes back `awaiting_restart`.
+    func setAdvancedFeature(key: String, enabled: Bool) async throws -> AdvancedFeature {
+        struct Body: Encodable { let enabled: Bool }
+        struct Result: Decodable { let saved: Bool; let feature: AdvancedFeature }
+        let result: Result = try await put("/ai/advanced-features/\(key)",
+                                           body: Body(enabled: enabled))
+        return result.feature
+    }
+
     func googleTaskCreate(_ body: APIModels.GoogleTaskCreateRequest) async throws -> APIModels.GoogleTaskCreateResult {
         try await post("/google/tasks", body: body)
     }

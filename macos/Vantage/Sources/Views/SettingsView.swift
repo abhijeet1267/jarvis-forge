@@ -62,6 +62,7 @@ struct SettingsView: View {
         case .sessions:   SessionSettings()
         case .privacy:    PrivacySettings()
         case .voice:      VoiceSettings()
+        case .advanced:   AdvancedSettingsSection()
         case .about:      AboutSettings()
         }
     }
@@ -70,7 +71,7 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, sessions, privacy, voice, about
+    case connection, sessions, privacy, voice, advanced, about
 
     var id: String { rawValue }
 
@@ -80,6 +81,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .sessions:   return "Sessions"
         case .privacy:    return "Privacy"
         case .voice:      return "Voice"
+        case .advanced:   return "Advanced"
         case .about:      return "About"
         }
     }
@@ -90,8 +92,27 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .sessions:   return "person.2.fill"
         case .privacy:    return "lock.fill"
         case .voice:      return "speaker.wave.2.fill"
+        case .advanced:   return "slider.horizontal.3"
         case .about:      return "info.circle"
         }
+    }
+}
+
+/// Hosts the advanced-feature panel and owns its view model for the section's
+/// lifetime.
+///
+/// A `@StateObject` is correct here, unlike the shared `BackendManager` in
+/// `SettingsView`: this model holds no process-wide resource, so letting it be
+/// released when the section is switched away only costs one reload on return.
+private struct AdvancedSettingsSection: View {
+    @StateObject private var model = AdvancedFeaturesViewModel(
+        load: { try await APIClient.shared.advancedFeatures() },
+        set: { key, enabled in
+            try await APIClient.shared.setAdvancedFeature(key: key, enabled: enabled)
+        })
+
+    var body: some View {
+        AdvancedFeaturesSettings(model: model)
     }
 }
 
