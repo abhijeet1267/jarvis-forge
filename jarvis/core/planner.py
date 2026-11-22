@@ -2235,8 +2235,14 @@ class RulePlanner:
         # bug noun, but it is asking for a *prompt*, not for a fix. The cockpit
         # rule that owns it runs later in the chain, so without this guard my rule
         # would silently steal it -- which it did, and a test caught it.
+        #
+        # The same applies to "ask claude to fix the failing tests": that names an
+        # agent, and `_coding_agent` owns the sentences that do. Both rules live in
+        # this method, so the agent form is checked first rather than deferred --
+        # the agent-named sentence is the more specific request.
         asks_for_prompt = re.search(r"\b(?:prompt|agent prompt|brief)\b", text)
-        wants_fix = (not asks_for_prompt) and re.search(
+        names_an_agent = re.search(rf"\b{self._AGENT_NAMES}\b", raw, re.I)
+        wants_fix = (not asks_for_prompt) and (not names_an_agent) and re.search(
             r"\b(?:fix|repair|resolve|correct|patch)\b", text) and re.search(
             r"\b(?:failing|failed|broken|bug|error|tests?|feature|issue|defect)\b", text)
         if wants_fix:

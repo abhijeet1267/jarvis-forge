@@ -78,3 +78,18 @@ def test_a_prompt_request_is_not_a_fix_request(planner):
     plan = planner.parse("build me an agent prompt to fix the bug")
     assert plan.intent == "laptop_center_agent_prompt", (
         f"a prompt request was captured by {plan.intent!r}")
+
+@pytest.mark.parametrize("sentence", [
+    "ask claude to fix the failing tests",
+    "have the coding agent fix the broken build",
+])
+def test_a_named_agent_still_reaches_the_coding_agent(planner, sentence):
+    """Second regression, caught by the Phase 39 suite.
+
+    A sentence that names a coding agent is a request for *that agent*. The fix
+    rule caught these because they also carry a fix verb and a bug noun, and the
+    more specific request has to win.
+    """
+    plan = planner.parse(sentence)
+    assert plan.intent == "run_coding_agent", (
+        f"a sentence naming an agent was captured by {plan.intent!r}")
