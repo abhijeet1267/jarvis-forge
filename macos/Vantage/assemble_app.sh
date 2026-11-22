@@ -61,13 +61,18 @@ if [ -f "${PROJECT_DIR}/run.py" ]; then
         fi
     done
 
-    # Packages travel with the app. Playwright is 161 MB of the 247 MB venv and
-    # drives browser automation, not the desktop backend.
+    # Packages travel with the app. Playwright IS bundled now: at 161 MB it was
+    # excluded to keep the app small, which meant every browser tool failed inside
+    # the shipped .app while working in a checkout. Measured: the Python package is
+    # required (driver/node cannot be dropped -- the driver refuses to start), but
+    # the Chromium *browser* need not ship, because the driver resolves the machine's
+    # own ~/Library/Caches/ms-playwright when PLAYWRIGHT_BROWSERS_PATH is unset.
+    # See docs/v281_browser_runtime.md for the measurements and the repair path.
     VENV_SITE="${PROJECT_DIR}/.venv/lib/python3.11/site-packages"
     if [ -d "${VENV_SITE}" ]; then
         echo "==> Staging Python packages"
         rsync -a --exclude '__pycache__' --exclude '*.pyc' \
-              --exclude 'playwright' --exclude 'pip' --exclude 'setuptools' \
+              --exclude 'pip' --exclude 'setuptools' \
               --exclude 'pytest' --exclude '_pytest' --exclude 'pygments' --exclude 'pypdf' \
               "${VENV_SITE}/" "${RESOURCES}/site-packages/"
     fi
