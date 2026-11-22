@@ -504,10 +504,11 @@ final class APIClient: ObservableObject {
     /// The backend re-runs the same propose->apply pair as everything else, so the
     /// exact-match guard and the backup both still run: a stale `old` is refused
     /// rather than written over whatever is there now.
-    func applyCodeFix(workspaceID: String, path: String, old: String, new: String) async throws -> APIModels.CodingApplyOutcome {
-        struct Body: Codable { let path: String; let old: String; let new: String }
+    func applyCodeFix(workspaceID: String, path: String, old: String, new: String,
+                      proposalDigest: String) async throws -> APIModels.CodingApplyOutcome {
+        struct Body: Codable { let path: String; let old: String; let new: String; let proposal_digest: String }
         return try await post("/workspaces/\(workspaceID)/apply-fix",
-                              body: Body(path: path, old: old, new: new),
+                              body: Body(path: path, old: old, new: new, proposal_digest: proposalDigest),
                               as: APIModels.CodingApplyOutcome.self)
     }
 

@@ -820,6 +820,10 @@ enum APIModels {
         let old: String?
         let new: String?
         let change: ProposalChange?
+        /// What the review approved. The backend recomputes this from the pair it is
+        /// about to write and refuses on any mismatch, so the patch applied is the
+        /// patch shown.
+        let proposal_digest: String?
     }
 
     /// The change object the proposer returns alongside the diff.
@@ -828,6 +832,7 @@ enum APIModels {
         let relative: String?
         let old: String?
         let new: String?
+        let proposal_digest: String?
     }
 
     /// The result of applying a fix: a backup path on success, an error otherwise.

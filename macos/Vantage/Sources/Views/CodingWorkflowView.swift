@@ -108,14 +108,17 @@ struct CodingProposal: Codable, Identifiable, Equatable {
     /// re-proposes this pair so a stale `old` is refused rather than overwritten.
     let old: String
     let new: String
+    /// What the backend will verify before writing. Sent back on apply, so the
+    /// patch applied is the patch that was shown.
+    let proposalDigest: String
 
     enum CodingKeys: String, CodingKey {
-        case id, path, diff, summary, applies, reason, old, new
+        case id, path, diff, summary, applies, reason, old, new, proposalDigest
     }
 
     init(id: String = UUID().uuidString, path: String, diff: String,
          summary: String? = nil, applies: Bool = true, reason: String? = nil,
-         old: String = "", new: String = "") {
+         old: String = "", new: String = "", proposalDigest: String = "") {
         self.id = id
         self.path = path
         self.diff = diff
@@ -124,6 +127,7 @@ struct CodingProposal: Codable, Identifiable, Equatable {
         self.reason = reason
         self.old = old
         self.new = new
+        self.proposalDigest = proposalDigest
     }
 
     init(from decoder: Decoder) throws {
@@ -138,6 +142,7 @@ struct CodingProposal: Codable, Identifiable, Equatable {
         // only needs to carry them so apply can send the exact pair back.
         self.old = try container.decodeIfPresent(String.self, forKey: .old) ?? ""
         self.new = try container.decodeIfPresent(String.self, forKey: .new) ?? ""
+        self.proposalDigest = try container.decodeIfPresent(String.self, forKey: .proposalDigest) ?? ""
     }
 }
 

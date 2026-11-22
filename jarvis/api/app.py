@@ -5843,27 +5843,45 @@ async def workspaces_apply(
 async def workspaces_apply_fix(
     workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
 ) -> Dict[str, Any]:
-    """Apply a model-proposed fix by re-proposing its exact old/new pair.
+    """Apply the exact change a reviewer approved, and refuse anything else.
 
-    `POST /workspaces/{id}/apply` takes an explicit old/new pair, but the model
-    proposer returns a *change object* rather than a pair the client should have to
-    reconstruct. This route closes that gap so the native Apply button has a real
-    path instead of a stub: it re-runs `changes.propose` on the supplied pair, so
-    the exact-match guard (`propose` refuses when `old` is absent from the file) and
-    the backup both still apply -- this is the same pair of primitives the rest of
-    the workspace uses, not a second write path.
+    This route originally took `old`/`new` straight from the request body, which
+    meant the patch written was whatever the caller sent -- not necessarily the one
+    a person had just looked at. Measured: a pair nobody reviewed was applied with
+    HTTP 200 and the file changed. The proposer hands the client a digest of the
+    pair it produced, and this route requires that digest back, recomputes it from
+    the pair it is about to write, and refuses on any mismatch. A different patch
+    is a new proposal that needs its own review; it is never an edit to this call.
 
-    Same-origin guarded because it modifies files, matching `/apply`.
+    The exact-match guard on the file (`changes.propose` refuses when `old` is no
+    longer present) still runs after the digest check, so a source file that moved
+    underneath the review is caught as well. Same-origin guarded because it writes.
     """
-    from ..coding.changes import apply as apply_change, propose as propose_change
+    from ..coding.changes import apply as apply_change, propose as propose_change, proposal_digest
     from ..coding.workspace import get_workspace_registry
 
     body = body or {}
     path = str(body.get("path") or "").strip()
     old = body.get("old")
     new = body.get("new")
+    digest = str(body.get("proposal_digest") or "").strip()
     if not path or not isinstance(old, str) or not isinstance(new, str):
         raise HTTPException(status_code=422, detail="path, old and new are required")
+    if not digest:
+        raise HTTPException(
+            status_code=422,
+            detail=("proposal_digest is required: it is what proves the pair you "
+                    "are asking me to write is the pair that was reviewed"))
+
+    actual = proposal_digest(path, old, new)
+    if digest != actual:
+        # The client's reviewed content and the content it is asking to write are
+        # different changes. Nothing has been read or written at this point.
+        raise HTTPException(
+            status_code=409,
+            detail=("the patch you supplied is not the patch that was reviewed "
+                    f"(expected {digest}, got {actual}). Nothing was changed; review "
+                    "a fresh proposal."))
 
     workspace = get_workspace_registry().resolve(workspace_id)
     if workspace is None:
@@ -5885,7 +5903,8 @@ async def workspaces_apply_fix(
         target=path,
         risk="external",
         result="success",
-        detail={"workspace": workspace.display, "backup": outcome.get("backup")},
+        detail={"workspace": workspace.display, "backup": outcome.get("backup"),
+                "proposal_digest": actual},
     )
     return outcome
 

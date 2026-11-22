@@ -171,7 +171,8 @@ struct ContentView: View {
                                           applies: r.applies ?? !r.diff.isEmpty,
                                           reason: r.reason,
                                           old: r.old ?? r.change?.old ?? "",
-                                          new: r.new ?? r.change?.new ?? "")
+                                          new: r.new ?? r.change?.new ?? "",
+                                          proposalDigest: r.proposal_digest ?? r.change?.proposal_digest ?? "")
                 },
                 apply: { proposal in
                     // Real apply through the confirmation-gated route: it re-proposes
@@ -185,7 +186,8 @@ struct ContentView: View {
                             workspaceID: ws.workspace_id,
                             path: proposal.path,
                             old: proposal.old,
-                            new: proposal.new)
+                            new: proposal.new,
+                            proposalDigest: proposal.proposalDigest)
                         return CodingApplyResult(ok: r.ok,
                                                  message: r.backup.map { "Applied. Backup: \($0)" },
                                                  error: r.ok ? nil : "the change did not apply",

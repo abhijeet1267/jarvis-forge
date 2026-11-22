@@ -33,6 +33,30 @@ log = get_logger("coding.changes")
 BACKUP_DIR = ".jarvis_backups"
 
 
+def proposal_digest(relative: str, old: str, new: str) -> str:
+    """A stable digest of exactly what a review approved.
+
+    The apply route used to take `old`/`new` straight from the request body, so the
+    patch written was whatever the caller happened to send -- a different patch from
+    the one a person had just looked at, with nothing to notice. Binding the pair to
+    a digest makes that substitution detectable: the client sends back the digest of
+    what it showed, and the server refuses when the pair it is about to write does
+    not hash to it.
+
+    Deliberately not a database: the digest is a pure function of the three fields
+    that define the change, so there is nothing to keep in sync, nothing to expire,
+    and no second store of truth.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    # Length-prefixed so ("ab","c") and ("a","bc") cannot collide by concatenation.
+    for part in (relative, old, new):
+        data = str(part).encode("utf-8")
+        h.update(str(len(data)).encode("ascii") + b":" + data)
+    return "sha256:" + h.hexdigest()
+
+
 @dataclass
 class ProposedChange:
     """A change that has been computed but not written."""
@@ -46,6 +70,11 @@ class ProposedChange:
     applies: bool = True
     reason: str = ""
 
+    @property
+    def digest(self) -> str:
+        """What a reviewer signs off on: the target and the exact pair."""
+        return proposal_digest(self.relative, self.old, self.new)
+
     def as_dict(self) -> Dict[str, Any]:
         return {
             "path": self.relative,
@@ -55,6 +84,7 @@ class ProposedChange:
             "applies": self.applies,
             "reason": self.reason,
             "diff": self.diff,
+            "proposal_digest": self.digest,
         }
 
 
