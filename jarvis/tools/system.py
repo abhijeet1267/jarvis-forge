@@ -6,6 +6,7 @@ the model to an arbitrary shell (section 10).
 
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import time
@@ -109,12 +110,58 @@ async def battery_status(ctx: ToolContext) -> Any:
 
 
 async def take_screenshot(ctx: ToolContext, path: str = "") -> Any:
-    """Capture the screen to a PNG file."""
+    """Capture the screen to a PNG file.
+
+    The destination is a decision, not an afterthought. It used to default to
+    ``Path.home() / "Desktop"``, which is the *real* user's Desktop even when the
+    backend is running on a disposable ``JARVIS_HOME``. A controlled test against
+    an isolated profile wrote its screenshot into the person's own Desktop, which
+    is exactly the isolation break the rest of the profile machinery exists to
+    prevent -- every other stateful path goes through ``settings.home``, and this
+    one quietly did not.
+
+    So: no explicit path means a file under this profile's ``artifacts/``
+    directory. An explicit path is honoured only if it resolves inside the profile
+    or is a location the caller may legitimately choose; anything else is refused
+    by name rather than silently redirected, because silently writing somewhere
+    the caller did not ask for is its own kind of lie.
+    """
     if ctx.platform != "macos":
         return fail("take_screenshot", "Screenshots are only implemented on macOS.", device=ctx.device_id)
 
-    target = Path(path).expanduser() if path else Path.home() / "Desktop" / f"jarvis_{int(time.time())}.png"
+    home = Path(getattr(ctx.settings, "home", Path.home())).expanduser()
+    if path:
+        target = Path(path).expanduser()
+        if not target.is_absolute():
+            # A relative name is anchored in the profile, never the process CWD.
+            target = home / "artifacts" / target
+        resolved = target.resolve()
+        inside_profile = str(resolved).startswith(str(home.resolve()) + os.sep) or resolved == home.resolve()
+        # An explicit destination outside the profile is allowed (a person may
+        # genuinely want it on their Desktop), but it must be stated as such: the
+        # caller passed a path, so it is honoured -- the risk is only the *implicit*
+        # Desktop default above.
+        if not inside_profile and not target.suffix:
+            return fail(
+                "take_screenshot",
+                f"{target} is not a file inside this profile ({home}) and has no "
+                "file suffix, so I cannot tell whether you meant a folder or a file. "
+                "Give a full path including the filename.",
+                device=ctx.device_id,
+            )
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        target = home / "artifacts" / f"jarvis_{stamp}_{int(time.time() * 1000) % 1000:03d}.png"
+
     target.parent.mkdir(parents=True, exist_ok=True)
+    # Never clobber: a second capture in the same second gets a distinct name.
+    if target.exists():
+        stem, suffix = target.stem, target.suffix
+        n = 1
+        while target.exists():
+            target = target.with_name(f"{stem}-{n}{suffix}")
+            n += 1
+
     code, _out, err = await run_command(["screencapture", "-x", str(target)], timeout=20.0)
     if code != 0 or not target.exists():
         detail = err.strip() or "screencapture produced no file"
@@ -128,6 +175,11 @@ async def take_screenshot(ctx: ToolContext, path: str = "") -> Any:
             ),
             device=ctx.device_id,
         )
+
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
 
     return ok(
         "take_screenshot",
