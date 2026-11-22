@@ -2225,6 +2225,23 @@ class RulePlanner:
         all. The prompt is everything after the verb, because that is what the user typed
         and rewriting it would hide what the agent was actually told.
         """
+        # The product's own headline sentence -- "fix the failing feature in this
+        # project" -- reaches nothing: it names no agent, and `_coding` needs a code
+        # noun that "project" is not. It goes to the provider-backed proposer, which
+        # is the path that works without a CLI on this machine. Proposing is read-only
+        # (it returns a diff and writes nothing); applying stays a separate,
+        # confirmation-gated tool, so this route cannot change a file by itself.
+        wants_fix = re.search(
+            r"\b(?:fix|repair|resolve|correct|patch)\b", text) and re.search(
+            r"\b(?:failing|failed|broken|bug|error|tests?|feature|issue|defect)\b", text)
+        if wants_fix:
+            path = self._match(r"(?:workspace|project)\s+(WS-[0-9a-f]{6,})", raw) \
+                or self._match(r"\b(WS-[0-9a-f]{6,})\b", raw) or ""
+            goal = raw.strip()
+            return Intent("propose_code_fix", tool="propose_code_fix",
+                          params={"goal": goal, **({"workspace_id": path} if path else {})},
+                          confidence=0.8)
+
         resume_only = re.search(
             rf"\b(?:continue|resume|carry\s+on)\b[\s\w]*?\b(?:in\s+)?{self._AGENT_NAMES}\b",
             raw, re.I)
