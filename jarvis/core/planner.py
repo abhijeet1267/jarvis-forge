@@ -1346,6 +1346,24 @@ class RulePlanner:
         if re.search(r"\b(every|each|daily|weekly)\b", text):
             return None
 
+        # "what changed in this project" is a question about project state, in the
+        # past tense rather than the present. It matched nothing here and reached
+        # no rule at all -- `unknown`. But routing it to `project_summary` was not
+        # the fix either: that tool reads the *memory graph* (projects a person
+        # registered by hand), so it answers "you have no projects tracked yet"
+        # about a code workspace that is open and has three changed files. A
+        # confident answer about the wrong store is worse than no answer.
+        #
+        # Change-words go to `laptop_project_status`, which reads the open
+        # workspace and its real git state. Summary/status/progress keep their
+        # existing target.
+        if re.search(r"\b(changed|changes|updated|modified)\b", text) and re.search(
+                r"\bprojects?\b", text):
+            name = self._match(r"\b(?:my|the)\s+([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"project": name.strip()} if name else {}
+            return Intent("laptop_center_project_status", params, confidence=0.85,
+                          tool="laptop_project_status")
+
         summary = re.search(r"\b(summary|status|progress)\b.*\bproject\b", text) or re.search(
             r"\bproject\b.*\b(summary|status|progress)\b", text
         )

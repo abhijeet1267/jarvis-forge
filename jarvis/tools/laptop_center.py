@@ -303,10 +303,21 @@ def _project_line(entry: Dict[str, Any]) -> str:
     git = entry.get("git") or {}
     if git.get("branch"):
         state = "dirty" if git.get("dirty") else "clean"
-        git_note = f" [git: {git['branch']}, {state}]"
+        # A change question deserves a change count. `changed_files` is what git
+        # actually reported, and it was being collected and then dropped from the
+        # line -- so "what changed in this project" answered with a branch name and
+        # nothing about the changes.
+        changed = git.get("changed_files")
+        if git.get("dirty") and isinstance(changed, int):
+            git_note = f" [git: {git['branch']}, {changed} changed file(s)]"
+        else:
+            git_note = f" [git: {git['branch']}, {state}]"
+    # "0 files" read as "this project is empty" for a repo whose two files were
+    # both .txt: the count is of *source* files, so it says so. A number that
+    # means something narrower than the word it is printed with is a small lie.
     return (
-        f"  {entry['name']}: {entry['file_count']} files, "
-        f"{entry['test_file_count']} tests, {langs}{git_note}"
+        f"  {entry['name']}: {entry['file_count']} source file(s), "
+        f"{entry['test_file_count']} test(s), {langs}{git_note}"
     )
 
 
