@@ -620,11 +620,29 @@ class RulePlanner:
     # is not a general file-manipulation parser, and it is not trying to be one:
     # a request that does not match these shapes stays `unknown`, which is the
     # safe answer.
+    # The ` in <dir>` tail is deliberate. Without it the lazy `get`(path) group ran on
+    # through the word "in": "create a file named notes.txt in /tmp/x containing hi"
+    # captured `notes.txt in /tmp/x` as the *filename*, which is not absolute, so
+    # `_anchored` resolved it under the file workspace and asked the user to approve a
+    # path they never typed. Matching the directory as its own group keeps the two
+    # apart, and a path that is genuinely relative still falls through to `_anchored`.
     _CREATE_FILE = re.compile(
         r"\b(?:create|make|write|save)\b(?:(?:\s+(?:a|an|new|the|this|my|text|empty|simple))+\s+)?"
         r"file\s+(?:called|named|as|under the name|to)\s+"
-        r"[\"'“]?(?P<path>[^\"'”\n]+?)[\"'”]?\s+"
-        r"(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
+        r"[\"'“]?(?P<path>[^\"'”\n]+?)[\"'”]?$",
+        re.I,
+    )
+    # `... in <directory> containing <content>` — the directory half. Applied to the
+    # text *after* the path so a directory that contains "in" as part of its own name
+    # is still captured whole, up to the first content marker.
+    _CREATE_FILE_IN = re.compile(
+        r"^(?P<path>.+?)\s+(?:in|inside|into|under)\s+(?P<dir>[^\"'”\n]+?)"
+        r"\s+(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
+        re.I,
+    )
+    _CREATE_FILE_TAIL = re.compile(
+        r"^(?P<path>.+?)"
+        r"\s+(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
         re.I,
     )
     _APPEND_TO = re.compile(
@@ -695,8 +713,34 @@ class RulePlanner:
         found = self._CREATE_FILE.search(raw)
         if not found:
             return None
-        name = (found.group("path") or "").strip()
-        content = (found.group("content") or "").strip().strip("\"'”“")
+        rest = found.group("path").strip()
+
+        # Split the directory off before the filename, when the sentence names one.
+        # Doing it in this order matters: the `in` form is tried first because a
+        # filename cannot contain the word " in " but a directory path legitimately
+        # can, and we would rather be wrong about the content than about the target.
+        name, directory, content = rest, "", ""
+        match = self._CREATE_FILE_IN.match(rest)
+        if match:
+            name, directory = match.group("path").strip(), match.group("dir").strip()
+            content = (match.group("content") or "").strip()
+        else:
+            match = self._CREATE_FILE_TAIL.match(rest)
+            if match:
+                name = match.group("path").strip()
+                content = (match.group("content") or "").strip()
+
+        name = name.strip().strip("\"'”“")
+        content = content.strip().strip("\"'”“")
+
+        # A "directory" that is really trailing prose is not a directory. If the
+        # name still contains a space and the sentence gave no explicit directory,
+        # the sentence is ambiguous -- asking is better than writing somewhere
+        # surprising.
+        if directory:
+            directory = directory.strip("\"'”“")
+            name = str(Path(directory) / name) if not Path(name).is_absolute() else name
+
         if not name:
             return Intent("write_file", note="What should the file be called?")
         if not content:
