@@ -2425,6 +2425,22 @@ class RulePlanner:
                       "mp3", "wav", "log", "ini", "env", "sql", "ipynb", "tsx"}
 
         candidates = re.findall(r"(?:[\w-]+\.)+[a-z]{2,}(?:[/?#][\w./?%&=#-]*)?", raw, re.I)
+
+        # An explicit scheme is unambiguous: whatever follows `http://` or `https://`
+        # is a page, TLD or not. The domain pattern above needs a dotted name with a
+        # TLD, so `http://127.0.0.1:8080/` and `http://localhost:3000/` matched nothing
+        # and fell through to `open_app` -- which launched the *installed* browser at
+        # nothing and reported "Google Chrome is open", while the automated session
+        # the next sentence expected ("read this page") had never been created.
+        explicit = re.findall(r"https?://[^\s\"'<>]+", raw, re.I)
+        for token in explicit:
+            url, _problem = normalise(token)
+            # Only take it when normalise agrees it is a real address; a half-typed
+            # `http://` must not become a destination.
+            if url and token.rstrip(".,;)").lower().startswith(("http://", "https://")):
+                return Intent("browser_open", tool="browser_open",
+                              params={"url": url}, confidence=0.95)
+
         domain_candidates = []
         for token in candidates:
             head = token.split("/")[0]
@@ -2476,6 +2492,24 @@ class RulePlanner:
         return Intent("find_and_open", tool="find_and_open", params={"query": query})
 
     def _open_app(self, text: str, raw: str) -> Optional[Intent]:
+        # "open http://x in the browser" names a *page*, and the traffic has to go to
+        # the controlled session rather than to the installed app. Checked first
+        # because two later rules claim this sentence and both are wrong for it: the
+        # document rule reads `<url>` as a path with app "browser" (which does not
+        # resolve, so it fell through), and open_app launched Google Chrome and
+        # answered "Google Chrome is open" without ever creating the session the next
+        # sentence -- "read this page" -- would look for.
+        #
+        # Requires an explicit scheme. A bare "open my browser" names an application
+        # and still belongs to the app rule below.
+        url_here = re.search(r"https?://[^\s\"'<>]+", raw, re.I)
+        if url_here and re.search(r"\b(?:browser|page|site|website|tab|url)\b", raw, re.I):
+            from ..tools.browser import normalise as _normalise
+            target, _problem = _normalise(url_here.group(0).rstrip(".,;)"))
+            if target:
+                return Intent("browser_open", tool="browser_open",
+                              params={"url": target}, confidence=0.95)
+
         # "open that email" is a request to read the message, not to launch Mail.
         # The app resolver matches loosely enough that "that email" found the Mail
         # application, so the app rule claimed a mail request -- the same
