@@ -52,26 +52,27 @@ def test_a_proposal_exposes_its_digest_for_the_client_to_send_back():
     assert change.as_dict()["proposal_digest"] == change.digest
 
 
-def test_the_apply_route_requires_a_digest_and_verifies_it():
-    """The route must refuse before reading or writing when the digest disagrees."""
+def test_the_apply_route_no_longer_trusts_a_client_digest():
+    """Superseded by V28.6, and the reason is worth keeping.
+
+    This file originally asserted that the apply route checked a client-supplied
+    digest. That check was real but insufficient: the client supplied the pair AND
+    the digest, so it proved the client could do arithmetic, not that anyone had
+    reviewed the change. Measured on that build: a forged pair applied with HTTP
+    200. V28.6 replaced the digest with server-owned proposal state, so the route
+    now takes a proposal id and reads the patch from its own row.
+
+    The digest helpers below still exist and are still used to *bind an approval to
+    content*; what changed is that the authority is the row, not the hash.
+    """
     import importlib
     import inspect
 
-    # `jarvis.api.app` in the package namespace is the FastAPI *instance*, not the
-    # module -- `from jarvis.api import app` gives the app. Import the module by its
-    # full name to reach the function.
     api = importlib.import_module("jarvis.api.app")
-
     src = inspect.getsource(api.workspaces_apply_fix)
-    assert "proposal_digest" in src, "the apply route no longer checks a digest"
-    assert "proposal_digest(path, old, new)" in src, (
-        "the digest is not recomputed from the pair about to be written")
-    # The refusal must come before the workspace is *resolved* (the import line also
-    # mentions the registry, so anchor on the call itself, not the name).
-    mismatched = src.index("if digest != actual")
-    resolved = src.index("get_workspace_registry().resolve(")
-    assert mismatched < resolved, (
-        "a mismatched digest must be refused before the workspace is resolved")
+    assert "proposal_id" in src
+    assert 'body.get("proposal_digest")' not in src, (
+        "the route trusts a client-computed digest again")
 
 
 def test_changing_the_patch_changes_the_digest_it_would_need():

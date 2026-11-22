@@ -5773,7 +5773,51 @@ async def workspaces_propose_fix(
         # 409 for "no provider / not configured": a prerequisite, not a bad request.
         status = 409 if "provider" in detail.lower() else 422
         raise HTTPException(status_code=status, detail=detail)
-    return result.output if isinstance(result.output, dict) else {"output": result.output}
+
+    output = result.output if isinstance(result.output, dict) else {"output": result.output}
+    # Persist what the model proposed. From here the change is a row the server
+    # owns, not a pair the client can restate -- the apply route reads it back
+    # rather than accepting a patch from the wire.
+    change = (output or {}).get("change") or {}
+    target = str(change.get("relative") or change.get("path") or output.get("path") or "")
+    old_text = change.get("old")
+    new_text = change.get("new")
+    if not target or not isinstance(old_text, str) or not isinstance(new_text, str):
+        raise HTTPException(
+            status_code=502,
+            detail=("the provider's answer could not be turned into a proposal: it "
+                    "did not name a target with an exact old/new pair"),
+        )
+    from ..coding import proposals as proposal_store
+    from ..coding.workspace import get_workspace_registry
+
+    # Record the target file as it stands now, so apply can refuse if it moves
+    # under the review. The workspace has it; the store does not.
+    expected = ""
+    workspace = get_workspace_registry().resolve(workspace_id)
+    if workspace is not None:
+        try:
+            target_file = workspace.contain(target)
+            if target_file is not None and target_file.is_file():
+                expected = proposal_store.source_hash(
+                    target_file.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            expected = ""
+
+    proposal = proposal_store.create(
+        workspace_id=workspace_id,
+        target_path=target,
+        old=old_text,
+        new=new_text,
+        diff=str(output.get("diff") or ""),
+        requester=str(body.get("requester") or ""),
+        session_id=str(body.get("session_id") or ""),
+        expected_source_hash=expected,
+    )
+    payload = dict(output)
+    payload["proposal"] = proposal.public()
+    payload["proposal_id"] = proposal.proposal_id
+    return payload
 
 
 @app.post("/missions/decompose")
@@ -5843,81 +5887,152 @@ async def workspaces_apply(
 async def workspaces_apply_fix(
     workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
 ) -> Dict[str, Any]:
-    """Apply the exact change a reviewer approved, and refuse anything else.
+    """Apply a proposal the server created and a reviewer approved. Nothing else.
 
-    This route originally took `old`/`new` straight from the request body, which
-    meant the patch written was whatever the caller sent -- not necessarily the one
-    a person had just looked at. Measured: a pair nobody reviewed was applied with
-    HTTP 200 and the file changed. The proposer hands the client a digest of the
-    pair it produced, and this route requires that digest back, recomputes it from
-    the pair it is about to write, and refuses on any mismatch. A different patch
-    is a new proposal that needs its own review; it is never an edit to this call.
+    The previous version took `old`/`new` and a digest from the request body and
+    checked only that the digest matched the pair -- which the client computes for
+    itself. Measured: a client posted its own pair, computed the matching digest,
+    and the patch was written with HTTP 200. The digest proved arithmetic, not
+    review.
 
-    The exact-match guard on the file (`changes.propose` refuses when `old` is no
-    longer present) still runs after the digest check, so a source file that moved
-    underneath the review is caught as well. Same-origin guarded because it writes.
+    Now the request names a `proposal_id` and says nothing about content. The patch
+    is read from the row this server wrote when it produced it, and the decision is
+    read from the same row. A caller cannot supply a patch, cannot restate one, and
+    cannot approve their own: there is no row, so there is nothing to apply.
     """
-    from ..coding.changes import apply as apply_change, propose as propose_change, proposal_digest
+    from ..coding import proposals as proposal_store
+    from ..coding.changes import apply as apply_change, propose as propose_change
+    from ..coding.proposals import source_hash
     from ..coding.workspace import get_workspace_registry
 
     body = body or {}
-    path = str(body.get("path") or "").strip()
-    old = body.get("old")
-    new = body.get("new")
-    digest = str(body.get("proposal_digest") or "").strip()
-    if not path or not isinstance(old, str) or not isinstance(new, str):
-        raise HTTPException(status_code=422, detail="path, old and new are required")
-    if not digest:
+    proposal_id = str(body.get("proposal_id") or "").strip()
+    if not proposal_id:
         raise HTTPException(
             status_code=422,
-            detail=("proposal_digest is required: it is what proves the pair you "
-                    "are asking me to write is the pair that was reviewed"))
+            detail=("proposal_id is required. A patch is applied from the proposal "
+                    "the server created and a reviewer approved, never from the "
+                    "content of a request."))
 
-    actual = proposal_digest(path, old, new)
-    if digest != actual:
-        # The client's reviewed content and the content it is asking to write are
-        # different changes. Nothing has been read or written at this point.
+    proposal = proposal_store.get(proposal_id)
+    if proposal is None:
+        # 404 on purpose: an unknown id is not a proposal, and saying so is the
+        # honest answer rather than hinting at what would have been accepted.
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    if proposal.workspace_id != workspace_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"proposal {proposal_id!r} belongs to a different workspace")
+
+    if proposal.status == proposal_store.APPLIED:
+        # Idempotent: a repeated apply reports what happened, and changes nothing.
+        return {"ok": True, "already_applied": True, "path": proposal.target_path,
+                "backup": proposal.backup_path, "result_hash": proposal.result_hash,
+                "proposal": proposal.public()}
+    if proposal.status == proposal_store.REJECTED:
+        raise HTTPException(status_code=409, detail="that proposal was rejected")
+    if proposal.status == proposal_store.EXPIRED or proposal_store.is_expired(proposal):
+        raise HTTPException(status_code=409, detail="that proposal has expired")
+    if proposal.status != proposal_store.APPROVED:
         raise HTTPException(
             status_code=409,
-            detail=("the patch you supplied is not the patch that was reviewed "
-                    f"(expected {digest}, got {actual}). Nothing was changed; review "
-                    "a fresh proposal."))
+            detail=(f"proposal {proposal_id!r} is {proposal.status}; it must be "
+                    "reviewed and approved before it can be applied"))
+    if not proposal.approved_digest or proposal.approved_digest != proposal.proposal_digest:
+        # The approval does not name this content. Refuse rather than assume.
+        raise HTTPException(
+            status_code=409,
+            detail="the approval does not match this proposal's content")
 
     workspace = get_workspace_registry().resolve(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
 
-    change = propose_change(workspace, path, old, new)
+    # The file must still hold what it held when the proposal was made. This is the
+    # second, independent guard: even an approved proposal cannot be applied over
+    # content nobody reviewed.
+    path = workspace.contain(proposal.target_path)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=409, detail="the target file is no longer there")
+    current = path.read_text(encoding="utf-8", errors="replace")
+    if proposal.expected_source_hash and source_hash(current) != proposal.expected_source_hash:
+        raise HTTPException(
+            status_code=409,
+            detail=("the file changed after this proposal was made; review a fresh "
+                    "proposal rather than applying this one"))
+
+    change = propose_change(workspace, proposal.target_path, proposal.old_text, proposal.new_text)
     if not change.applies:
-        # The file changed under us, or the model's `old` never matched. Either way
-        # writing now would clobber something, so refuse and say why.
         raise HTTPException(status_code=409, detail=change.reason or "the change no longer applies")
 
     outcome = apply_change(workspace, change)
     if not outcome.get("ok"):
+        proposal_store.mark_failed(proposal_id, str(outcome.get("error") or "could not apply"))
         raise HTTPException(status_code=400, detail=outcome.get("error", "could not apply"))
+
+    try:
+        result_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        result_text = ""
+    settled = proposal_store.mark_applied(
+        proposal_id, result_hash=source_hash(result_text),
+        backup=str(outcome.get("backup") or ""))
 
     get_core().audit.record(
         intent="coding.apply_fix",
         tool="apply_code_fix",
-        target=path,
+        target=proposal.target_path,
         risk="external",
         result="success",
         detail={"workspace": workspace.display, "backup": outcome.get("backup"),
-                "proposal_digest": actual},
+                "proposal_id": proposal_id, "proposal_digest": proposal.proposal_digest},
     )
-    return outcome
+    return {"ok": True, "path": proposal.target_path, "backup": outcome.get("backup"),
+            "result_hash": (settled.result_hash if settled else ""),
+            "proposal": (settled.public() if settled else proposal.public())}
 
 
-@app.get("/workspaces/{workspace_id}/report")
-async def workspaces_report(workspace_id: str, _: None = Protected) -> Dict[str, Any]:
-    from ..coding.report import build_report
-    from ..coding.workspace import get_workspace_registry
+@app.post("/workspaces/{workspace_id}/proposals/{proposal_id}/decision")
+async def decide_coding_proposal(
+    workspace_id: str, proposal_id: str, body: dict = Body(None),
+    _: None = SameOriginProtected,
+) -> Dict[str, Any]:
+    """Record a reviewer's approve/reject for one proposal, on the server.
 
-    workspace = get_workspace_registry().resolve(workspace_id)
-    if workspace is None:
-        raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
-    return build_report(workspace)
+    A decision is a row, not a flag on the request: the approval names the digest
+    it approved, so approving one proposal can never spend another. Sale-or-return:
+    only an `awaiting_review` proposal can be decided.
+    """
+    from ..coding import proposals as proposal_store
+
+    body = body or {}
+    decision = str(body.get("decision") or "").strip().lower()
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=422, detail="decision must be 'approve' or 'reject'")
+
+    proposal = proposal_store.get(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    if proposal.workspace_id != workspace_id:
+        raise HTTPException(status_code=403,
+                            detail="that proposal belongs to a different workspace")
+    if proposal_store.is_expired(proposal) and proposal.status == proposal_store.CREATED:
+        raise HTTPException(status_code=409, detail="that proposal has expired")
+
+    decided = proposal_store.decide(
+        proposal_id, approve=(decision == "approve"),
+        decided_by=str(body.get("reviewer") or ""))
+    if decided is None:
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    return {"ok": True, "proposal": decided.public()}
+
+
+@app.get("/workspaces/{workspace_id}/proposals")
+async def list_coding_proposals(workspace_id: str, _: None = Protected) -> Dict[str, Any]:
+    """The proposals this workspace has, newest first."""
+    from ..coding import proposals as proposal_store
+
+    return {"proposals": [p.public() for p in proposal_store.list_for_workspace(workspace_id)]}
 
 
 @app.post("/workspaces/{workspace_id}/commit")

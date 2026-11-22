@@ -516,6 +516,46 @@ CREATE TABLE IF NOT EXISTS workspaces (
     last_launched_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_name ON workspaces(name COLLATE NOCASE);
+
+-- Server-owned coding proposals.
+--
+-- This table exists because a digest the *client* computes proves nothing: it
+-- shows the client can do arithmetic, not that a person reviewed a change. The
+-- only trustworthy answer to "was this patch reviewed?" is a row the server wrote
+-- when it produced the patch, plus a decision the server recorded against it. So
+-- the patch content lives here, keyed by an id only this process issues, and the
+-- apply route reads it back rather than accepting a pair from the wire.
+CREATE TABLE IF NOT EXISTS coding_proposals (
+    proposal_id          TEXT PRIMARY KEY,
+    workspace_id         TEXT NOT NULL,
+    target_path          TEXT NOT NULL,
+    old_text             TEXT NOT NULL,
+    new_text             TEXT NOT NULL,
+    diff_text            TEXT NOT NULL DEFAULT '',
+    -- The digest the server computed over its own canonical content. Recorded so
+    -- the approval can name exactly what was approved, not as authorisation.
+    proposal_digest      TEXT NOT NULL,
+    -- What the target file held when the proposal was made. Apply refuses when the
+    -- file no longer matches, so a review cannot be applied to different content.
+    expected_source_hash TEXT NOT NULL,
+    requester            TEXT NOT NULL DEFAULT '',
+    session_id           TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL DEFAULT 'awaiting_review',
+    created_at           TEXT NOT NULL,
+    expires_at           TEXT NOT NULL DEFAULT '',
+    -- The decision, recorded by the server when a reviewer answers. An approval
+    -- names the digest it approved, so approving one proposal cannot spend another.
+    decision             TEXT NOT NULL DEFAULT '',
+    decided_at           TEXT NOT NULL DEFAULT '',
+    decided_by           TEXT NOT NULL DEFAULT '',
+    approved_digest      TEXT NOT NULL DEFAULT '',
+    applied_at           TEXT NOT NULL DEFAULT '',
+    result_hash          TEXT NOT NULL DEFAULT '',
+    backup_path          TEXT NOT NULL DEFAULT '',
+    note                 TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_coding_proposals_ws ON coding_proposals(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_coding_proposals_status ON coding_proposals(status);
 """
 
 

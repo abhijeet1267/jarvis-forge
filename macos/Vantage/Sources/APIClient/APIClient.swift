@@ -504,12 +504,25 @@ final class APIClient: ObservableObject {
     /// The backend re-runs the same propose->apply pair as everything else, so the
     /// exact-match guard and the backup both still run: a stale `old` is refused
     /// rather than written over whatever is there now.
-    func applyCodeFix(workspaceID: String, path: String, old: String, new: String,
-                      proposalDigest: String) async throws -> APIModels.CodingApplyOutcome {
-        struct Body: Codable { let path: String; let old: String; let new: String; let proposal_digest: String }
+    /// Apply a proposal the server created and a reviewer approved.
+    ///
+    /// Only an id goes over the wire. The patch is read from the row the server
+    /// wrote when it produced it, so a caller cannot supply or restate content --
+    /// a digest the client computes would prove arithmetic, not review.
+    func applyProposal(workspaceID: String, proposalID: String) async throws -> APIModels.CodingApplyOutcome {
+        struct Body: Codable { let proposal_id: String }
         return try await post("/workspaces/\(workspaceID)/apply-fix",
-                              body: Body(path: path, old: old, new: new, proposal_digest: proposalDigest),
+                              body: Body(proposal_id: proposalID),
                               as: APIModels.CodingApplyOutcome.self)
+    }
+
+    /// Record a reviewer's decision against one proposal.
+    func decideProposal(workspaceID: String, proposalID: String,
+                        approve: Bool, reviewer: String = "") async throws -> APIModels.CodingProposalDecision {
+        struct Body: Codable { let decision: String; let reviewer: String }
+        return try await post("/workspaces/\(workspaceID)/proposals/\(proposalID)/decision",
+                              body: Body(decision: approve ? "approve" : "reject", reviewer: reviewer),
+                              as: APIModels.CodingProposalDecision.self)
     }
 
     /// Which known applications are installed and running on this Mac.
