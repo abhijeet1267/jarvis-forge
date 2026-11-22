@@ -710,6 +710,29 @@ def _overlay_ai_selection(settings: "Settings") -> None:
     # defaults otherwise: a gateway has never heard of `o4-mini`, and the planner
     # role would spend a round trip per turn being told so.
     _overlay_text_category(settings)
+    _overlay_feature_preferences(settings)
+
+
+def _overlay_feature_preferences(settings: "Settings") -> None:
+    """Apply stored advanced-feature opt-ins the environment did not pin.
+
+    Without this, the advanced-features screen was a lie of the same kind
+    ``_overlay_text_category`` exists to prevent: a toggle that persisted
+    ``{"voice_operator_v2": true}``, reported ``source: "preference"``, and changed
+    *nothing*, because the only thing that ever read those fields was pydantic at
+    construction. The user would enable the feature, see "Enabled", and get the old
+    behavior -- or worse, believe a restart had applied it.
+
+    Environment still wins, per field, exactly as the provider overlay does. A
+    preference that is itself pinned by a ``JARVIS_*`` variable is dropped rather
+    than layered: the variable is the thing the operator meant.
+    """
+    try:
+        from .core.feature_policy import apply_preferences_to
+    except Exception:  # pragma: no cover - import cycle guard, mirrors the caller above
+        return
+
+    apply_preferences_to(settings)
 
 
 def _overlay_text_category(settings: "Settings") -> None:

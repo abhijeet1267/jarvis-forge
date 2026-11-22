@@ -1868,6 +1868,63 @@ async def get_provider_categories(_: None = Protected) -> Dict[str, Any]:
             "order": list(pc.CATEGORIES)}
 
 
+# ---------------------------------------------------------------------------
+# Advanced feature activation
+#
+# The two capability flags (`voice_operator_v2_enabled`, `command_mission_mode`)
+# used to be reachable only by editing a shell environment variable. That is a
+# fine rollout gate and a poor product surface: a person who wants the feature
+# could not see whether it was available, enable it, or learn that turning it on
+# needs a restart. These two routes expose the same flags as a capability contract
+# -- what is available, what is effective, and *why* -- without moving the
+# authority anywhere new. A stored preference can enable a code path; it can never
+# grant authorization, and the environment still outranks it.
+# ---------------------------------------------------------------------------
+
+@app.get("/ai/advanced-features")
+async def get_advanced_features(_: None = Protected) -> Dict[str, Any]:
+    """The capability state of the optional advanced features."""
+    from ..core import feature_policy
+
+    return {"features": feature_policy.describe()}
+
+
+@app.put("/ai/advanced-features/{key}")
+async def put_advanced_feature(key: str, body: dict = Body(None),
+                               _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Store an explicit opt-in/opt-out for one capability.
+
+    Same-origin guarded, not merely token-guarded: this changes a process-wide
+    execution policy, so a paired phone or any other foreign origin must not be
+    able to write it. The refusal is the existing same-origin check rather than a
+    new one -- a second policy mechanism would be a second thing to get wrong.
+    """
+    from ..core import feature_policy
+
+    # An unknown capability is a 404, not a 409: the resource named in the path does
+    # not exist. Checked before the write so the two refusals -- "no such capability"
+    # and "the environment pins this one" -- do not share a status code. They did
+    # share one at first, because `save_preference` raises ValueError for both; a
+    # client retrying on 409 would retry forever against a key that never exists.
+    if key not in feature_policy.KEYS:
+        raise HTTPException(status_code=404, detail=f"unknown capability: {key!r}")
+
+    if not isinstance(body, dict) or "enabled" not in body:
+        raise HTTPException(status_code=422, detail="body must be {\"enabled\": true|false}")
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=422, detail="`enabled` must be a boolean")
+
+    try:
+        entry = feature_policy.save_preference(key, enabled)
+    except ValueError as exc:
+        # The environment pins this capability. Storing a preference that can
+        # never take effect would make the UI lie about what it accepted.
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"saved": True, "feature": entry}
+
+
+
 @app.put("/ai/provider-categories/{category}")
 async def put_provider_category(category: str, body: dict = Body(None),
                                 _: None = SameOriginProtected) -> Dict[str, Any]:
