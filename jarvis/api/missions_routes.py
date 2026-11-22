@@ -512,8 +512,27 @@ def build_router(require_auth) -> APIRouter:
             approval = body.get("approval")
             if approval is not None and not isinstance(approval, dict):
                 raise HTTPException(status_code=422, detail="approval must be an object")
-            mission = await runner.run(mission_id, verifiers=verifiers,
-                                       approval=approval)
+
+            # `run_parallel` was fully written -- bounded by a semaphore, ordered by
+            # `scheduler.ready_steps`, every step still gated and leased exactly as in
+            # the sequential path -- and had no caller anywhere in the tree. A mission
+            # with genuinely independent steps therefore ran them one at a time, which
+            # is what "autonomous multi-agent execution" quietly meant. Opted into per
+            # request rather than made the default: it changes ordering, and an existing
+            # caller that assumed deterministic sequence should not get a surprise.
+            if body.get("parallel"):
+                max_concurrent = body.get("max_concurrent", 4)
+                try:
+                    max_concurrent = int(max_concurrent)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=422,
+                                        detail="max_concurrent must be an integer")
+                mission = await runner.run_parallel(
+                    mission_id, verifiers=verifiers, approval=approval,
+                    max_concurrent=max_concurrent)
+            else:
+                mission = await runner.run(mission_id, verifiers=verifiers,
+                                           approval=approval)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         return _dump(mission)
