@@ -31,6 +31,45 @@ case "missions": root = AnyView(MissionControlView())
 case "assurance": root = AnyView(OutcomeAssuranceView())
 case "desktop": root = AnyView(DesktopOperatorView())
 case "attention": root = AnyView(AttentionCenterView())
+case "coding": root = AnyView(CodingWorkflowHost(
+    loadAvailability: {
+        let a = try await APIClient.shared.codingAvailability()
+        let perPath = (a.backends ?? []).map { "\($0.label): \($0.available ? "ready" : "unavailable")" }
+        let detail = ([a.detail ?? ""] + perPath).filter { !$0.isEmpty }.joined(separator: " · ")
+        return CodingBackendStatus(available: a.available, detail: detail, agent: a.agent,
+                                   requiresApproval: a.requires_approval ?? true, workspaces: [])
+    },
+    propose: { workspacePath, goal in
+        let ws = try await APIClient.shared.openWorkspace(path: workspacePath)
+        let r = try await APIClient.shared.proposeCodeFix(workspaceID: ws.workspace_id, goal: goal)
+        let rec = r.proposal
+        return CodingProposal(id: rec?.proposal_id ?? r.path, path: rec?.path ?? r.path,
+                              diff: rec?.diff ?? r.diff, summary: r.summary,
+                              applies: rec != nil, reason: r.reason,
+                              old: rec?.old ?? "", new: rec?.new ?? "",
+                              proposalDigest: rec?.proposal_digest ?? "",
+                              proposalID: rec?.proposal_id ?? "",
+                              workspaceID: ws.workspace_id)
+    },
+    apply: { proposal in
+        do {
+            if proposal.workspaceID.isEmpty || proposal.proposalID.isEmpty {
+                return CodingApplyResult(ok: false, message: nil,
+                                         error: "this proposal has no server id to apply; re-propose the fix",
+                                         backup: nil, changedFiles: [])
+            }
+            _ = try await APIClient.shared.decideProposal(workspaceID: proposal.workspaceID,
+                                                          proposalID: proposal.proposalID, approve: true)
+            let r = try await APIClient.shared.applyProposal(workspaceID: proposal.workspaceID,
+                                                             proposalID: proposal.proposalID)
+            return CodingApplyResult(ok: r.ok, message: r.backup.map { "Applied. Backup: \($0)" },
+                                     error: r.ok ? nil : "the change did not apply",
+                                     backup: r.backup, changedFiles: [proposal.path])
+        } catch {
+            return CodingApplyResult(ok: false, message: nil, error: error.localizedDescription,
+                                     backup: nil, changedFiles: [])
+        }
+    }))
 default:
     FileHandle.standardError.write("unknown view \(which)\n".data(using: .utf8)!)
     exit(2)

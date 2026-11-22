@@ -474,6 +474,12 @@ SWIFT_GUARDED_BY_DESIGN = {
     "move",          # relocates the pointer; there is no window to be stale.
     "type",          # guarded by `expect_app` (focus identity), not by window id.
     "key",           # same.
+    "set_element_value",  # writes AXValue into a named element; guarded by a
+                     # required application= (no frontmost fallback), a text-role
+                     # allow-list, and an AXIsAttributeSettable check, and it
+                     # verifies by reading the value back. It posts no events and
+                     # needs no focus, so a --expect-* window guard is not the
+                     # right check; the target is identified by AX, not a point.
     "focus",         # activates by application name and reports the frontmost
                      # application it observed; there is no post-action target.
     "release_all",   # recovery: posts button/modifier ups at the current pointer.

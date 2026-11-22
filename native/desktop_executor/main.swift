@@ -690,6 +690,8 @@ let operationGates: [String: OpGate] = [
     "read_element":   OpGate(gate: "accessibility"),
     "press_element":  OpGate(gate: "accessibility"),
     "verify_change":  OpGate(gate: "accessibility"),
+    "set_element_value": OpGate(gate: "accessibility",
+                                note: "writes AXValue directly; posts no events and needs no focus"),
     "release_all":    OpGate(gate: "post_events"),
 ]
 
@@ -1594,6 +1596,144 @@ func opVerifyChange(application: String, keyword: String, role: String,
              body)
 }
 
+/// The roles whose `AXValue` this operation is allowed to write.
+///
+/// A text set is only meaningful on a field that holds text. Widening this to
+/// "any element with a settable value" would let a call flip a checkbox or a
+/// slider by passing the wrong keyword, so the set of roles is stated rather
+/// than inferred. `AXSecureTextField` is deliberately absent: macOS never
+/// publishes a secure field's value and writing it is exactly the leak this
+/// tool must never perform.
+let settableTextRoles: Set<String> = ["AXTextField", "AXTextArea"]
+
+/// Set an Accessibility element's value directly, WITHOUT focus or keyboard events.
+///
+/// This is the supported answer to "type into a window that is not frontmost".
+/// The keyboard path (`type`) posts events at whatever macOS has focused, and
+/// macOS will not let a background process hold focus: measured repeatedly, a
+/// `type ... expect_app=vantage-probe` returned `target_stale` because Safari
+/// reclaimed focus between `focus` and `type`. That guard is correct and stays.
+///
+/// `AXUIElementSetAttributeValue(element, kAXValueAttribute, text)` states the
+/// value the element should hold; it does not ask anything to be frontmost and
+/// posts no events. Because it is a write, it is only a success if the element
+/// reads the value back. That readback -- not the return of the setter -- is
+/// what makes this `verified`.
+///
+/// Identity is the same as the other element operations: a required
+/// `application=` names the target (this operation never falls back to the
+/// frontmost application), and `keyword`/`role` resolve one element inside it
+/// through `locate`. An ambiguous keyword is refused by `locate`, never guessed.
+func opSetElementValue(application: String, keyword: String, role: String,
+                       value: String, valueProvided: Bool) -> Never {
+    requireAX("setting an element's value")
+
+    // No frontmost fallback: the whole point is a target the caller named. An
+    // omitted selector here would silently bind to whatever app happens to be in
+    // front -- the exact behaviour the v28.3 selector guard exists to forbid.
+    guard !application.isEmpty else {
+        Emit.out(.blocked,
+                 "set_element_value names its target only with application=; it does not "
+                 + "write into the frontmost application when no target is named. "
+                 + "Nothing was written.",
+                 ["operation": "set_element_value", "guard": "application_required"])
+    }
+    guard valueProvided else {
+        Emit.out(.blocked,
+                 "set_element_value needs value= (an empty value clears the field); "
+                 + "nothing was written.",
+                 ["operation": "set_element_value", "guard": "value_required"])
+    }
+
+    let app = resolveApplication(application)
+    let appName = app.localizedName ?? application
+
+    guard let (element, described) = locate(keyword: keyword, application: application,
+                                            role: role, useTitle: true) else {
+        Emit.out(.target_not_found,
+                 "no element matching \(keyword) was found in \(appName), so nothing was written",
+                 ["application": appName, "role": role, "keyword": keyword])
+    }
+
+    let actualRole = (described["role"] as? String) ?? ""
+    // Refuse anything that is not a settable text element BEFORE attempting the
+    // write, so a wrong keyword is reported as the refusal it is rather than as
+    // an AX error that says less.
+    guard settableTextRoles.contains(actualRole) else {
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) is a \(actualRole.isEmpty ? "(unknown role)" : actualRole), "
+                 + "not a settable text field (\(settableTextRoles.sorted().joined(separator: " or "))); "
+                 + "nothing was written.",
+                 ["application": appName, "element": described, "refused_role": actualRole])
+    }
+    if actualRole == "AXSecureTextField" {
+        // Unreachable given the set above, but kept so the reason is explicit if
+        // the allow-list is ever widened by mistake.
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) is a secure text field; its value is never "
+                 + "written by this tool.",
+                 ["application": appName, "guard": "secure_field"])
+    }
+
+    // Ask AX whether the value is actually settable. A disabled or read-only
+    // field can still publish a role and a value, so this is the honest check.
+    var settable = DarwinBoolean(false)
+    let settableError = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString,
+                                                       &settable)
+    if settableError != .success || !settable.boolValue {
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) does not allow its value to be set "
+                 + "(AXError \(settableError.rawValue), settable=\(settable.boolValue)); "
+                 + "nothing was written.",
+                 ["application": appName, "element": described,
+                  "ax_error": Int(settableError.rawValue),
+                  "settable": settable.boolValue])
+    }
+
+    let setError = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString,
+                                                value as CFTypeRef)
+    usleep(120_000)
+
+    // Read the value back from the element itself. The setter's return cannot be
+    // trusted as an outcome: an application may accept the call and discard it,
+    // so only the element's reported value is evidence.
+    var readBackRef: CFTypeRef?
+    let readBackError = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString,
+                                                      &readBackRef)
+    let readBack = (readBackRef as? String) ?? ""
+    let body: [String: Any] = [
+        "application": appName,
+        "element": described,
+        "requested": value,
+        "set_ax_error": Int(setError.rawValue),
+        "readback": readBack,
+        "readback_ax_error": Int(readBackError.rawValue),
+    ]
+
+    guard setError == .success else {
+        Emit.out(.failed,
+                 "\(appName) refused to set the value of \(keyword) (AXError \(setError.rawValue)); "
+                 + "readback holds \(readBack.isEmpty ? "(empty)" : readBack)",
+                 body)
+    }
+    guard readBackError == .success else {
+        Emit.out(.failed,
+                 "the value of \(keyword) was set but could not be read back (AXError "
+                 + "\(readBackError.rawValue)); a write that cannot be confirmed is not reported "
+                 + "as a success",
+                 body)
+    }
+    guard readBack == value else {
+        Emit.out(.failed,
+                 "\(keyword) in \(appName) was asked to hold \(value.debugDescription) but reads "
+                 + "back \(readBack.debugDescription); the write did not take",
+                 body)
+    }
+    Emit.out(.verified,
+             "\(keyword) in \(appName) now holds \(readBack.debugDescription), read back from the element",
+             body)
+}
+
 // ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
@@ -1602,7 +1742,8 @@ func failUsage(_ message: String) -> Never {
     Emit.out(.blocked, message, [
         "operations": ["permissions", "capabilities", "request_access", "identity", "windows",
                        "move", "click", "drag", "scroll", "type", "key", "focus", "inspect",
-                       "read_element", "press_element", "verify_change", "release_all"],
+                       "read_element", "press_element", "verify_change",
+                       "set_element_value", "release_all"],
         "usage": "vantage-desktop <operation> key=value ... [--cancel-file <path>] "
                + "[--expect-window-id <int>] [--expect-pid <int>] [--expect-bounds <x,y,w,h>]",
     ])
@@ -1753,6 +1894,7 @@ let consumedKeysByOp: [String: Set<String>] = [
     "read_element":   ["application", "keyword", "role"],
     "press_element":  ["application", "keyword", "role"],
     "verify_change":  ["application", "keyword", "role", "key", "value"],
+    "set_element_value": ["application", "keyword", "role", "value"],
 ]
 
 /// Refuse any argument the operation does not consume, before it runs.
@@ -1840,6 +1982,13 @@ case "verify_change":
     guard !str("key").isEmpty else { failUsage("verify_change needs key= and value=") }
     opVerifyChange(application: str("application"), keyword: str("keyword"),
                    role: str("role"), expectedKey: str("key"), expectedValue: str("value"))
+case "set_element_value":
+    // value= is required, but an EMPTY value= (to clear a field) is meaningful,
+    // so presence is checked against `params` rather than against the empty
+    // fallback `str("value")` would return for an absent key.
+    opSetElementValue(application: str("application"), keyword: str("keyword"),
+                      role: str("role"), value: str("value"),
+                      valueProvided: params["value"] != nil)
 case "release_all":
     opReleaseAll()
 default:

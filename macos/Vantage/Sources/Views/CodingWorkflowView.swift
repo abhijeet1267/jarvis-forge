@@ -108,17 +108,25 @@ struct CodingProposal: Codable, Identifiable, Equatable {
     /// re-proposes this pair so a stale `old` is refused rather than overwritten.
     let old: String
     let new: String
-    /// What the backend will verify before writing. Sent back on apply, so the
-    /// patch applied is the patch that was shown.
+    /// The server's digest of the stored patch. Shown to the reviewer and used to
+    /// bind the approval; it is NOT sent back as authority -- the proposal id is.
     let proposalDigest: String
+    /// The server-owned proposal. Apply sends only this.
+    let proposalID: String
+    /// The workspace the proposal belongs to. `path` is the file WITHIN it, so
+    /// apply must address the workspace by id -- re-opening a workspace from a
+    /// file path would create a different workspace and be refused as wrong.
+    let workspaceID: String
 
     enum CodingKeys: String, CodingKey {
-        case id, path, diff, summary, applies, reason, old, new, proposalDigest
+        case id, path, diff, summary, applies, reason, old, new
+        case proposalDigest, proposalID, workspaceID
     }
 
     init(id: String = UUID().uuidString, path: String, diff: String,
          summary: String? = nil, applies: Bool = true, reason: String? = nil,
-         old: String = "", new: String = "", proposalDigest: String = "") {
+         old: String = "", new: String = "", proposalDigest: String = "",
+         proposalID: String = "", workspaceID: String = "") {
         self.id = id
         self.path = path
         self.diff = diff
@@ -128,6 +136,8 @@ struct CodingProposal: Codable, Identifiable, Equatable {
         self.old = old
         self.new = new
         self.proposalDigest = proposalDigest
+        self.proposalID = proposalID
+        self.workspaceID = workspaceID
     }
 
     init(from decoder: Decoder) throws {
@@ -143,6 +153,8 @@ struct CodingProposal: Codable, Identifiable, Equatable {
         self.old = try container.decodeIfPresent(String.self, forKey: .old) ?? ""
         self.new = try container.decodeIfPresent(String.self, forKey: .new) ?? ""
         self.proposalDigest = try container.decodeIfPresent(String.self, forKey: .proposalDigest) ?? ""
+        self.proposalID = try container.decodeIfPresent(String.self, forKey: .proposalID) ?? ""
+        self.workspaceID = try container.decodeIfPresent(String.self, forKey: .workspaceID) ?? ""
     }
 }
 

@@ -820,9 +820,10 @@ enum APIModels {
         let old: String?
         let new: String?
         let change: ProposalChange?
-        /// What the review approved. The backend recomputes this from the pair it is
-        /// about to write and refuses on any mismatch, so the patch applied is the
-        /// patch shown.
+        /// The server-owned proposal the proposer persisted. The client keeps its id
+        /// and sends that back on apply; the patch itself is read from the row.
+        let proposal: CodingProposalRecord?
+        /// The server's digest of the stored patch, for display and approval binding.
         let proposal_digest: String?
     }
 
@@ -833,6 +834,28 @@ enum APIModels {
         let old: String?
         let new: String?
         let proposal_digest: String?
+    }
+
+    /// The server's answer to a review decision, carrying the settled proposal.
+    struct CodingProposalDecision: Codable {
+        let ok: Bool?
+        let proposal: CodingProposalRecord?
+    }
+
+    /// A proposal the SERVER created. The patch here is the stored one; the client
+    /// never supplies patch content when applying.
+    struct CodingProposalRecord: Codable {
+        let proposal_id: String?
+        let workspace_id: String?
+        let path: String?
+        let old: String?
+        let new: String?
+        let diff: String?
+        let proposal_digest: String?
+        let status: String?
+        let created_at: String?
+        let expires_at: String?
+        let decision: String?
     }
 
     /// The result of applying a fix: a backup path on success, an error otherwise.

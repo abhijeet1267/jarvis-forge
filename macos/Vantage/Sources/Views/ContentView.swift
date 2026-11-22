@@ -164,30 +164,44 @@ struct ContentView: View {
                     let ws = try await APIClient.shared.openWorkspace(path: workspacePath)
                     let r = try await APIClient.shared.proposeCodeFix(
                         workspaceID: ws.workspace_id, goal: goal)
-                    return CodingProposal(id: r.path,
-                                          path: r.path,
-                                          diff: r.diff,
+                    // The server persisted this patch and returned its id. From here
+                    // the client holds an IDENTIFIER, not patch content -- apply
+                    // sends the id and the server reads its own row, so no client
+                    // can substitute a different change for the reviewed one.
+                    let rec = r.proposal
+                    return CodingProposal(id: rec?.proposal_id ?? r.path,
+                                          path: rec?.path ?? r.path,
+                                          diff: rec?.diff ?? r.diff,
                                           summary: r.summary,
-                                          applies: r.applies ?? !r.diff.isEmpty,
+                                          applies: (rec != nil),
                                           reason: r.reason,
-                                          old: r.old ?? r.change?.old ?? "",
-                                          new: r.new ?? r.change?.new ?? "",
-                                          proposalDigest: r.proposal_digest ?? r.change?.proposal_digest ?? "")
+                                          old: rec?.old ?? "",
+                                          new: rec?.new ?? "",
+                                          proposalDigest: rec?.proposal_digest ?? "",
+                                          proposalID: rec?.proposal_id ?? "",
+                                          workspaceID: ws.workspace_id)
                 },
                 apply: { proposal in
-                    // Real apply through the confirmation-gated route: it re-proposes
-                    // the exact old/new pair, so the exact-match guard and the backup
-                    // both still run. The screen used to return a stub refusal here,
-                    // which is a dead control -- every button either acts or is
-                    // disabled with a reason.
+                    // Apply acts on the server-owned proposal: approve records a
+                    // decision against its id, then apply names the same id and the
+                    // server reads its own row. `proposal.path` is the file WITHIN
+                    // the workspace, so the workspace is addressed by the id captured
+                    // when it was opened -- never re-derived from a file path.
                     do {
-                        let ws = try await APIClient.shared.openWorkspace(path: proposal.path)
-                        let r = try await APIClient.shared.applyCodeFix(
-                            workspaceID: ws.workspace_id,
-                            path: proposal.path,
-                            old: proposal.old,
-                            new: proposal.new,
-                            proposalDigest: proposal.proposalDigest)
+                        if proposal.workspaceID.isEmpty || proposal.proposalID.isEmpty {
+                            return CodingApplyResult(ok: false, message: nil,
+                                                     error: "this proposal has no server id to apply; re-propose the fix",
+                                                     backup: nil, changedFiles: [])
+                        }
+                        // Approve first -- an approval is a decision recorded against
+                        // the proposal, not a flag on this request.
+                        _ = try await APIClient.shared.decideProposal(
+                            workspaceID: proposal.workspaceID,
+                            proposalID: proposal.proposalID,
+                            approve: true)
+                        let r = try await APIClient.shared.applyProposal(
+                            workspaceID: proposal.workspaceID,
+                            proposalID: proposal.proposalID)
                         return CodingApplyResult(ok: r.ok,
                                                  message: r.backup.map { "Applied. Backup: \($0)" },
                                                  error: r.ok ? nil : "the change did not apply",
