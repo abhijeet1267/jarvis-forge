@@ -29,7 +29,10 @@ What the runner refuses to do is as important as what it does:
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import dis
 import hashlib
+import inspect
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,6 +120,58 @@ class StepOutcomeKind:
 
 #: Prefix that carries the outcome kind into a step's ``detail``.
 _OUTCOME_TAG = "[outcome: "
+
+
+#: Bytecode that exists only in a coroutine that can suspend: an ``await``, an
+#: ``async with`` header, or an ``async for`` header. A coroutine with none of
+#: these runs straight through, so awaiting it on the loop holds the loop for
+#: its whole duration. Read from the executor's code object -- a fact about what
+#: it will do, not a guess about its name.
+_SUSPENDING_OPCODES = frozenset({
+    "GET_AWAITABLE", "GET_AITER", "GET_ANEXT", "BEFORE_ASYNC_WITH", "SEND",
+})
+
+
+def _never_suspends(fn: Any) -> bool:
+    """Whether ``fn`` is a coroutine that cannot yield to the loop.
+
+    True only for an ``async def`` whose own bytecode has no suspension point --
+    the shape that blocks the event loop. A sync callable is False (it is not a
+    coroutine; the sequential path runs it inline as before). A coroutine whose
+    code cannot be read is False (leave it on the loop rather than move an
+    opaque executor to a thread on a guess).
+    """
+    if not inspect.iscoroutinefunction(fn):
+        return False
+    code = getattr(inspect.unwrap(fn), "__code__", None)
+    if code is None:
+        return False
+    try:
+        return not any(i.opname in _SUSPENDING_OPCODES
+                       for i in dis.get_instructions(code))
+    except Exception:  # pragma: no cover - readable code always disassembles
+        return False
+
+
+def _drive(coro: Any) -> Any:
+    """Run a never-suspending coroutine to completion on the calling thread.
+
+    On a worker thread there is no live loop to disturb, so a private loop drives
+    it without yielding. Used by the off-loop dispatch for executors that cannot
+    suspend (see ``MissionRunner._dispatch_executor``).
+    """
+    return asyncio.run(coro)
+
+
+#: Whether the current step is inside a ``run_parallel`` wave, in which a
+#: never-suspending executor may be moved to a worker thread. A context variable
+#: rather than a shared attribute: each step runs in its own task (``asyncio``
+#: tasks copy the context), so one step finishing can never flip the flag out
+#: from under a sibling that has not dispatched yet. ``asyncio.to_thread`` copies
+#: the context to its thread too, but the decision is read on the loop before
+#: dispatch, so only the loop-side value matters.
+_PARALLEL_DISPATCH: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "mission_parallel_dispatch", default=False)
 
 
 def _detail_with_outcome(kind: str, detail: str) -> str:
@@ -809,8 +864,16 @@ class MissionRunner:
 
         async def run_one(step):
             async with semaphore:
-                return await self._run_step_guarded(
-                    step, mission, approval, actor, step_timeout)
+                # Mark this step as part of a concurrent run so a never-suspending
+                # executor may go to a worker thread. A context variable (not a
+                # shared attribute) means each step's own task carries it, so one
+                # step finishing can never reset it for a sibling still queued.
+                token = _PARALLEL_DISPATCH.set(True)
+                try:
+                    return await self._run_step_guarded(
+                        step, mission, approval, actor, step_timeout)
+                finally:
+                    _PARALLEL_DISPATCH.reset(token)
 
         # A batch is one wave of eligible steps. Each wave waits for the whole
         # wave to finish before the next is chosen, which is what keeps the
@@ -1191,7 +1254,7 @@ class MissionRunner:
             return StepOutcome(step.step_id, ran=False, ok=False,
                                detail="no step executor is attached to this runner")
         try:
-            result = self._execute_step(step, mission)
+            result = self._dispatch_executor(step, mission)
             if hasattr(result, "__await__"):
                 result = await result
         except Exception as exc:  # a tool raising is a failed step, not a crash
@@ -1212,6 +1275,27 @@ class MissionRunner:
                 detail = str(output)[:300]
         return StepOutcome(step.step_id, ran=True, ok=ok, detail=detail or
                            ("succeeded" if ok else "failed"))
+
+    def _dispatch_executor(self, step, mission: Mission):
+        """Call the step executor, off the loop when it cannot suspend.
+
+        ``run_parallel`` overlaps *awaits* on one loop. It did not overlap a
+        synchronous/never-suspending executor: two such steps ran one after the
+        other, the second starting as the first ended (measured before the fix).
+        When ``_PARALLEL_DISPATCH`` is set (only inside a ``run_parallel`` wave)
+        and the executor is a coroutine that cannot yield to the loop, it is run
+        on a worker thread via ``asyncio.to_thread``. The runner already bounds
+        in-flight steps by ``max_concurrent`` through its semaphore, so at most
+        that many threads are in use; the bound is the runner's.
+
+        A suspending executor stays on the loop -- awaiting it already lets other
+        steps run, and loop-bound objects must stay where they were made. The
+        synchronous ``run`` never sets the variable, so it keeps its inline
+        semantics.
+        """
+        if _PARALLEL_DISPATCH.get() and _never_suspends(self._execute_step):
+            return asyncio.to_thread(_drive, self._execute_step(step, mission))
+        return self._execute_step(step, mission)
 
     def _verify_all(self, mission: Mission, verifiers: Dict[str, Verifier],
                     *, actor: str) -> Mission:

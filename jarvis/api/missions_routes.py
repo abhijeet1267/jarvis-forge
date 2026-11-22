@@ -11,6 +11,8 @@ back. Anything that decides policy, executes a step or judges an outcome lives i
 
 from __future__ import annotations
 
+import asyncio
+import dis
 import json
 
 from types import SimpleNamespace
@@ -835,8 +837,110 @@ def _gate_factory(core, *, requested_surface: str = "mission", source: str = "")
     return gate
 
 
+#: Bytecode present only in a coroutine that can suspend: an ``await``, an
+#: ``async with`` header, or an ``async for`` header. A coroutine that has none
+#: runs straight through, so awaiting it holds the event loop for its whole
+#: duration. This is read from the compiled handler, not guessed from its name.
+_SUSPENDING_OPCODES = frozenset({
+    "GET_AWAITABLE", "GET_AITER", "GET_ANEXT", "BEFORE_ASYNC_WITH", "SEND",
+})
+
+#: Tool tags that mean "this acts on shared, stateful hardware or a singleton":
+#: the GUI cursor/keyboard/screen, the robot, a phone transfer, the browser
+#: controller, the watch, or a confirmation/security state machine. A step
+#: carrying one of these is never run on a worker thread, so two of them can
+#: never interleave real cursor moves, robot motion or tab state -- they keep
+#: the single-event-loop serialisation they had.
+_SERIAL_TAGS = frozenset({
+    "desktop", "actuation", "keyboard", "pointer", "robot", "motion",
+    "transfer", "browser", "watch", "pairing", "security", "confirmation",
+    "safety", "control", "routine", "notification",
+})
+
+#: Tools that must never run concurrently for a reason a tag does not carry.
+_SERIAL_TOOLS = frozenset({"emergency_stop"})
+
+
+def _handler_never_suspends(handler: Any) -> bool:
+    """Whether ``handler`` is a coroutine whose body cannot yield to the loop.
+
+    False for an ordinary sync function (nothing to suspend) and for an
+    ``async def`` that awaits somewhere (it already allows other work to run).
+    True only for a coroutine with no suspension point in its own bytecode --
+    the shape that blocks the loop. A handler whose code object cannot be read
+    is reported as *suspending*, the safe default: leave an opaque handler on
+    the loop rather than move it to a thread on a guess.
+    """
+    from inspect import iscoroutinefunction, unwrap
+
+    if not iscoroutinefunction(handler):
+        return False
+    code = getattr(unwrap(handler), "__code__", None)
+    if code is None:
+        return False
+    try:
+        return not any(i.opname in _SUSPENDING_OPCODES
+                       for i in dis.get_instructions(code))
+    except Exception:  # pragma: no cover - readable code always disassembles
+        return False
+
+
+def _may_run_off_loop(core, tool: str) -> bool:
+    """Whether ``tool``'s work is safe to move to a worker thread.
+
+    Not safe when the tool's spec carries a shared-state tag (see
+    ``_SERIAL_TAGS``) or it is a named exception. Everything else -- file I/O,
+    copies, archives, a synchronous provider/subprocess call -- only touches its
+    own inputs and the filesystem, so two of them genuinely overlap on threads.
+    """
+    if tool in _SERIAL_TOOLS:
+        return False
+    spec = core.tools.get(tool) if getattr(core, "tools", None) is not None else None
+    tags = set(getattr(spec, "tags", ()) or ())
+    return not (tags & _SERIAL_TAGS)
+
+
+def _drive_to_completion(coro: Any) -> Any:
+    """Run a coroutine that never suspends, on the calling (worker) thread.
+
+    ``agent.execute`` is a coroutine even when the handler it awaits is not, so
+    handing it straight to ``to_thread`` would only build the coroutine and drop
+    it un-awaited. Because the body cannot hit a suspension point, a private
+    event loop drives it to completion without ever yielding -- there is no live
+    loop on this thread to interfere with. On a handler that (unexpectedly)
+    *does* suspend, ``asyncio.run`` still completes it correctly; the guard in
+    ``_handler_never_suspends`` is what keeps the common case off the loop.
+    """
+    return asyncio.run(coro)
+
+
 def _executor_factory(core):
-    """A step executor that goes through the orchestrator's own agent path."""
+    """A step executor that goes through the orchestrator's own agent path.
+
+    Concurrency, honestly. ``run_parallel`` overlaps *awaits* on one event
+    loop; it did not overlap synchronous work, so two blocking tool bodies (a
+    large ``compress_path`` zip, a recursive copy) ran one after the other and
+    "parallel" bought nothing (measured: two zips of a 96k-file tree, 12.09s
+    parallel vs 12.14s sequential, the second starting as the first ended).
+
+    The executor is where the tool is actually known, so the decision is made
+    here, per step, from the resolved handler and its spec:
+
+    * a handler that can suspend stays on the loop -- its I/O already overlaps
+      by awaiting, and Playwright/loop-bound objects must stay on their loop;
+    * a handler that cannot suspend (``_handler_never_suspends``) and whose spec
+      carries no shared-state tag (``_may_run_off_loop``) is handed to
+      ``asyncio.to_thread`` -- one worker thread per in-flight step. The runner
+      already bounds in-flight steps by ``max_concurrent``, so at most that many
+      threads exist; the bound is the runner's, not a second pool's.
+    * a shared-state tool (desktop/keyboard/robot/browser/phone confirmation)
+      keeps the single-loop serialisation it had, even when it does not await,
+      because overlapping two of them would interleave one real cursor.
+
+    The gate, lease, ordering, cancellation and recording all happen in the
+    runner *around* this call and are untouched: this only changes which thread
+    the handler body runs on.
+    """
     async def execute(step, mission):
         from ..agents.base import find_agent
         from ..core.models import PlannedAction
@@ -862,6 +966,20 @@ def _executor_factory(core):
             graph=getattr(core, "graph", None),
             core=core,
         )
+
+        tool = action.tool
+        registry = getattr(core, "tools", None)
+        handler = registry.handler(tool) if registry is not None else None
+        if (handler is not None
+                and _handler_never_suspends(handler)
+                and _may_run_off_loop(core, tool)):
+            # Off the loop: agent.execute still does the Control Tower admit,
+            # the handler call, the undo-map record and the result shaping --
+            # all of it on the worker thread, so the loop stays free for the
+            # other steps. The agent's own state is per-call here; the tools
+            # that are not are excluded above.
+            return await asyncio.to_thread(
+                _drive_to_completion, agent.execute(action, ctx))
         return await agent.execute(action, ctx)
     return execute
 

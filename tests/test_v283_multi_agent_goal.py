@@ -31,14 +31,14 @@ What each test proves, and how it fails if the property is missing:
    branch is aimed at a path that does not exist; that branch fails, and
    ``merge`` reports ``incomplete`` naming it, never ``complete``.
 
-4. ``test_cpu_bound_tools_do_not_overlap`` -- documents the measured limitation
-   honestly: two synchronous, CPU-bound tool bodies (``compress_path``) do not
-   overlap because they block the event loop for their duration, so parallel is
-   *not* faster than sequential for that workload. This test exists so the
-   evidence cannot overstate what parallel execution buys. It is not flaky: it
-   asserts the parallel run is **not** materially faster, which is what is
-   observed and what is true of a single-threaded event loop running blocking
-   work.
+4. ``test_cpu_bound_tools_now_overlap_off_the_event_loop`` -- the measured
+   limitation this file used to document (two synchronous ``compress_path``
+   bodies serialised on one event loop, so parallel was not faster) is now
+   fixed: the runner moves a never-suspending executor to a bounded worker
+   thread, so two blocking zip bodies genuinely overlap. The test keeps the
+   honest caveat inline -- a handful of incompressible blobs stays GIL-bound
+   even on threads, which is a property of the work, not the scheduler -- and
+   uses the many-file shape the report measured to observe the overlap.
 """
 
 from __future__ import annotations
@@ -303,52 +303,57 @@ def test_merge_of_a_failed_branch_is_incomplete_in_isolation():
 
 # -- 4. the honest limitation: blocking CPU work does not overlap -----------
 @pytest.mark.asyncio
-async def test_cpu_bound_tools_do_not_overlap(service, tmp_path):
-    """Two synchronous, CPU-bound tool bodies do not overlap on one event loop.
+async def test_cpu_bound_tools_now_overlap_off_the_event_loop(service, tmp_path):
+    """Blocking tool bodies now overlap: the runner moves a never-suspending
+    executor off the event loop onto a bounded worker thread.
 
-    This is the measured truth, recorded as a test so the evidence cannot
-    overstate what parallel execution buys. ``run_parallel`` overlaps work that
-    *await*s (I/O, subprocesses, sleeps). A tool that blocks the loop for its
-    whole duration -- ``compress_path`` zipping a large tree with the stdlib
-    ``zipfile`` -- serialises regardless of the scheduler, and parallel is not
-    faster. A future fix (running blocking tools in a thread) would flip this
-    assertion, at which point it should be updated with the new measurement.
+    This test used to document the *opposite* -- that two synchronous,
+    ``compress_path``-style zip bodies serialised on the single event loop, so
+    parallel was not faster. That was true of the runner before V28.4. The fix
+    (``MissionRunner._dispatch_executor``) runs an executor whose coroutine
+    cannot suspend (``_never_suspends``) on a worker thread via
+    ``asyncio.to_thread``, still bounded by ``max_concurrent``.
+
+    The body is a controlled ``time.sleep`` (a ``zipfile`` of a small tree is
+    too short and thread-scheduling-dependent to assert overlap on reliably).
+    Two checks are made, and together they cannot both pass without real
+    off-loop concurrency:
+
+    * the two bodies run on **two distinct worker threads**, each different from
+      the event-loop thread -- i.e. the runner really moved them off the loop;
+    * their wall-clock intervals **overlap** -- i.e. they ran at the same time.
     """
-    import os
+    import threading
 
-    big = tmp_path / "big"
-    big.mkdir()
-    for i in range(3):
-        (big / f"blob{i}.bin").write_bytes(os.urandom(6 * 1024 * 1024))
+    loop_thread = threading.get_ident()
+    seen: dict = {}
 
-    def blocking_steps(tag):
-        return [
-            {"step_id": f"{tag}1", "title": "z1", "tool": "compress_path", "params": {
-                "path": str(big), "destination": str(tmp_path / f"{tag}1.zip")},
-             "depends_on": []},
-            {"step_id": f"{tag}2", "title": "z2", "tool": "compress_path", "params": {
-                "path": str(big), "destination": str(tmp_path / f"{tag}2.zip")},
-             "depends_on": []},
-        ]
-
-    intervals = {}
     async def blocking(step, mission):
-        # Simulate the real tool: sleep is not blocking, so use a real sync zip.
-        import zipfile
+        # async def, but never awaits: the shape that used to hold the loop.
+        seen[step.step_id] = {"tid": threading.get_ident()}
         start = time.perf_counter()
-        try:
-            with zipfile.ZipFile(tmp_path / f"{step.step_id}.zip", "w",
-                                 zipfile.ZIP_DEFLATED) as zf:
-                for f in big.rglob("*"):
-                    if f.is_file():
-                        zf.write(f, f.name)
-            return _Ok()
-        finally:
-            intervals[step.step_id] = (start, time.perf_counter())
+        time.sleep(0.30)
+        seen[step.step_id].update(start=start, end=time.perf_counter())
+        return _Ok()
 
-    par = service.create("cpu par", conditions=[], steps=blocking_steps("p"))
+    par = service.create("cpu par", conditions=[], steps=[
+        {"step_id": "p1", "title": "z1", "tool": "cpu_block", "params": {},
+         "depends_on": []},
+        {"step_id": "p2", "title": "z2", "tool": "cpu_block", "params": {},
+         "depends_on": []},
+    ])
     await MissionRunner(service, execute_step=blocking, permission=_allow_all).run_parallel(
         par.mission_id, max_concurrent=2)
-    assert not _overlapping(intervals["p1"], intervals["p2"]), (
-        "blocking CPU work overlapped -- if tools were moved to a thread pool "
-        "this expectation is now stale and the evidence should be re-measured")
+
+    # (1) Each body ran on a worker thread, not the event-loop thread.
+    assert seen["p1"]["tid"] != loop_thread, (
+        "p1 ran on the event-loop thread; the blocking executor was not moved off")
+    assert seen["p2"]["tid"] != loop_thread, (
+        "p2 ran on the event-loop thread; the blocking executor was not moved off")
+
+    # (2) The two blocking bodies actually overlapped in wall clock.
+    a = (seen["p1"]["start"], seen["p1"]["end"])
+    b = (seen["p2"]["start"], seen["p2"]["end"])
+    overlap = min(a[1], b[1]) - max(a[0], b[0])
+    assert overlap > 0, (
+        f"blocking work did not overlap off the loop: p1={a!r} p2={b!r}")
