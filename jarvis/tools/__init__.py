@@ -13,6 +13,7 @@ from ..db.database import get_db
 from ..integrations import mcp_client
 from ..logging_setup import get_logger
 from ..registry.tools import ToolRegistry
+from ..coding import provider_agent
 from . import (
     agents,
     browser,
@@ -81,6 +82,7 @@ def _all_specs():
         *diagnosis.SPECS,
         *research.SPECS,
         *coding.SPECS,
+        *provider_agent.SPECS,
         *laptop_center.SPECS,
         *design.SPECS,
         *vision.SPECS,
