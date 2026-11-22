@@ -1886,7 +1886,13 @@ async def get_advanced_features(_: None = Protected) -> Dict[str, Any]:
     """The capability state of the optional advanced features."""
     from ..core import feature_policy
 
-    return {"features": feature_policy.describe()}
+    # The running core is passed in so `restart_required` can compare the stored
+    # preference against what this process actually loaded. Without it the answer
+    # is always "no restart pending", and the UI would present a saved change as
+    # already active -- the precise confusion this contract exists to remove.
+    core = get_core()
+    return {"features": feature_policy.describe(settings=core.settings, home=core.settings.home),
+            "restart_supported": True}
 
 
 @app.put("/ai/advanced-features/{key}")
@@ -1916,11 +1922,19 @@ async def put_advanced_feature(key: str, body: dict = Body(None),
         raise HTTPException(status_code=422, detail="`enabled` must be a boolean")
 
     try:
-        entry = feature_policy.save_preference(key, enabled)
+        feature_policy.save_preference(key, enabled)
     except ValueError as exc:
         # The environment pins this capability. Storing a preference that can
         # never take effect would make the UI lie about what it accepted.
         raise HTTPException(status_code=409, detail=str(exc))
+
+    # Return the state as the *running* process sees it, not merely what was
+    # written. A saved opt-in that this process has not loaded is `awaiting_restart`
+    # and says so; reporting it as `enabled` would be the toggle-only-a-label
+    # failure the campaign names.
+    core = get_core()
+    entry = next(f for f in feature_policy.describe(
+        settings=core.settings, home=core.settings.home) if f["key"] == key)
     return {"saved": True, "feature": entry}
 
 
