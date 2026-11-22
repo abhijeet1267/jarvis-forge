@@ -57,17 +57,48 @@ def test_off_then_on_then_off_leaves_no_residue(core):
     # OFF again: the resolver is simply not consulted. No purge required, and
     # no database migration to reverse.
     core.settings.voice_operator_v2_enabled = False
-    from jarvis.voice.resolve import resolve_reference
 
-    # The resolver is a pure function, so calling it directly still resolves;
-    # what matters is that the orchestrator does not call it with the flag off.
+    # What this test is actually about: with the flag off, the orchestrator must
+    # not consult the resolver. The earlier version counted occurrences of the
+    # flag name and demanded >= 3. That was a proxy, and it broke for a reason
+    # that was not a regression: the two command surfaces used to each call
+    # `planner.parse` behind their own flag check, and they were refactored into
+    # one `_plan_with_entity_resolution` helper that both call. The guard moved
+    # from two sites to one *shared* site, so the count fell to 2 while coverage
+    # stayed complete. Counting a string cannot tell those apart.
+    #
+    # The property that matters is structural and does not depend on how many
+    # times the name appears: every `planner.parse` in the class must live inside
+    # the one helper, so no surface can reach the planner without passing the
+    # flag. Assert that, and the check survives refactoring instead of fighting
+    # it.
     import inspect
 
     source = inspect.getsource(JarvisCore)
-    guarded = source.count("voice_operator_v2_enabled")
-    assert guarded >= 3, (
-        "expected the flag checked at the read site, the write site and both "
-        f"planner call sites; found {guarded} occurrences")
+    parse_lines = [i for i, line in enumerate(source.splitlines(), 1)
+                   if "planner.parse(" in line]
+    assert parse_lines, "the orchestrator no longer parses plans; update this test"
+
+    # Locate the helper's own span, then require every parse to fall inside it.
+    lines = source.splitlines()
+    helper_start = next(
+        i for i, line in enumerate(lines)
+        if "def _plan_with_entity_resolution" in line)
+    # The helper ends at the next `def` at the same (4-space) indentation.
+    helper_end = next(
+        (i for i in range(helper_start + 1, len(lines))
+         if lines[i].startswith("    def ")),
+        len(lines))
+    outside = [n for n in parse_lines
+               if not (helper_start + 1 <= n <= helper_end)]
+    assert not outside, (
+        f"planner.parse called outside _plan_with_entity_resolution at line(s) "
+        f"{outside}; such a call bypasses the voice_operator_v2_enabled gate")
+
+    # And the gate itself must still be present at the helper's read site.
+    assert "voice_operator_v2_enabled" in "\n".join(lines[helper_start:helper_end]), (
+        "the helper no longer checks the flag, so it would resolve pronouns "
+        "even with the feature disabled")
 
 
 def test_disabling_needs_no_schema_change(core):
