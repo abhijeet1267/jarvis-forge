@@ -251,3 +251,27 @@ def test_the_staging_binary_refuses_an_unrecognised_selector(op):
     assert result["status"] == "blocked", (
         f"{op} pid=99999 returned {result['status']!r}, not 'blocked': {result}")
     assert "pid" in result.get("unconsumed", []), result
+
+def test_the_app_prefers_the_corrected_staging_executor():
+    """The defect shipped because the app resolved the OLD binary.
+
+    `executor_path()` looked for the bundle executable and the bare binary, never
+    the staged one -- so the targeting fix existed in staging and the running app
+    still called the unfixed build. Measured: the resolved binary answered
+    `inspect pid=99999` with Safari's accessibility tree.
+
+    The staging binary carries its own Accessibility/PostEvent grant on this
+    machine (verified: accessibility=True, post_events=True) and reads a
+    disposable target correctly, so preferring it activates the fix without
+    rebuilding over the granted binary.
+    """
+    import inspect
+
+    from jarvis.desktop import executor
+
+    src = inspect.getsource(executor.executor_path)
+    assert ".staging" in src, (
+        "executor_path no longer considers the staged build; the fix is dormant again")
+    # It must be considered before the bare binary, or the old one wins.
+    assert src.index(".staging") < src.index('"desktop_executor" / _EXECUTABLE_NAME'), (
+        "the staged build is listed after the unfixed one, so it can never win")

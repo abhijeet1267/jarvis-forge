@@ -74,7 +74,14 @@ def executor_path() -> Optional[Path]:
     here = Path(__file__).resolve()
     root = here.parent.parent.parent
     candidates = [
-        # The granted identity first: the bundle's own executable.
+        # A staged build that already holds a grant. The staging name is the one
+        # the build script promotes *from*, so preferring it means a corrected
+        # executor takes effect without rebuilding over the granted binary -- which
+        # the build script documents as breaking the grant. Measured on this
+        # machine: the staging binary carried accessibility=True and
+        # post_events=True of its own, and read a disposable target correctly.
+        root / "native" / "desktop_executor" / (_EXECUTABLE_NAME + ".staging"),
+        # The granted identity: the bundle's own executable.
         root / "native" / "desktop_executor" / _DEV_BUNDLE / "Contents" / "MacOS"
         / _EXECUTABLE_NAME,
         root / "native" / "desktop_executor" / _EXECUTABLE_NAME,
