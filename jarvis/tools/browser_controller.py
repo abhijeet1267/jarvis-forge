@@ -47,7 +47,31 @@ log = get_logger("tools.browser_controller")
 #: Why the controller cannot run, when it cannot. Reported rather than
 #: raised, so a caller can say "Playwright is not installed" instead of
 #: crashing on an import.
+#:
+#: Two audiences, two different truths. In a checkout the reader can act on
+#: "pip install playwright". Inside the packaged app they cannot: the bundle
+#: deliberately excludes the 154 MB Playwright driver (see assemble_app.sh), so
+#: telling a user of the .app to run pip is an instruction that cannot be
+#: followed and reads as a setup step they are failing to complete. Detect the
+#: bundle and say the capability is absent from this build instead.
+def _running_from_bundle() -> bool:
+    """True when this process is the packaged app rather than a checkout."""
+    import os
+    import sys
+
+    here = os.path.dirname(os.path.abspath(__file__))       # …/jarvis/tools
+    resources = os.path.dirname(os.path.dirname(here))      # …/Contents/Resources
+    try:
+        return (os.path.exists(os.path.join(resources, "python_path.txt"))
+                or ".app/Contents/Resources" in sys.executable)
+    except (OSError, ValueError):
+        return False
+
+
 PLAYWRIGHT_MISSING = (
+    "Browser automation is not included in this build of the app. It needs "
+    "Playwright, which is a separate download the packaged app leaves out."
+    if _running_from_bundle() else
     "Browser automation needs Playwright, and it is not installed on this "
     "machine. Install it with: pip install playwright && playwright install chromium"
 )
