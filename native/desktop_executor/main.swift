@@ -1708,6 +1708,74 @@ func list(_ key: String) -> [String] {
     str(key).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 }
 
+// ---------------------------------------------------------------------------
+// Selector strictness — an unrecognised target must never become "the frontmost"
+// ---------------------------------------------------------------------------
+//
+// Measured defect this closes: `inspect pid=<probe-pid>` was accepted, the `pid`
+// key was silently ignored, `resolveApplication("")` then returned
+// `NSWorkspace.frontmostApplication`, and the caller was told `status: verified`
+// about Safari's window — a window the call never named. An unrecognised
+// selector is not a request for the frontmost application; it is a request this
+// tool cannot honour, and the only honest answer is to refuse it.
+//
+// A *key that is absent* may still mean "frontmost": naming no target at all is a
+// legitimate default, and `application=` keeps working exactly as before. A key
+// that is *present but unread* is refused, because the caller tried to name a
+// target and must not be handed a different one instead.
+//
+// `--expect-*` and `--cancel-file` are stripped from argv before `params` exists,
+// so they never appear here; this only governs the `key=value` pairs an
+// operation reads.
+
+/// Every `key=value` name an operation actually consumes.
+///
+/// A key listed for one operation can be unconsumed for another: `window=` is
+/// real for `focus`, but `inspect window=` is a target this tool does not
+/// understand and must refuse rather than ignore.
+let consumedKeysByOp: [String: Set<String>] = [
+    "permissions":    [],
+    "self_check":     [],
+    "capabilities":   [],
+    "identity":       [],
+    "request_access": [],
+    "release_all":    [],
+    "windows":        ["application"],
+    "move":           ["x", "y", "smooth", "duration_ms"],
+    "click":          ["x", "y", "button", "count"],
+    "drag":           ["from_x", "from_y", "to_x", "to_y", "duration_ms"],
+    "scroll":         ["x", "y", "lines", "horizontal"],
+    "scroll_element": ["application", "direction", "amount"],
+    "type":           ["text", "expect_app"],
+    "key":            ["key", "modifiers", "expect_app"],
+    "focus":          ["application", "window"],
+    "inspect":        ["application", "depth"],
+    "read_element":   ["application", "keyword", "role"],
+    "press_element":  ["application", "keyword", "role"],
+    "verify_change":  ["application", "keyword", "role", "key", "value"],
+]
+
+/// Refuse any argument the operation does not consume, before it runs.
+///
+/// Runs before `requireAX` and before any target is resolved, so a malformed
+/// request is refused for what it is — a request this tool cannot honour —
+/// rather than being answered about whichever window happens to be in front.
+func rejectUnconsumedKeys(_ op: String) {
+    guard let consumed = consumedKeysByOp[op] else { return }  // unknown op: the switch refuses it
+    let unknown = params.keys.filter { !consumed.contains($0) }.sorted()
+    guard !unknown.isEmpty else { return }
+    let named = unknown.map { "\($0)=\(params[$0] ?? "")" }.joined(separator: ", ")
+    let help = consumed.contains("application")
+        ? "This operation names its target only with application=, and does not fall "
+        + "back to the frontmost application when it is given a selector it cannot use; "
+        + "nothing was read or performed."
+        : "These keys are not parameters of \(op); nothing was read or performed."
+    Emit.out(.blocked, "\(op) does not understand \(named). \(help)",
+             ["operation": op, "unconsumed": unknown,
+              "accepted": Array(consumed).sorted()])
+}
+rejectUnconsumedKeys(op)
+
 switch op {
 case "permissions":   opPermissions()
 case "self_check":

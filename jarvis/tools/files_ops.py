@@ -752,8 +752,14 @@ SPECS: List[Tuple[ToolSpec, Any]] = [
                 "Restore an item previously moved to the workspace .trash/, "
                 "verifying a file's bytes match what was trashed."
             ),
+            # It puts a file back on disk, so it is a write and it asks first. The
+            # earlier EXTERNAL/unconfirmed pair was contradictory: EXTERNAL means it
+            # changes something outside, and the project invariant is that every
+            # EXTERNAL or DESTRUCTIVE action asks. `trash` (DESTRUCTIVE, confirmed)
+            # is the mirror of this operation and was already right; the un-confirmed
+            # restore was the odd one out, not a deliberate exception.
             risk=RiskLevel.EXTERNAL,
-            requires_confirmation=False,
+            requires_confirmation=True,
             reversible=True,
             parameters={"path": "string"},
             required_parameters=["path"],
