@@ -5776,6 +5776,38 @@ async def workspaces_propose_fix(
     return result.output if isinstance(result.output, dict) else {"output": result.output}
 
 
+@app.post("/missions/decompose")
+async def decompose_mission_goal(body: dict = Body(None),
+                                 _: None = Protected) -> Dict[str, Any]:
+    """Turn a goal into specialised agent branches WITHOUT executing anything.
+
+    `mission_agents.decompose` has existed since V28.1 with no route to it, which
+    made "multi-agent" a library function rather than something the product could
+    ask for. This exposes the plan so a client can show the branches and let a
+    person see the shape of the work before authorising it. It creates nothing and
+    runs nothing -- returning a plan is not running it.
+
+    Deterministic by default: no model call, so the answer is reproducible and this
+    route costs nothing. The branches come back already in the step shape
+    `POST /missions` accepts, so a caller can create the mission from them directly.
+    """
+    from ..core.mission_agents import decompose
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a goal is required")
+
+    context = body.get("context")
+    branches = decompose(goal, context if isinstance(context, dict) else None)
+    return {
+        "goal": goal,
+        "branches": [b.to_dict() for b in branches],
+        # The steps, flattened, are exactly what POST /missions wants for `steps`.
+        "steps": [step for branch in branches for step in branch.steps],
+    }
+
+
 @app.post("/workspaces/{workspace_id}/apply")
 async def workspaces_apply(
     workspace_id: str, body: ChangeBody, _: None = Protected
