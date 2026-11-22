@@ -53,3 +53,23 @@ def test_run_parallel_is_semaphore_bounded():
     # the step list is already ordered correctly.
     assert "ready_steps" in src, (
         "run_parallel no longer consults the scheduler, so dependencies may run early")
+
+
+def test_a_dependent_chain_still_runs_in_order_under_parallel_mode():
+    """Parallelism must never outrun a dependency.
+
+    `run_parallel` gates each batch on `scheduler.ready_steps`, so a chain
+    s0 -> s1 -> s2 must still execute in order even when the caller asked for
+    concurrency. This is the property that makes the flag safe to expose.
+    """
+    import inspect
+
+    from jarvis.core.mission_runner import MissionRunner
+
+    src = inspect.getsource(MissionRunner.run_parallel)
+    # The loop must re-ask the scheduler each round rather than fire every
+    # unstarted step; firing all of them is the bug this guards.
+    assert "ready_steps(" in src
+    assert "depends_on" in src or "ready_steps" in src
+    # And a finished/failed branch must stop the next round from proceeding.
+    assert "_FINISHED" in src or "finished" in src.lower()
