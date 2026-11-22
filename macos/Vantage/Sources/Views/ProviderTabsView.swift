@@ -441,6 +441,13 @@ struct ProviderTabsView: View {
         if tab.settings.configured != true {
             return StatusPill(kind: .idle, text: "Not configured")
         }
+        // A loopback pool that is configured but not listening is not "untested" --
+        // it is known-dead, and saying so is the whole difference between a pill a
+        // person can act on and one that looks like a to-do. Hosted vendors report
+        // `nil` here (nothing probed) and fall through to the untested wording.
+        if tab.settings.reachable == false {
+            return StatusPill(kind: .error, text: "Configured — local service not running")
+        }
         if tab.settings.test_ok == true {
             return StatusPill(kind: .connected, text: "Tested")
         }
@@ -468,7 +475,8 @@ struct ProviderTabsView: View {
                                                    base_url: nil, enabled: nil,
                                                    timeout: nil, capability: nil,
                                                    options: nil, has_key: nil,
-                                                   configured: nil, tested_at: nil,
+                                                   configured: nil, reachable: nil,
+                                                   tested_at: nil,
                                                    test_ok: nil, test_note: nil))
         change(&d)
         drafts[category] = d
