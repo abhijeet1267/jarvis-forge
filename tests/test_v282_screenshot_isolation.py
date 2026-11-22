@@ -95,3 +95,27 @@ def test_an_explicit_absolute_path_is_kept(tmp_path):
     # The explicit branch must exist and must not be silently rewritten to the
     # profile default: `if path:` leads the resolution.
     assert "if path:" in src
+
+def test_the_vision_capture_path_also_follows_the_profile():
+    """A second, independent path had the same break.
+
+    `vision/screen.py::capture` defaulted to `Path.home() / "jarvis_screen_<epoch>.png"`
+    -- a different filename and directory from `take_screenshot`, the same isolation
+    bug. It is reachable as the `capture_screen` tool, so it was live, not theoretical.
+    """
+    import ast
+    import inspect
+
+    from jarvis.vision import screen
+
+    src = inspect.getsource(screen.capture)
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                node.body = body[1:] or [ast.Pass()]
+    code = ast.unparse(tree)
+    assert 'get_settings' in code and 'artifacts' in code, (
+        "capture() no longer resolves its default destination from the profile")

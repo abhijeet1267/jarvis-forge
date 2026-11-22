@@ -26,7 +26,21 @@ def capture(path: str = "") -> Dict[str, Any]:
     if platform.system() != "Darwin":
         return {"ok": False, "error": "Screen capture is only implemented on macOS."}
 
-    target = Path(path).expanduser() if path else Path.home() / f"jarvis_screen_{int(time.time())}.png"
+    # The default destination is this profile's artifacts dir, not the real
+    # user's home. This is the same isolation break `tools/system.py` had: an
+    # isolated JARVIS_HOME still wrote `jarvis_screen_<epoch>.png` into the
+    # operator's own home. Different filename, same bug, so the same rule applies
+    # -- an implicit destination follows the profile, an explicit one is honoured.
+    if path:
+        target = Path(path).expanduser()
+    else:
+        try:
+            from ..config import get_settings
+
+            home = Path(get_settings().home).expanduser()
+        except Exception:
+            home = Path.home()
+        target = home / "artifacts" / f"jarvis_screen_{int(time.time())}.png"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

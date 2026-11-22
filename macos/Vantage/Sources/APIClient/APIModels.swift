@@ -815,6 +815,28 @@ enum APIModels {
         let summary: String?
         let applies: Bool?
         let reason: String?
+        /// The exact pair the model proposed. Applying re-proposes this pair, so a
+        /// stale `old` is refused rather than written over newer content.
+        let old: String?
+        let new: String?
+        let change: ProposalChange?
+    }
+
+    /// The change object the proposer returns alongside the diff.
+    struct ProposalChange: Codable {
+        let path: String?
+        let relative: String?
+        let old: String?
+        let new: String?
+    }
+
+    /// The result of applying a fix: a backup path on success, an error otherwise.
+    struct CodingApplyOutcome: Codable {
+        let ok: Bool
+        let backup: String?
+        let error: String?
+        let path: String?
+        let replacements: Int?
     }
 
     struct CodingTaskResult: Codable {

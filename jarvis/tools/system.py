@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -187,6 +188,14 @@ async def take_screenshot(ctx: ToolContext, path: str = "") -> Any:
         device=ctx.device_id,
         path=str(target),
         size=target.stat().st_size,
+        # Provenance in the normal result, not pixel content or a side log: the
+        # profile this capture belongs to and how this process is identified, so a
+        # stray screenshot can be traced to the backend that produced it. Only
+        # pid/argv[0] are recorded -- not the environment, which can carry secrets.
+        creator="jarvis.tools.system.take_screenshot",
+        profile_home=str(home),
+        output_path=str(target),
+        process={"pid": os.getpid(), "argv0": str(sys.argv[0]) if sys.argv else ""},
         verified=target.exists(),
     )
 

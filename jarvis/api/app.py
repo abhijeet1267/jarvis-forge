@@ -5839,6 +5839,57 @@ async def workspaces_apply(
     return outcome
 
 
+@app.post("/workspaces/{workspace_id}/apply-fix")
+async def workspaces_apply_fix(
+    workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
+) -> Dict[str, Any]:
+    """Apply a model-proposed fix by re-proposing its exact old/new pair.
+
+    `POST /workspaces/{id}/apply` takes an explicit old/new pair, but the model
+    proposer returns a *change object* rather than a pair the client should have to
+    reconstruct. This route closes that gap so the native Apply button has a real
+    path instead of a stub: it re-runs `changes.propose` on the supplied pair, so
+    the exact-match guard (`propose` refuses when `old` is absent from the file) and
+    the backup both still apply -- this is the same pair of primitives the rest of
+    the workspace uses, not a second write path.
+
+    Same-origin guarded because it modifies files, matching `/apply`.
+    """
+    from ..coding.changes import apply as apply_change, propose as propose_change
+    from ..coding.workspace import get_workspace_registry
+
+    body = body or {}
+    path = str(body.get("path") or "").strip()
+    old = body.get("old")
+    new = body.get("new")
+    if not path or not isinstance(old, str) or not isinstance(new, str):
+        raise HTTPException(status_code=422, detail="path, old and new are required")
+
+    workspace = get_workspace_registry().resolve(workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
+
+    change = propose_change(workspace, path, old, new)
+    if not change.applies:
+        # The file changed under us, or the model's `old` never matched. Either way
+        # writing now would clobber something, so refuse and say why.
+        raise HTTPException(status_code=409, detail=change.reason or "the change no longer applies")
+
+    outcome = apply_change(workspace, change)
+    if not outcome.get("ok"):
+        raise HTTPException(status_code=400, detail=outcome.get("error", "could not apply"))
+
+    get_core().audit.record(
+        intent="coding.apply_fix",
+        tool="apply_code_fix",
+        target=path,
+        risk="external",
+        result="success",
+        detail={"workspace": workspace.display, "backup": outcome.get("backup")},
+    )
+    return outcome
+
+
 @app.get("/workspaces/{workspace_id}/report")
 async def workspaces_report(workspace_id: str, _: None = Protected) -> Dict[str, Any]:
     from ..coding.report import build_report

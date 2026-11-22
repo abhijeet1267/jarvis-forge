@@ -104,19 +104,26 @@ struct CodingProposal: Codable, Identifiable, Equatable {
     let summary: String?
     let applies: Bool
     let reason: String?
+    /// The exact text the model proposed replacing, and its replacement. Applying
+    /// re-proposes this pair so a stale `old` is refused rather than overwritten.
+    let old: String
+    let new: String
 
     enum CodingKeys: String, CodingKey {
-        case id, path, diff, summary, applies, reason
+        case id, path, diff, summary, applies, reason, old, new
     }
 
     init(id: String = UUID().uuidString, path: String, diff: String,
-         summary: String? = nil, applies: Bool = true, reason: String? = nil) {
+         summary: String? = nil, applies: Bool = true, reason: String? = nil,
+         old: String = "", new: String = "") {
         self.id = id
         self.path = path
         self.diff = diff
         self.summary = summary
         self.applies = applies
         self.reason = reason
+        self.old = old
+        self.new = new
     }
 
     init(from decoder: Decoder) throws {
@@ -127,6 +134,10 @@ struct CodingProposal: Codable, Identifiable, Equatable {
         self.summary = try container.decodeIfPresent(String.self, forKey: .summary)
         self.applies = try container.decodeIfPresent(Bool.self, forKey: .applies) ?? !diff.isEmpty
         self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        // The caller maps the backend's `change` object into these; the model itself
+        // only needs to carry them so apply can send the exact pair back.
+        self.old = try container.decodeIfPresent(String.self, forKey: .old) ?? ""
+        self.new = try container.decodeIfPresent(String.self, forKey: .new) ?? ""
     }
 }
 

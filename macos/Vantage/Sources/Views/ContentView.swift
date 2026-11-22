@@ -169,17 +169,35 @@ struct ContentView: View {
                                           diff: r.diff,
                                           summary: r.summary,
                                           applies: r.applies ?? !r.diff.isEmpty,
-                                          reason: r.reason)
+                                          reason: r.reason,
+                                          old: r.old ?? r.change?.old ?? "",
+                                          new: r.new ?? r.change?.new ?? "")
                 },
                 apply: { proposal in
-                    // Applying stays a confirmation-gated backend action; the view
-                    // does not write. Until the apply route is wired to this model
-                    // it returns an honest refusal rather than a fake success.
-                    CodingApplyResult(ok: false,
-                                      message: "Approve the change in the backend to apply it.",
-                                      error: "apply is confirmation-gated and is not yet wired to this screen",
-                                      backup: nil,
-                                      changedFiles: [])
+                    // Real apply through the confirmation-gated route: it re-proposes
+                    // the exact old/new pair, so the exact-match guard and the backup
+                    // both still run. The screen used to return a stub refusal here,
+                    // which is a dead control -- every button either acts or is
+                    // disabled with a reason.
+                    do {
+                        let ws = try await APIClient.shared.openWorkspace(path: proposal.path)
+                        let r = try await APIClient.shared.applyCodeFix(
+                            workspaceID: ws.workspace_id,
+                            path: proposal.path,
+                            old: proposal.old,
+                            new: proposal.new)
+                        return CodingApplyResult(ok: r.ok,
+                                                 message: r.backup.map { "Applied. Backup: \($0)" },
+                                                 error: r.ok ? nil : "the change did not apply",
+                                                 backup: r.backup,
+                                                 changedFiles: [proposal.path])
+                    } catch {
+                        return CodingApplyResult(ok: false,
+                                                 message: nil,
+                                                 error: error.localizedDescription,
+                                                 backup: nil,
+                                                 changedFiles: [])
+                    }
                 })
             case .providers:    ProviderTabsView()
             case .capabilities: CapabilityRoutingView()
