@@ -61,6 +61,32 @@ class StepOutcome:
     verification: Optional[Verification] = None
 
 
+@dataclass
+class _GuardedOutcome:
+    """What the concurrent path's per-step guard concluded.
+
+    ``kind`` distinguishes the three things that are *not* the same verdict:
+    ``ok`` (ran and succeeded), ``failed`` (ran and the tool failed), and
+    ``refused`` (policy or lease stopped it). The sequential ``run`` keeps these
+    apart -- a refusal BLOCKS, a failure FAILS -- and the concurrent path must
+    agree, so it cannot collapse every non-empty reason into "blocked".
+    """
+
+    step: Any
+    kind: str        # "ok" | "failed" | "refused"
+    detail: str = ""
+
+
+#: Returned by ``_run_step_guarded`` when the mission stopped being ``running``
+#: (a cancel landed) before the step could be recorded. The caller treats it as
+#: "this step contributed no verdict" and leaves the mission to settle as it is.
+_SKIP_ALREADY_TERMINAL = object()
+
+#: A mission in one of these states will not run another step.
+_TERMINAL_STATES = (MissionState.CANCELLED, MissionState.COMPLETED,
+                    MissionState.FAILED, MissionState.PARTIALLY_COMPLETED)
+
+
 #: A verifier receives the mission and its scope and returns a Verification.
 #: It must observe the world; it must not take a step's own message as input.
 Verifier = Callable[[Mission], Verification]
@@ -639,12 +665,17 @@ class MissionRunner:
                 return await self._run_step_guarded(step, mission, approval, actor)
 
         # A batch is one wave of eligible steps. Each wave waits for the whole
-        # wave to finish before the next is chosen: a step whose dependency
-        # completed inside the wave becomes eligible on the next pass, and the
-        # resource reservations in `ready_steps` stay valid for the wave.
+        # wave to finish before the next is chosen, which is what keeps the
+        # resource reservations `ready_steps` made valid for the wave. (Waiting
+        # for the whole wave also means a step never starts before a sibling it
+        # does not depend on; per-dependency barriers are re-checked at the top
+        # of each wave, so a dependent step begins only once its own
+        # `depends_on` all read as finished in the freshly-fetched mission.)
         while True:
             current = self.service.get(mission_id)
-            if current is None or MissionState(current.state).value != "running":
+            if current is None or MissionState(current.state) is not MissionState.RUNNING:
+                # A cancel (or any terminal move) that landed between waves ends
+                # the run here, before another step starts.
                 return current
             batch = ready_steps(current.steps)
             if not batch:
@@ -672,13 +703,58 @@ class MissionRunner:
                                 "eligible: a dependency is missing or the "
                                 "dependency graph has a cycle"))
                 break
+
+            # `return_exceptions=True` so one step's guard raising (a defect in
+            # the gate or the executor, or the step task itself being cancelled)
+            # cannot abort the siblings mid-write while the mission is left in
+            # `running`. Each result is inspected below; an exception is treated
+            # as that step failing, which settles the mission FAILED rather than
+            # leaving a row nothing will ever move again.
             outcomes = await asyncio.gather(
-                *[run_one(step) for step in batch], return_exceptions=False)
-            for step, blocked_reason in outcomes:
-                if blocked_reason:
-                    return self.service.transition(
-                        mission_id, MissionState.BLOCKED, actor=actor,
-                        reason=f"step {step.step_id} was refused: {blocked_reason}")
+                *[run_one(step) for step in batch], return_exceptions=True)
+
+            # A cancel that arrives during the wave is the settle point: the
+            # steps that finished keep the record of what they truly did (a step
+            # that ran and succeeded is `done`), but a step that had not started
+            # is not run, and the mission is not pushed forward from `cancelled`.
+            # Re-read rather than trusting the snapshot the tasks were built from.
+            latest = self.service.get(mission_id)
+            if latest is None or MissionState(latest.state) in _TERMINAL_STATES:
+                return latest
+
+            # Prefer the most specific verdict from the wave: a refusal (policy /
+            # lease) BLOCKS, a failure FAILS. Declaration order decides among the
+            # same kind, so the report names the first step that went wrong.
+            blocked = None
+            failed = None
+            raised = None
+            for step, outcome in zip(batch, outcomes):
+                if isinstance(outcome, BaseException):
+                    raised = raised or (step, outcome)
+                    continue
+                if outcome is _SKIP_ALREADY_TERMINAL:
+                    continue
+                if outcome.kind == "refused":
+                    blocked = blocked or outcome
+                elif outcome.kind == "failed":
+                    failed = failed or outcome
+
+            if blocked is not None:
+                return self.service.transition(
+                    mission_id, MissionState.BLOCKED, actor=actor,
+                    reason=f"step {blocked.step.step_id} was refused: {blocked.detail}")
+            if failed is not None:
+                return self.service.transition(
+                    mission_id, MissionState.FAILED, actor=actor,
+                    reason=f"step {failed.step.step_id} failed: {failed.detail}")
+            if raised is not None:
+                step, exc = raised
+                # A guard that raised is a refused step, not a policy decision:
+                # it is reported by name and fails closed, never left running.
+                return self.service.transition(
+                    mission_id, MissionState.FAILED, actor=actor,
+                    reason=(f"step {step.step_id} could not be run: "
+                            f"the runner raised {type(exc).__name__}: {exc}"))
 
         mission = self.service.transition(
             mission_id, MissionState.VERIFYING, actor=actor,
@@ -696,27 +772,74 @@ class MissionRunner:
     async def _run_step_guarded(self, step, mission: Mission,
                                 approval: Optional[Dict[str, Any]],
                                 actor: str):
-        """Gate, lease, execute and record one step. Returns (step, refusal)."""
-        gate = self._gate(step, mission)
+        """Gate, lease, execute and record one step, concurrently-safe.
+
+        Returns a ``_GuardedOutcome`` (``ok`` / ``failed`` / ``refused``), or
+        ``_SKIP_ALREADY_TERMINAL`` when the mission stopped being ``running``
+        (a cancel landed) before the step could run -- in which case nothing is
+        written for it, so a cancelled mission is never handed a fresh ``done``.
+
+        Every await here is a point a cancel can land. The mission state is
+        re-checked *after* the gate (which may park/await) and *after* the step
+        runs, before a ``done``/``failed`` is recorded: recording the finish of a
+        step onto a cancelled mission was measured to overwrite the cancel with
+        "done" on both that step and the mission's own reason.
+        """
+        # Re-check before doing anything: a cancel that landed between waves must
+        # stop this step from even being gated (the gate can have side effects,
+        # such as minting a confirmation).
+        if self._stopped(mission.mission_id):
+            return _SKIP_ALREADY_TERMINAL
+
+        try:
+            gate = self._gate(step, mission)
+        except Exception as exc:
+            # A gate that raises is a defect, not a policy decision. Treat it as
+            # a refusal so the wave settles in a terminal state rather than
+            # letting the exception abort the run and leave the mission running.
+            self.service.mark_step(mission.mission_id, step.step_id, status="failed",
+                                   detail=f"not executed: the gate raised: {exc}",
+                                   actor=actor)
+            return _GuardedOutcome(step, "refused",
+                                   f"the permission check raised {type(exc).__name__}: {exc}")
+
         if gate is not None and not gate.get("allowed", False):
             reason = str(gate.get("reason") or "refused by policy")
             self.service.mark_step(mission.mission_id, step.step_id, status="failed",
                                    detail=f"not executed: {reason}", actor=actor)
-            return step, reason
+            return _GuardedOutcome(step, "refused", reason)
 
         refusal = self._spend_lease(step, mission, approval)
         if refusal is not None:
             self.service.mark_step(mission.mission_id, step.step_id, status="failed",
                                    detail=f"not executed: {refusal}", actor=actor)
-            return step, refusal
+            return _GuardedOutcome(step, "refused", refusal)
+
+        # The gate may have awaited; a cancel could have arrived while it did.
+        if self._stopped(mission.mission_id):
+            return _SKIP_ALREADY_TERMINAL
 
         self.service.mark_step(mission.mission_id, step.step_id,
                                status="running", actor=actor)
         outcome = await self._run_one(step, mission)
+
+        # After the step ran is the last chance to avoid stamping `done` onto a
+        # cancelled mission. If a cancel landed mid-step, the honest record is
+        # that the step ran (it did) but the mission is over -- so we do not
+        # overwrite the step's status, and the wave loop settles on `cancelled`.
+        if self._stopped(mission.mission_id):
+            return _SKIP_ALREADY_TERMINAL
+
         self.service.mark_step(mission.mission_id, step.step_id,
                                status="done" if outcome.ok else "failed",
                                detail=outcome.detail, actor=actor)
-        return step, "" if outcome.ok else outcome.detail
+        return _GuardedOutcome(step, "ok" if outcome.ok else "failed",
+                               outcome.detail)
+
+    def _stopped(self, mission_id: str) -> bool:
+        """Whether the mission has left ``running`` (cancelled or otherwise finished)."""
+        current = self.service.get(mission_id)
+        return current is None or current.state != MissionState.RUNNING.value
 
     def _approval_expiry(self, confirmation_id: str) -> str:
         """Why the approval named by ``confirmation_id`` is no longer alive, or "".
