@@ -66,3 +66,15 @@ def test_fix_requests_did_not_steal_neighbouring_routes(planner):
     assert planner.parse("what time is it").intent == "time"
     assert planner.parse("open Calculator").intent == "open_app"
     assert planner.parse("what changed in this project").intent == "laptop_center_project_status"
+
+def test_a_prompt_request_is_not_a_fix_request(planner):
+    """Regression caught by the existing cockpit suite.
+
+    "build me an agent prompt to fix the bug" contains a fix verb and a bug noun,
+    so the fix rule captured it -- while the cockpit rule that actually owns this
+    phrasing runs later in the chain and never got the chance. A prompt is not a
+    patch.
+    """
+    plan = planner.parse("build me an agent prompt to fix the bug")
+    assert plan.intent == "laptop_center_agent_prompt", (
+        f"a prompt request was captured by {plan.intent!r}")

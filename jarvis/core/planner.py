@@ -2231,7 +2231,12 @@ class RulePlanner:
         # is the path that works without a CLI on this machine. Proposing is read-only
         # (it returns a diff and writes nothing); applying stays a separate,
         # confirmation-gated tool, so this route cannot change a file by itself.
-        wants_fix = re.search(
+        # "build me an agent prompt to fix the bug" contains both a fix verb and a
+        # bug noun, but it is asking for a *prompt*, not for a fix. The cockpit
+        # rule that owns it runs later in the chain, so without this guard my rule
+        # would silently steal it -- which it did, and a test caught it.
+        asks_for_prompt = re.search(r"\b(?:prompt|agent prompt|brief)\b", text)
+        wants_fix = (not asks_for_prompt) and re.search(
             r"\b(?:fix|repair|resolve|correct|patch)\b", text) and re.search(
             r"\b(?:failing|failed|broken|bug|error|tests?|feature|issue|defect)\b", text)
         if wants_fix:
