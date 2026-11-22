@@ -2261,21 +2261,55 @@ async def audit(limit: int = 50, _: None = Protected) -> List[Dict[str, Any]]:
 
 @app.get("/coding/availability")
 async def coding_availability(_: None = Protected) -> Dict[str, Any]:
-    """Whether a coding agent is actually installed, and where it would work.
+    """Which coding paths this machine can actually run, and where they would work.
 
     The supervisor screen must know this before offering to start work: an
     interface that offers to run an agent that is not present is the dead-end
     control this project keeps removing.
+
+    There are two paths now, and reporting only the first made the screen lie in
+    the other direction: with no `claude` binary the screen says "no coding task can
+    be started" while a configured model provider can propose a fix perfectly well.
+    `backends` names each path and its own state; `available` is true when *any* of
+    them can run, so the guard is "is there something to offer", not "is Claude
+    installed".
     """
+    from ..config import get_settings
+    from ..gateway.providers import ProviderUnknown, select_provider
     from ..tools.coding_agent import agent_cli_path
 
     cli = agent_cli_path()
+
+    provider_name = ""
+    provider_ready = False
+    provider_detail = ""
+    try:
+        provider = select_provider(get_settings())
+        provider_name = provider.name
+        provider_ready = bool(provider.configured())
+        provider_detail = (f"{provider.name} is configured and can propose fixes."
+                           if provider_ready else
+                           f"{provider.name} is selected but not configured (no key).")
+    except ProviderUnknown as exc:
+        provider_detail = str(exc)
+
+    backends = [
+        {"id": "claude_cli", "label": "Claude Code", "available": bool(cli),
+         "detail": ("Claude Code is installed." if cli else
+                    "Claude Code is not installed on this laptop.")},
+        {"id": "provider", "label": f"Model provider ({provider_name or 'none'})",
+         "available": provider_ready, "detail": provider_detail},
+    ]
+    any_available = any(b["available"] for b in backends)
+
     return {
-        "available": bool(cli),
-        "agent": "Claude Code" if cli else "",
-        "detail": ("Claude Code is installed." if cli else
-                   "Claude Code is not installed on this laptop, so no coding task "
-                   "can be started."),
+        "available": any_available,
+        "agent": ", ".join(b["label"] for b in backends if b["available"]),
+        "detail": ("At least one coding path is ready." if any_available else
+                   "No coding path can run: there is no Claude Code binary and no "
+                   "configured model provider. Configure a provider (or install the "
+                   "CLI) and try again."),
+        "backends": backends,
         "workspaces": [
             {"workspace_id": w.get("workspace_id"), "name": w.get("name"), "root": w.get("root")}
             for w in get_core().workspaces.list()
