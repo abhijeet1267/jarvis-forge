@@ -31,6 +31,7 @@ case "missions": root = AnyView(MissionControlView())
 case "assurance": root = AnyView(OutcomeAssuranceView())
 case "desktop": root = AnyView(DesktopOperatorView())
 case "attention": root = AnyView(AttentionCenterView())
+case "research": root = AnyView(ResearchView())
 case "coding": root = AnyView(CodingWorkflowHost(
     loadAvailability: {
         let a = try await APIClient.shared.codingAvailability()

@@ -1360,6 +1360,21 @@ class RulePlanner:
         # about a code workspace that is open and has three changed files. A
         # confident answer about the wrong store is worse than no answer.
         #
+        # "continue this project" / "what did we do last time" want the *reason*
+        # to resume -- recent commits, what is uncommitted, the next step -- not
+        # just the folder opened. `project_continuation` reads the same open
+        # workspace and its git history; it resolves the project by name or id,
+        # and refuses to guess when several are open. This runs before the
+        # change-words rule so "what changed last time we worked" reaches it.
+        if re.search(r"\b(continue|resume|pick\s+up)\b.*\bproject\b", text) or re.search(
+                r"\bwhat\s+(did\s+we|have\s+we)\s+(do|done|work\s+on|change|changed)\b", text) \
+                or re.search(r"\bwhere\s+(did\s+we|were\s+we)\s+(leave|off|stop|stopped)\b", text) \
+                or re.search(r"\b(last\s+time|unfinished|pending)\b.*\b(project|work|task)\b", text):
+            name = self._match(r"\b(?:my|the)\s+([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"project": name.strip()} if name else {}
+            return Intent("project_continuation", params, confidence=0.85,
+                          tool="project_continuation")
+
         # Change-words go to `laptop_project_status`, which reads the open
         # workspace and its real git state. Summary/status/progress keep their
         # existing target.

@@ -143,6 +143,7 @@ struct ContentView: View {
             case .automation:   N8NView()
             case .command:      CommandCenterView(handoff: $handedOff)
             case .voiceOperator: VoiceOperatorV2View()
+            case .research:      ResearchView()
             case .codingWorkflow: CodingWorkflowHost(
                 loadAvailability: {
                     let a = try await APIClient.shared.codingAvailability()
@@ -481,6 +482,10 @@ enum NavItem: String, Identifiable, CaseIterable {
     /// V28.1: the provider-backed coding workflow.
     case codingWorkflow
 
+    /// V28.9: the research library. The paper tools existed only through
+    /// conversation; this is the screen that makes them visible and operable.
+    case research
+
     var id: String { rawValue }
 
     var title: String {
@@ -505,6 +510,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .doctor: return "Project Doctor"
         case .planner: return "Planner"
         case .codingWorkflow: return "Coding"
+        case .research: return "Research"
         case .operator_: return "Operator"
         case .control: return "Control Mac"
         case .workspaces: return "Workspaces"
@@ -559,6 +565,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .doctor: return "stethoscope"
         case .planner: return "calendar.day.timeline.left"
         case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
+        case .research: return "books.vertical"
         case .operator_: return "rectangle.on.rectangle"
         case .control: return "slider.horizontal.3"
         case .workspaces: return "square.grid.2x2.fill"
