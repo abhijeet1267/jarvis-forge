@@ -1,5 +1,5 @@
 {
- "updated": "2026-11-16",
+ "updated": "2026-11-23",
  "version": 1,
  "note": "Durable task queue for the autodev supervisor. Statuses: pending, ready, running, completed, failed, blocked, skipped. A task is completed only when its acceptance criteria are met AND evidence is recorded. Priority: lower = sooner. Mirror of docs/PROJECT_ROADMAP.md.",
  "tasks": {
@@ -2438,6 +2438,27 @@
     }
    ],
    "blocked_on": "Accessibility grant for macos/Vantage/Vantage.app itself. macOS grants to the responsible process; granting VantageDesktopDev.app or the executor cannot work (docs/DESKTOP_PERMISSION_MODEL.md). Corrected 2026-11-18: the previous text named the dev bundle, which the project measured to be ineffective."
+  },
+  "V29.1-research-ui-completion": {
+   "title": "Research screen: extraction, notes and project-link reachable from native UI",
+   "status": "completed",
+   "priority": 0,
+   "acceptance": [
+    "POST /papers/{id}/extract-methods returns the stored abstract's own method sentences, and says so honestly when no abstract is stored",
+    "POST /papers/{id}/extract-limitations likewise for caveat/assumption sentences",
+    "POST /papers/{id}/project links a paper to an EXISTING project, refuses an unknown one without half-writing",
+    "GET /research/notes filters by paper_id",
+    "ResearchView can run extraction, record a note and link a project, rendering the backend result"
+   ],
+   "evidence": {
+    "date": "2026-11-23",
+    "routes_added": "jarvis/api/app.py: /papers/{id}/extract-methods, /papers/{id}/extract-limitations, /papers/{id}/project; paper_id filter on /research/notes",
+    "native": "macos/Vantage/Sources/Views/ResearchView.swift detail pane + APIClient+Research.swift client methods",
+    "tests": "tests/test_v291_research_routes.py 14 passed; with test_research.py + route guards 94 passed (order-independent both ways)",
+    "live": "isolated backend 127.0.0.1:18931, disposable home /tmp/vantage_verify_home2: 13/13 HTTP checks passed",
+    "swift": "swift build --package-path macos/Vantage exit=0, 0 errors",
+    "untested": "native screen not exercised in a running GUI session; route contract and Swift compile verified only"
+   }
   }
  }
 }

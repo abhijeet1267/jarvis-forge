@@ -31,6 +31,27 @@ struct ResearchView: View {
     @State private var deleteTarget: APIModels.Paper?
     @State private var confirmingDelete = false
 
+    // Detail pane: the paper whose detail is open, and the work done on it.
+    @State private var detail: APIModels.Paper?
+    @State private var extraction: APIClient.PaperExtraction?
+    @State private var notes: [APIModels.ResearchNote] = []
+    @State private var projects: [APIModels.ProjectInfo] = []
+    @State private var extracting = false
+    @State private var linking = false
+    @State private var savingNote = false
+    @State private var noteDraft = ""
+    @State private var noteKind = "interpretation"
+    @State private var selectedProjectID = ""
+
+    /// The claim types the backend accepts, in the order the store presents
+    /// them. Kept in step with `jarvis.research.notes.CLAIM_TYPES`.
+    private let claimKinds: [(value: String, label: String)] = [
+        ("interpretation", "Interpretation"),
+        ("source_fact", "Source fact"),
+        ("hypothesis", "Hypothesis"),
+        ("unresolved", "Unresolved"),
+    ]
+
     private let api = APIClient.shared
 
     private var filtered: [APIModels.Paper] {
@@ -62,6 +83,9 @@ struct ResearchView: View {
                     VStack(alignment: .leading, spacing: V.Space.xl) {
                         addForm
                         library
+                        if let detail {
+                            detailPane(detail)
+                        }
                     }
                     .padding(.horizontal, V.Space.gutter)
                     .padding(.vertical, V.Space.l)
@@ -237,6 +261,16 @@ struct ResearchView: View {
             }
             Spacer(minLength: V.Space.m)
             Button {
+                Task { await openDetail(paper) }
+            } label: {
+                Label(detail?.id == paper.id ? "Close" : "Open",
+                      systemImage: detail?.id == paper.id ? "rectangle.compress.vertical"
+                                                          : "rectangle.expand.vertical")
+            }
+            .buttonStyle(VQuietButtonStyle())
+            .disabled(isLoading)
+            .help("Open “\(paper.title)” to extract methods, note findings and link a project")
+            Button {
                 deleteTarget = paper
                 confirmingDelete = true
             } label: {
@@ -251,6 +285,209 @@ struct ResearchView: View {
             .help("Remove “\(paper.title)” from the paper store")
         }
         .padding(.vertical, V.Space.s)
+    }
+
+    // MARK: - Detail pane
+
+    /// The controls behind the three research operations that previously had
+    /// a tool but no route: extract methods/limitations, record a note and
+    /// link the paper to a project. Every button calls a verified route and
+    /// renders what the backend actually answered — including the honest
+    /// "no abstract stored" case, which is not shown as an empty finding.
+    private func detailPane(_ paper: APIModels.Paper) -> some View {
+        SectionBlock(title: "“\(paper.title)”",
+                     trailing: AnyView(
+                        Button("Close") { detail = nil; extraction = nil; notes = [] }
+                            .buttonStyle(VQuietButtonStyle()))) {
+            Card {
+                VStack(alignment: .leading, spacing: V.Space.l) {
+                    metadata(paper)
+                    Divider()
+                    extractionControls(paper)
+                    if let extraction {
+                        extractionResult(extraction)
+                    }
+                    Divider()
+                    linkControls(paper)
+                    Divider()
+                    noteControls(paper)
+                }
+                .padding(V.Space.m)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func metadata(_ paper: APIModels.Paper) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.xs) {
+            if !paper.authors.isEmpty {
+                labelled("Authors", paper.authors.joined(separator: ", "))
+            }
+            if let year = paper.year { labelled("Year", String(year)) }
+            labelled("Source", paper.source_backend)
+            if paper.url.isEmpty {
+                Text("No source URL was stored, so there is nothing to open.")
+                    .font(V.Font.caption).foregroundStyle(V.textTertiary)
+            } else if let url = URL(string: paper.url) {
+                Link("Open original source", destination: url)
+                    .font(V.Font.body).foregroundStyle(V.accent)
+            }
+            if let projectID = paper.project_id, !projectID.isEmpty {
+                labelled("Linked project", projectID)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func labelled(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: V.Space.s) {
+            Text(label).font(V.Font.label).foregroundStyle(V.textSecondary)
+                .frame(width: 110, alignment: .leading)
+            Text(value).font(V.Font.body).foregroundStyle(V.text)
+                .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private func extractionControls(_ paper: APIModels.Paper) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            Text("Extraction").font(V.Font.sectionTitle).foregroundStyle(V.text)
+            Text("Scans the stored abstract for the paper's own method and limitation "
+                 + "sentences. It returns those sentences verbatim and never invents one.")
+                .font(V.Font.caption).foregroundStyle(V.textSecondary)
+            HStack(spacing: V.Space.m) {
+                Button {
+                    Task { await runExtraction(paper, kind: .methods) }
+                } label: {
+                    busyLabel("Extract methods", busy: extracting)
+                }
+                .buttonStyle(VSecondaryButtonStyle()).disabled(extracting)
+                Button {
+                    Task { await runExtraction(paper, kind: .limitations) }
+                } label: {
+                    busyLabel("Extract limitations", busy: extracting)
+                }
+                .buttonStyle(VSecondaryButtonStyle()).disabled(extracting)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func extractionResult(_ result: APIClient.PaperExtraction) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.xs) {
+            if !result.abstract_stored {
+                Notice(kind: .warning, message: result.message)
+            } else if result.items.isEmpty {
+                Notice(kind: .info, message: result.message)
+            } else {
+                Text(result.message).font(V.Font.caption).foregroundStyle(V.textSecondary)
+                ForEach(Array(result.items.enumerated()), id: \.offset) { _, sentence in
+                    HStack(alignment: .firstTextBaseline, spacing: V.Space.s) {
+                        Image(systemName: "quote.opening")
+                            .font(.system(size: 9)).foregroundStyle(V.textTertiary)
+                        Text(sentence).font(V.Font.message).foregroundStyle(V.text)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .padding(V.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V.surface, in: RoundedRectangle(cornerRadius: V.Radius.control))
+    }
+
+    @ViewBuilder
+    private func linkControls(_ paper: APIModels.Paper) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            Text("Link to a project").font(V.Font.sectionTitle).foregroundStyle(V.text)
+            if projects.isEmpty {
+                Text("No projects exist yet. Create one in Projects first; a paper can "
+                     + "only be linked to a project that already exists.")
+                    .font(V.Font.caption).foregroundStyle(V.textSecondary)
+            } else {
+                HStack(spacing: V.Space.m) {
+                    Picker("Project", selection: $selectedProjectID) {
+                        Text("Choose a project").tag("")
+                        ForEach(projects) { project in
+                            Text(project.name ?? project.id).tag(project.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 280)
+                    Button {
+                        Task { await link(paper) }
+                    } label: {
+                        busyLabel("Link", busy: linking)
+                    }
+                    .buttonStyle(VSecondaryButtonStyle())
+                    .disabled(linking || selectedProjectID.isEmpty)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func noteControls(_ paper: APIModels.Paper) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            Text("Research notes").font(V.Font.sectionTitle).foregroundStyle(V.text)
+            if notes.isEmpty {
+                Text("No notes recorded for this paper yet.")
+                    .font(V.Font.caption).foregroundStyle(V.textSecondary)
+            } else {
+                ForEach(notes) { note in
+                    VStack(alignment: .leading, spacing: V.Space.xxs) {
+                        HStack(spacing: V.Space.s) {
+                            Text(note.claim_label)
+                                .font(V.Font.caption.weight(.medium))
+                                .foregroundStyle(note.claim_type == "source_fact"
+                                                 ? V.accent : V.textSecondary)
+                            if let addedAt = note.added_at {
+                                Text(addedAt.prefix(10))
+                                    .font(V.Font.caption).foregroundStyle(V.textTertiary)
+                            }
+                        }
+                        Text(note.claim).font(V.Font.message).foregroundStyle(V.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !note.evidence.isEmpty {
+                            Text(note.evidence).font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                        }
+                    }
+                    .padding(.vertical, V.Space.xxs)
+                }
+            }
+            HStack(alignment: .bottom, spacing: V.Space.m) {
+                VField(label: "Note", placeholder: "What does this paper let you claim?",
+                       text: $noteDraft, onSubmit: { Task { await saveNote(paper) } })
+                Picker("Kind", selection: $noteKind) {
+                    ForEach(claimKinds, id: \.value) { kind in
+                        Text(kind.label).tag(kind.value)
+                    }
+                }
+                .labelsHidden().frame(width: 130)
+                Button {
+                    Task { await saveNote(paper) }
+                } label: {
+                    busyLabel("Save note", busy: savingNote)
+                }
+                .buttonStyle(VPrimaryButtonStyle())
+                .disabled(savingNote
+                          || noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func busyLabel(_ title: String, busy: Bool) -> some View {
+        if busy {
+            HStack(spacing: V.Space.xs) {
+                ProgressView().controlSize(.small)
+                Text(title)
+            }
+        } else {
+            Text(title)
+        }
     }
 
     // MARK: - Actions
@@ -314,11 +551,88 @@ struct ResearchView: View {
         do {
             try await api.forgetPaper(paper.id)
             deleteTarget = nil
+            if detail?.id == paper.id { detail = nil; extraction = nil; notes = [] }
             await load()
         } catch {
             errorMessage = describe(error)
         }
         forgetting.remove(paper.id)
+    }
+
+    // MARK: - Detail actions
+
+    private enum ExtractionKind { case methods, limitations }
+
+    /// Open the detail pane for a paper and load its notes and the project
+    /// list. Extraction is not run on open: it is an explicit action, so the
+    /// screen never claims a result the person did not ask for.
+    private func openDetail(_ paper: APIModels.Paper) async {
+        if detail?.id == paper.id {
+            detail = nil; extraction = nil; notes = []
+            return
+        }
+        detail = paper
+        extraction = nil
+        notes = []
+        selectedProjectID = paper.project_id ?? ""
+        errorMessage = nil
+        do {
+            async let loadedProjects: [APIModels.ProjectInfo] =
+                api.get("/projects", as: [APIModels.ProjectInfo].self)
+            let loadedNotes = try await api.researchNotes(paperID: paper.id)
+            projects = (try? await loadedProjects) ?? []
+            notes = loadedNotes
+        } catch {
+            errorMessage = describe(error)
+        }
+    }
+
+    private func runExtraction(_ paper: APIModels.Paper, kind: ExtractionKind) async {
+        guard !extracting else { return }
+        extracting = true
+        errorMessage = nil
+        do {
+            switch kind {
+            case .methods:
+                extraction = try await api.extractPaperMethods(paper.id)
+            case .limitations:
+                extraction = try await api.extractPaperLimitations(paper.id)
+            }
+        } catch {
+            errorMessage = describe(error)
+        }
+        extracting = false
+    }
+
+    private func link(_ paper: APIModels.Paper) async {
+        guard !linking, !selectedProjectID.isEmpty else { return }
+        linking = true
+        errorMessage = nil
+        do {
+            let linked = try await api.linkPaperToProject(paper.id, projectID: selectedProjectID)
+            detail = linked
+            // Reflect the persisted link in the list the backend just returned.
+            await load()
+        } catch {
+            errorMessage = describe(error)
+        }
+        linking = false
+    }
+
+    private func saveNote(_ paper: APIModels.Paper) async {
+        let claim = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !claim.isEmpty, !savingNote else { return }
+        savingNote = true
+        errorMessage = nil
+        do {
+            let saved = try await api.addResearchNote(
+                claim: claim, claimType: noteKind, paperID: paper.id)
+            notes.insert(saved, at: 0)
+            noteDraft = ""
+        } catch {
+            errorMessage = describe(error)
+        }
+        savingNote = false
     }
 
     /// The backend's own `detail` when it sent one — that sentence says what

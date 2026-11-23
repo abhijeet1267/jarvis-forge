@@ -5229,3 +5229,34 @@ keeps the sentence on the calendar.
 
 Tests: `tests/test_text_category_drives_chat.py` **29 passed** (12 new calendar
 cases); planner/calendar/schedule/routing/command sweep **546 passed, 1 skipped**.
+
+---
+
+## 2026-11-23 — Research screen: the three operations that had a tool but no route
+
+The Research screen could list, add and forget a paper, and nothing else. Three
+research operations existed only as registered **tools** (`extract_paper_methods`,
+`extract_paper_limitations`, `link_paper_to_project`): the planner reached them
+by natural language while the native UI had no route to call. That is an
+integration-boundary gap, not a missing backend.
+
+Now added, with the honest-empty case handled explicitly:
+
+| Route | Result |
+| --- | --- |
+| `POST /papers/{id}/extract-methods` | the stored abstract's own method sentences |
+| `POST /papers/{id}/extract-limitations` | its caveat/assumption sentences |
+| `POST /papers/{id}/project` | link to an existing project (unknown → 400, row untouched) |
+| `GET /research/notes?paper_id=` | per-paper note filter the detail pane reads |
+
+An empty extraction is ambiguous between "nothing matched" and "no abstract
+stored", so both routes return `abstract_stored` and a `message`; the screen
+prints the backend's sentence rather than rendering an empty list as a finding.
+
+Measured: `tests/test_v291_research_routes.py` **14 passed**; with
+`test_research.py` and the route guards **94 passed**, order-independent both
+ways; `swift build --package-path macos/Vantage` **exit 0**; live probe against
+an isolated backend on `127.0.0.1:18931` (disposable home) **13/13** HTTP checks.
+The native pane itself was not driven in a GUI session — route contract and
+compile verified, button-by-button behaviour not. Production (`8765` PID 27854,
+`/Applications/Vantage.app`, `~/.jarvis-forge`) untouched.

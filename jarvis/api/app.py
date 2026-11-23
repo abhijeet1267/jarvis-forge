@@ -5469,6 +5469,9 @@ class NoteBody(BaseModel):
     evidence: str = ""
     project_id: str = ""
 
+class PaperLinkBody(BaseModel):
+    project_id: str
+
 
 @app.get("/research/sources")
 async def research_sources(_: None = Protected) -> Dict[str, Any]:
@@ -5571,18 +5574,123 @@ async def papers_forget(paper_id: str, _: None = Protected) -> Dict[str, Any]:
     )
     return {"paper_id": paper_id, "deleted": True}
 
+def _extraction_body(paper_id: str, items: List[str], field: str, label: str) -> Dict[str, Any]:
+    """Shape one extraction response honestly.
+
+    ``extract_methods`` / ``extract_limitations`` are cue-based over the stored
+    abstract: an empty result means either "nothing matched" or "there is no
+    abstract to scan", and those are different answers. When no abstract is
+    stored, the message says so and ``abstract_stored`` is False — the caller
+    must not read an empty list as a finding about the paper.
+    """
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+
+    abstract_stored = bool((paper.abstract or "").strip())
+    body: Dict[str, Any] = {
+        "paper_id": paper.paper_id,
+        "title": paper.title,
+        "abstract_stored": abstract_stored,
+        field: items,
+    }
+    if not abstract_stored:
+        body["message"] = (
+            "No abstract is stored for this paper, so I have nothing to scan. "
+            f"I will not present an empty {label} list as a finding."
+        )
+    elif not items:
+        body["message"] = (
+            f"The stored abstract contains no sentence matching the {label} cues; "
+            f"the {label} list is empty rather than filled with a guess."
+        )
+    else:
+        body["message"] = f"Extracted {len(items)} {label} sentence(s) from the abstract."
+    return body
+
+@app.post("/papers/{paper_id}/extract-methods")
+async def paper_extract_methods(paper_id: str, _: None = Protected) -> Dict[str, Any]:
+    """Sentences in the stored abstract that describe the approach.
+
+    Mirrors the ``extract_paper_methods`` tool. Extraction returns source
+    sentences verbatim; it never generates a method the paper did not state.
+    """
+    from ..research.brief import extract_methods
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    return _extraction_body(paper_id, extract_methods(paper), "methods", "method")
+
+@app.post("/papers/{paper_id}/extract-limitations")
+async def paper_extract_limitations(paper_id: str, _: None = Protected) -> Dict[str, Any]:
+    """Sentences in the stored abstract that state limits or assumptions."""
+    from ..research.brief import extract_limitations
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    return _extraction_body(paper_id, extract_limitations(paper), "limitations", "limitation")
+
+@app.post("/papers/{paper_id}/project")
+async def paper_link_project(
+    paper_id: str, body: PaperLinkBody, _: None = Protected
+) -> Dict[str, Any]:
+    """Link a stored paper to an existing project.
+
+    Mirrors the ``link_paper_to_project`` tool, but validates the project
+    exists first: ``PaperStore.link_project`` writes whatever id it is given,
+    which would leave a dangling reference in the knowledge graph. An unknown
+    project is a 400 and the paper row is not touched.
+    """
+    from ..research.papers import PaperStore
+
+    project_id = (body.project_id or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="a project_id is required to link a paper")
+
+    core = get_core()
+    existing_projects = {p.get("project_id") for p in core.graph.list_projects()}
+    if project_id not in existing_projects:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"no project {project_id!r}; link to an existing project "
+                "rather than creating a dangling reference"
+            ),
+        )
+
+    store = PaperStore()
+    if store.get(paper_id) is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    store.link_project(paper_id, project_id)
+
+    linked = store.get(paper_id)
+    return (
+        linked.as_dict()
+        if linked is not None
+        else {"paper_id": paper_id, "project_id": project_id}
+    )
+
 
 @app.get("/research/notes")
 async def research_notes(
     project_id: str = Query(""),
     claim_type: str = Query(""),
+    paper_id: str = Query(""),
     _: None = Protected,
 ) -> Dict[str, Any]:
     from ..research.notes import ResearchNoteStore
 
     store = ResearchNoteStore()
     notes = store.list(
-        project_id=project_id or None, claim_type=claim_type or None
+        project_id=project_id or None,
+        claim_type=claim_type or None,
+        paper_id=paper_id or None,
     )
     return {"stats": store.stats(project_id=project_id or None), "notes": [n.as_dict() for n in notes]}
 
