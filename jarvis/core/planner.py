@@ -2496,6 +2496,21 @@ class RulePlanner:
         """
         from ..tools.browser import NAMED_SITES, normalise
 
+        # A sentence that asks to READ or INTERACT with the page ("open X and read
+        # it", "open the form and fill it in", "browse this page for me") is not a
+        # request to launch the OS browser -- that would hand the URL to Chrome and
+        # leave nothing controllable. Defer to the controllable-session rules
+        # (_read_page / the form rule) so the same turn opens a Vantage session that
+        # can actually read, type and click. An explicit app ("in Chrome") still
+        # wins: a person who named a browser gets that browser.
+        explicit_os_browser = re.search(
+            r"\bin\s+(chrome|safari|firefox|edge|brave|google chrome|my normal browser|"
+            r"my default browser|my browser)\b", text)
+        if not explicit_os_browser and re.search(
+                r"\b(read|scrape|extract|summari[sz]e|fill|form|submit|click|type|browse|"
+                r"interact|log\s*in|sign\s*in|what does .* (say|show)|contents? of)\b", text):
+            return None
+
         #: Suffixes that look like a domain but are a document on disk.
         extensions = {"pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "pptx",
                       "png", "jpg", "jpeg", "gif", "heic", "zip", "tar", "gz", "json",
@@ -2572,13 +2587,20 @@ class RulePlanner:
         page" go to the controlled browser, and the answer is its text. The
         text is the page's words, and the tool marks them as such.
 
-        Only the *read* is routed. Clicking and typing are confirmation-gated
-        and carry no route, for the same reason ``click_desktop`` has none: a
-        sentence must not be able to make the machine act. A model may
-        *propose* a click (R2.3), and a person presses the button.
+        Only the *read* and the *open-a-controllable-session* are routed here.
+        Clicking and typing are confirmation-gated and carry no route, for the
+        same reason ``click_desktop`` has none: a sentence must not be able to
+        make the machine act. A model may *propose* a click (R2.3), and a person
+        presses the button. But a sentence that names a page AND says it will
+        fill/interact ("open the form and fill it in") must still OPEN the
+        controllable session -- otherwise it opened the OS browser (stealing it
+        from _open_url) or nothing at all, and the follow-up had no page to act on.
+        So the interact verbs are admitted; they only reach browser_open, never a
+        click or a type.
         """
         if not re.search(r"\b(read|scrape|extract|what does|summar\w+|contents? of|"
-                         r"text on|page says)\b", text):
+                         r"text on|page says|fill|form|interact|browse|log\s*in|sign\s*in)\b",
+                         text):
             return None
 
         from ..tools.browser import NAMED_SITES, normalise
