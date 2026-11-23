@@ -556,6 +556,22 @@ CREATE TABLE IF NOT EXISTS coding_proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_coding_proposals_ws ON coding_proposals(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_coding_proposals_status ON coding_proposals(status);
+
+-- The open coding workspaces, persisted so a project does not vanish when the
+-- app restarts. The registry used to be in-memory only, so a relaunch reported
+-- zero workspaces even though nothing was wrong. `root` is the canonical path;
+-- `canonical_key` dedupes re-opens across restarts; `available` is re-checked at
+-- load time (a folder deleted while the app was down is kept but marked).
+CREATE TABLE IF NOT EXISTS saved_workspaces (
+    workspace_id  TEXT PRIMARY KEY,
+    root          TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    canonical_key TEXT NOT NULL DEFAULT '',
+    available     INTEGER NOT NULL DEFAULT 1,
+    last_opened   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_workspaces_key ON saved_workspaces(canonical_key);
 """
 
 

@@ -119,15 +119,113 @@ class Workspace:
             return str(path)
 
 
+def _canonical_key(root: Path) -> str:
+    """A stable identity for a workspace directory across re-opens and restarts.
+
+    Two opens of the same folder (different ``workspace_id``) must collapse to
+    one persisted entry. ``resolve()`` folds symlinks and ``casefold`` folds the
+    case-insensitive macOS filesystem, so ``/Foo`` and ``/foo`` are one project.
+    """
+    try:
+        return str(root.resolve()).casefold()
+    except OSError:
+        return str(root).casefold()
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _db():
+    """The profile database, imported lazily so opening a workspace does not
+    force a DB connection (and so tests that never touch persistence stay cheap).
+    """
+    from ..db.database import get_db
+
+    return get_db()
+
+
+def _save(workspace: "Workspace") -> None:
+    """Persist (or update) one workspace row. Best-effort: a persistence failure
+    must not stop the workspace from being usable in this process."""
+    try:
+        _db().execute(
+            """INSERT INTO saved_workspaces
+                   (workspace_id, root, name, canonical_key, available, last_opened, created_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(canonical_key) DO UPDATE SET
+                   workspace_id = excluded.workspace_id,
+                   root = excluded.root,
+                   name = excluded.name,
+                   available = 1,
+                   last_opened = excluded.last_opened""",
+            (workspace.workspace_id, str(workspace.root), workspace.name,
+             _canonical_key(workspace.root), 1, _now_iso(),
+             workspace.created_at or _now_iso()),
+        )
+    except Exception as exc:  # never let persistence break opening a project
+        log.warning("workspace save failed", extra_fields={"error": str(exc)})
+
+
+def _delete(workspace_id: str) -> None:
+    try:
+        _db().execute("DELETE FROM saved_workspaces WHERE workspace_id = ?", (str(workspace_id),))
+    except Exception as exc:
+        log.warning("workspace delete failed", extra_fields={"error": str(exc)})
+
+
+def _load_saved() -> List["Workspace"]:
+    """Rebuild the registry from persistence at startup.
+
+    A directory that no longer exists is KEPT and marked unavailable rather than
+    silently dropped or recreated -- losing the user's project reference is the
+    bug this closes, and inventing the folder would be worse. ``available`` is
+    refreshed on every load so a folder that came back becomes usable again.
+    """
+    try:
+        rows = _db().query("SELECT * FROM saved_workspaces ORDER BY last_opened DESC")
+    except Exception as exc:
+        log.warning("workspace load failed", extra_fields={"error": str(exc)})
+        return []
+
+    restored: List["Workspace"] = []
+    for row in rows:
+        root = Path(row["root"])
+        available = root.is_dir()
+        if not available:
+            try:
+                _db().execute(
+                    "UPDATE saved_workspaces SET available = 0 WHERE workspace_id = ?",
+                    (row["workspace_id"],))
+            except Exception:
+                pass
+        restored.append(
+            Workspace(
+                workspace_id=row["workspace_id"],
+                root=root,
+                name=row["name"] or root.name,
+                created_at=row["created_at"] or "",
+            )
+        )
+    return restored
+
+
 class WorkspaceRegistry:
     """The workspaces JARVIS currently has open.
 
-    Kept in memory, keyed by id, and always derived from a real directory that
-    passed :meth:`Workspace.contain` checks at open time.
+    Backed by the profile database: opening saves a row, closing removes it, and
+    a new process restores the previous list on construction. The in-memory dict
+    stays the source of truth for this process; persistence is a mirror so a
+    restart does not lose the user's projects.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, load: bool = True) -> None:
         self._workspaces: Dict[str, Workspace] = {}
+        if load:
+            for ws in _load_saved():
+                self._workspaces[ws.workspace_id] = ws
 
     def open(self, path: str, name: str = "") -> Optional[Workspace]:
         """Open a workspace, or None if the path is not usable."""
@@ -143,12 +241,24 @@ class WorkspaceRegistry:
         if reason:
             return None
 
+        # Re-opening the same folder returns the existing workspace rather than
+        # minting a second id for the same directory (one project, one entry).
+        key = _canonical_key(root)
+        for existing in self._workspaces.values():
+            if _canonical_key(existing.root) == key:
+                if name:
+                    existing.name = name
+                _save(existing)
+                return existing
+
         workspace = Workspace(
             workspace_id=new_id("WS"),
             root=root,
             name=name or root.name,
+            created_at=_now_iso(),
         )
         self._workspaces[workspace.workspace_id] = workspace
+        _save(workspace)
         log.info("workspace opened", extra_fields={"id": workspace.workspace_id, "root": str(root)})
         return workspace
 
@@ -159,7 +269,10 @@ class WorkspaceRegistry:
         return list(self._workspaces.values())
 
     def close(self, workspace_id: str) -> bool:
-        return self._workspaces.pop(workspace_id, None) is not None
+        existed = self._workspaces.pop(workspace_id, None) is not None
+        if existed:
+            _delete(workspace_id)
+        return existed
 
     def resolve(self, ref: str) -> Optional[Workspace]:
         """Find a workspace by id or by name."""
