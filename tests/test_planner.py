@@ -351,3 +351,83 @@ def test_copying_to_my_clipboard_is_not_a_file_copy(planner: RulePlanner) -> Non
 
     # A real file copy still reaches copy_file.
     assert first_tool(planner.parse("copy report.txt to /tmp")) == "copy_file"
+
+
+# ---------------------------------------------------------------------------
+# Paper / research tools routed from ordinary language
+# ---------------------------------------------------------------------------
+_PAPER = "PAPER-abc123def456"
+
+
+@pytest.mark.parametrize(
+    "text,expected_tool,param_key,expected_value",
+    [
+        # A research note is free text the sentence supplies.
+        ("remember this research note that attention scales better",
+         "add_research_note", "claim", "attention scales better"),
+        # The id-bearing tools route only when the sentence carries a PAPER-id.
+        (f"forget the saved paper {_PAPER}", "forget_paper", "paper_id", _PAPER),
+        (f"extract the methods from {_PAPER}", "extract_paper_methods", "paper_id", _PAPER),
+        (f"extract the datasets from {_PAPER}", "extract_paper_datasets", "paper_id", _PAPER),
+        (f"extract the limitations of {_PAPER}", "extract_paper_limitations",
+         "paper_id", _PAPER),
+        (f"link {_PAPER} to my AMR project", "link_paper_to_project", "paper_id", _PAPER),
+    ],
+)
+def test_paper_tools_route_from_ordinary_language(
+    planner: RulePlanner, text: str, expected_tool: str, param_key: str, expected_value: str
+) -> None:
+    plan = planner.parse(text)
+    assert first_tool(plan) == expected_tool, f"{text!r} -> {first_tool(plan)!r}"
+    assert plan.actions[0].params.get(param_key) == expected_value
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "forget the paper",
+        "drop the saved paper",
+        "extract the methods from the paper",
+        "extract the datasets from the paper",
+        "extract the limitations of the paper",
+        f"link the paper to my AMR project",
+    ],
+)
+def test_a_paper_tool_without_an_id_asks_for_it(planner: RulePlanner, text: str) -> None:
+    """No PAPER-id in the sentence must clarify, never invent an id or act."""
+    plan = planner.parse(text)
+    assert plan.actions == [], f"{text!r} produced actions: {[a.tool for a in plan.actions]}"
+    note = (plan.clarification_question or plan.direct_reply or "").lower()
+    assert "paper-" in note or "id" in note, f"{text!r} -> {note!r}"
+
+
+def test_link_keeps_the_named_project(planner: RulePlanner) -> None:
+    plan = planner.parse(f"link {_PAPER} to my AMR project")
+    assert plan.actions[0].params.get("project_id") == "AMR"
+
+
+@pytest.mark.parametrize(
+    "text,expected_tool",
+    [
+        ("research vector databases", "search_web"),
+        ("find papers about graph neural networks", "search_papers"),
+        ("papers on diffusion models", "search_papers"),
+        ("list my papers", "list_papers"),
+        ("show my saved papers", "list_papers"),
+        (f"cite {_PAPER}", "cite_paper"),
+    ],
+)
+def test_paper_tool_routes_do_not_steal_neighbours(
+    planner: RulePlanner, text: str, expected_tool: str
+) -> None:
+    """The new routes must not capture research/search/list/cite phrasing."""
+    assert first_tool(planner.parse(text)) == expected_tool, text
+
+
+def test_a_persistence_word_does_not_steal_a_memory_store(planner: RulePlanner) -> None:
+    """"the workspace persistence bug" is an ordinary word, not a host query."""
+    plan = planner.parse("remember that the workspace persistence bug is fixed today")
+    assert first_tool(plan) == "remember_fact", first_tool(plan)
+    # The genuine host-persistence question still routes to the status read.
+    plan = planner.parse("does vantage keep running when I close the window?")
+    assert first_tool(plan) == "get_host_persistence_status", first_tool(plan)

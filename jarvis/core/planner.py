@@ -1189,6 +1189,12 @@ class RulePlanner:
         # "do you remember X?" is a recall, not a store -- never treat it as one.
         if re.search(r"\b(do|did|can|could|would)\s+you\s+remember\b", text):
             return None
+        # A *research* note is its own store (add_research_note), not a fact.
+        # "remember this research note that X" otherwise matched "remember ..."
+        # here and was filed as a long-term fact, so the research route never
+        # saw it. Hand the sentence on unchanged.
+        if re.search(r"\bresearch\s+notes?\b", text):
+            return None
         content = self._match(r"\b(?:remember|note|keep in mind)\b[:,]?\s+(?:that\s+)?(.+)", raw)
         if content is None:
             return None
@@ -2321,7 +2327,18 @@ class RulePlanner:
                 or re.search(r"\b(start|starts|starting|launch|launches|run|runs)\b[^?!.]*\b"
                              r"(at|on)\s+(login|log\s+in|boot|startup)\b", text) \
                 or re.search(r"\bwhen\s+i\s+(close|quit)\s+(the\s+)?(window|app|laptop)\b", text) \
-                or re.search(r"\bpersist(?:ence|ent)?\b", text):
+                or (
+                    # "persistence" on its own is an ordinary English word; only
+                    # a sentence about the host staying alive is this question.
+                    # "remember that the workspace persistence bug is fixed" is a
+                    # memory store, not a status query, so a store verb opening
+                    # the sentence is excluded outright.
+                    not re.match(r"\s*(remember|note|keep\s+in\s+mind)\b", raw, re.I)
+                    and re.search(r"\bpersistence\b", text)
+                    and re.search(r"\b(vantage|app|laptop|login|log\s+in|startup|"
+                                  r"boot|keep\s+running|survive|relaunch|restart|window)\b",
+                                  text)
+                ):
             # Only ever the read. "start vantage on login" reads like an instruction and still
             # gets a state report, because a mis-parsed sentence must not be able to install
             # something that runs when nobody is watching -- that change needs a person pressing
@@ -2837,6 +2854,103 @@ class RulePlanner:
                 return Intent("add_paper", tool="add_paper", params={"title": title})
             # No explicit title ("add a paper about X") is a search, not a store:
             # fall through to the search branch rather than emit a titleless add.
+
+        # --- record a research note ------------------------------------------
+        # A *research note* is its own store (add_research_note), with a claim
+        # type; a note is free text the sentence legitimately supplies, so it is
+        # routable. Gated on the noun phrase "research note(s)" plus a store verb
+        # so it cannot steal "research X" (no note noun) or a plain memory fact
+        # ("remember that ..." without "research note" stays remember_fact).
+        # Runs before the bare-research web branch: "remember this research note
+        # that X" contains the word "research" and would otherwise search the web.
+        if re.search(r"\bresearch\s+notes?\b", text) and re.search(
+                r"\b(remember|save|store|note|keep|record|write|add|log)\b", text):
+            claim = self._watch_text_arg(raw)  # a quote, or the clause after "that"
+            if not claim:
+                claim = self._match(
+                    r"\bresearch\s+notes?\b[\s,]*(?:about|on|saying|reading)?\s*[:\-]?\s*(.*)$",
+                    raw)
+                claim = claim.strip() if claim else ""
+            if not claim:
+                return Intent(
+                    "add_research_note", note="What should the research note say?"
+                )
+            return Intent(
+                "add_research_note", tool="add_research_note", params={"claim": claim}
+            )
+
+        # --- forget / drop a stored paper ------------------------------------
+        # forget_paper deletes a reference and takes a PAPER-id; a sentence cannot
+        # invent one. With an id it routes; without, it asks -- never a guess.
+        if re.search(r"\b(forget|drop)\b", text) and (
+                re.search(r"\bpapers?\b", text) or re.search(r"\bPAPER-[0-9a-f]{6,}\b", raw, re.I)):
+            paper_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+            if not paper_id:
+                return Intent(
+                    "forget_paper",
+                    note=(
+                        "Which paper? Give me its PAPER-… id, or ask me to "
+                        "\"show my saved papers\"."
+                    ),
+                )
+            return Intent("forget_paper", tool="forget_paper", params={"paper_id": paper_id})
+
+        # --- extract methods / datasets / limitations ------------------------
+        # These read one stored paper's abstract and need its PAPER-id. Placed
+        # before the gaps rule, whose bare "limitation" would otherwise turn
+        # "extract the limitations from PAPER-..." into a gap report. The noun
+        # alone is not enough: "find papers about methods" is a *search*. It
+        # fires only for a definite reference -- a PAPER-id, or "the methods
+        # (of|from) the paper" -- so a topic search is left to the search branch.
+        extract_kind = ""
+        if re.search(r"\bmethods?\b", text):
+            extract_kind = "extract_paper_methods"
+        elif re.search(r"\b(datasets?|benchmarks?)\b", text):
+            extract_kind = "extract_paper_datasets"
+        elif re.search(r"\blimitations?\b", text):
+            extract_kind = "extract_paper_limitations"
+        extract_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+        definite = bool(
+            re.search(
+                r"\b(?:the|this|that|its)\s+(?:\w+\s+)?"
+                r"(?:methods?|datasets?|benchmarks?|limitations?)\b",
+                text,
+            )
+            or re.search(
+                r"\b(?:methods?|datasets?|benchmarks?|limitations?)\s+"
+                r"(?:of|from|in)\s+(?:the|this|that)\s+papers?\b",
+                text,
+            )
+        )
+        if extract_kind and (extract_id or (definite and re.search(r"\bpapers?\b", text))):
+            if not extract_id:
+                return Intent(
+                    extract_kind,
+                    note=(
+                        "Which paper? Give me its PAPER-… id, or ask me to "
+                        "\"show my saved papers\"."
+                    ),
+                )
+            return Intent(extract_kind, tool=extract_kind, params={"paper_id": extract_id})
+
+        # --- link a paper to a project ---------------------------------------
+        # Needs the paper's PAPER-id; the project is optional in the sentence.
+        if re.search(r"\blink\b", text) and re.search(r"\bpapers?\b", text):
+            paper_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+            if not paper_id:
+                return Intent(
+                    "link_paper_to_project",
+                    note=(
+                        "Which paper should I link? Give me its PAPER-… id, or "
+                        "ask me to \"show my saved papers\"."
+                    ),
+                )
+            project = self._match(
+                r"\b(?:to|with|into)\s+(?:my\s+|the\s+)?([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"paper_id": paper_id}
+            if project:
+                params["project_id"] = project.strip()
+            return Intent("link_paper_to_project", tool="link_paper_to_project", params=params)
 
         if not paper_word and re.search(r"\b(research|look\s+up|find\s+out)\b", text):
             query = re.sub(r"^\s*(?:please\s+)?(?:research|look\s+up|find\s+out\s+about)\s+",
