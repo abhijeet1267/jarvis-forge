@@ -37,6 +37,30 @@ os.environ.setdefault("JARVIS_TRASH_ON_DELETE", "true")
 TEST_TOKEN = "test-token-do-not-use-in-production"
 os.environ["JARVIS_API_TOKEN"] = TEST_TOKEN
 
+
+def _ensure_node_on_path() -> None:
+    """Put `node` on PATH when it is installed somewhere the shell does not export.
+
+    Several guards run the shipped page's own JS under node (a grep passes on a
+    script that never runs). On this machine node lives in a versioned tools dir
+    that is not on the default PATH pytest inherits, so those tests skipped even
+    though node works -- skipping when the tool is *available* understates
+    coverage. This finds it and adds only that directory, and is a no-op wherever
+    node is already resolvable or genuinely absent.
+    """
+    if shutil.which("node"):
+        return
+    import glob
+
+    for pattern in ("~/Tools/node/*/bin", "~/.nvm/versions/node/*/bin", "/opt/homebrew/opt/node/bin"):
+        for d in sorted(glob.glob(os.path.expanduser(pattern)), reverse=True):
+            if os.path.exists(os.path.join(d, "node")):
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                return
+
+
+_ensure_node_on_path()
+
 import pytest  # noqa: E402
 
 from jarvis.core.models import CommandRequest  # noqa: E402

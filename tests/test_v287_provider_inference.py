@@ -191,7 +191,7 @@ async def test_chat2api_is_keyless_and_completes_unmodified(stub) -> None:
 # ---------------------------------------------------------------------------
 # 2. Selection -> adapter, the way a user configures a provider
 # ---------------------------------------------------------------------------
-def test_saved_selection_points_the_adapter_at_the_local_endpoint(stub, tmp_path) -> None:
+def test_saved_selection_points_the_adapter_at_the_local_endpoint(stub, tmp_path, monkeypatch) -> None:
     """``save_selection`` then the startup overlay -> the adapter calls the stub.
 
     This drives the same persistence + overlay path a person's AI Settings save
@@ -200,6 +200,14 @@ def test_saved_selection_points_the_adapter_at_the_local_endpoint(stub, tmp_path
     from jarvis.config import Settings, _overlay_ai_selection
     from jarvis.gateway.providers import select_provider
     from jarvis.gateway.selection import save_selection
+
+    # Settings() reads these straight from the environment, which a prior test in
+    # a full run (or a developer's real llm.env) can have populated. This test is
+    # about the *saved selection carrying no key*, so the ambient key must be gone
+    # or the assertion below tests the environment instead of the save path.
+    for var in ("JARVIS_LLM_API_KEY", "JARVIS_AI_PROVIDER", "JARVIS_LLM_MODEL",
+                "JARVIS_LLM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
 
     home = tmp_path / "saved-home"
     save_selection(home, provider="openai_compatible", model=STUB_MODEL,

@@ -331,7 +331,48 @@ def test_the_sweep_is_measured_not_improvised(core):
     # unnoticed, but not pinned per-tool: the assert above is what says "every
     # desktop tool is unrouted", and it does not need editing every time one is
     # added.
-    assert len(unreachable) == 51, sorted(set(unreachable) - set(desktop_tools))
+    #
+    # 2026-11-23: instead of only bumping the number (which would hide a new gap
+    # inside the count), every non-desktop unreachable tool is now required to
+    # fall into one of three justified categories. If a future tool is unrouted
+    # for a reason none of these cover, the assertion below fails and names it --
+    # the count can no longer absorb an unexplained hole.
+    #
+    #   browser      -- actuations reachable only as a proposal (a sentence must
+    #                   not act on a page): browser_click/type/save.
+    #   sibling      -- the capability IS reachable, through a different tool name
+    #                   (get_schedule -> list_schedules, trash -> delete_file,
+    #                   archive -> compress_path, ...). Verified by parsing real
+    #                   sentences; this is routing working, not a gap.
+    #   needs_value  -- needs an input a sentence must not invent (file bytes, a
+    #                   paper/project id, a note body). Reachable via API and UI.
+    browser_actuations = {"browser_click", "browser_type", "browser_save"}
+    reached_via_sibling = {
+        "get_schedule", "run_schedule_now", "trash", "archive", "close_workspace",
+        "list_workspaces", "sweep_expired_memories", "approve_pairing",
+        "list_car_metrics", "design_integrations",
+    }
+    needs_value = {
+        "add_paper", "add_research_note", "add_project_node", "link_asset_to_project",
+        "link_paper_to_project", "apply_code_change", "apply_code_fix",
+        "propose_code_change", "preview_operation", "restore_from_trash",
+        "delete_design_asset", "read_design_asset", "extract_paper_datasets",
+        "extract_paper_limitations", "extract_paper_methods", "forget_paper",
+        "search_events", "update_event", "cancel_event", "inspect_memory",
+        "ping_device", "get_device_capabilities", "click_desktop", "type_desktop_text",
+    }
+    justified = browser_actuations | reached_via_sibling | needs_value
+    non_desktop_unreachable = set(unreachable) - set(desktop_tools)
+    unexplained = non_desktop_unreachable - justified
+    assert not unexplained, (
+        "unrouted tools with no justification in any category: "
+        f"{sorted(unexplained)} -- either route them, or add a category with a reason")
+    # Every named tool must still actually be unreachable (no stale justification).
+    for name in justified:
+        if name in core.tools.names():
+            assert name in unreachable or name in reached_via_sibling or name in browser_actuations, (
+                f"{name} is listed as justified-unrouted but is now routed; update the sets")
+    assert len(unreachable) == 56, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

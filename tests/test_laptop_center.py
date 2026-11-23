@@ -199,6 +199,33 @@ async def test_project_status_unknown_project_fails(ctx: ToolContext) -> None:
     assert "No open project" in result.error
 
 
+@pytest.mark.asyncio
+async def test_project_status_survives_a_workspace_whose_folder_vanished(
+    ctx: ToolContext, project: Path
+) -> None:
+    """A workspace can outlive its directory; listing the rest must not 500.
+
+    Measured: the registry kept a workspace whose directory was deleted, and
+    `git -C <gone> cwd=<gone>` raised FileNotFoundError inside a "best-effort"
+    git read, so GET /laptop/projects returned HTTP 500 for *every* caller --
+    one stale entry broke the whole listing. Now a vanished root is reported as
+    unavailable and the call still succeeds.
+    """
+    import shutil
+
+    workspace = get_workspace_registry().open(str(project))
+    assert workspace is not None
+    try:
+        shutil.rmtree(project)  # the folder is gone; the registry still holds it
+        result = await laptop_project_status(ctx)
+        assert result.ok, result.error
+        entry = result.output["projects"][0]
+        assert entry["available"] is False
+        assert "no longer exists" in entry["note"]
+    finally:
+        get_workspace_registry().close(workspace.workspace_id)
+
+
 # ---------------------------------------------------------------------------
 # Agent-prompt builder
 # ---------------------------------------------------------------------------

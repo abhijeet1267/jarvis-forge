@@ -198,7 +198,17 @@ def test_a_destructive_proposal_is_refused_outright():
 
 
 def test_the_catalogue_never_lists_a_tool_the_model_may_not_propose():
-    """The model is not offered the tools it would be refused for."""
+    """The model is not offered the tools it would be refused for.
+
+    "Listed" means offered as a callable tool -- a bullet line that names it --
+    not a bare substring. A `-` bullet is `- <tool>(args) :: <description>`, so a
+    forbidden tool's name must not start any line. A substring check is wrong
+    here: `trash` appears inside other tools' descriptions ("archive/trash/
+    restore", "moved to the workspace .trash/") without being offered, and
+    punishing that innocent word was a false positive, not a leak.
+    """
+    import re
+
     from jarvis.tools import build_default_registry
 
     registry = build_default_registry()
@@ -206,7 +216,10 @@ def test_the_catalogue_never_lists_a_tool_the_model_may_not_propose():
     catalogue = planner._catalogue()
     for spec in registry.all():
         if spec.risk in (RiskLevel.DESTRUCTIVE, RiskLevel.PHYSICAL):
-            assert spec.name not in catalogue, f"{spec.name} must not be in the catalogue"
+            offered = re.search(rf'^- {re.escape(spec.name)}\b', catalogue, re.MULTILINE)
+            assert not offered, (
+                f"{spec.name} ({spec.risk}) must not be offered to the model, "
+                f"but the catalogue lists it as a callable tool")
 
 
 def test_a_malformed_model_answer_is_rejected_safely():

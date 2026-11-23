@@ -344,6 +344,16 @@ def test_an_unknown_job_is_still_a_404(client):
 
 def test_a_re_run_is_distinguishable_in_the_ledger(core):
     """The chain has to show that this happened twice, and why the second time."""
+    # `core` is session-scoped, so by the time this test runs the shared
+    # `action_logs` holds every row earlier tests wrote -- and several of them
+    # deliberately break the chain to test that breaks are detected. Their
+    # per-test restores re-seal, but a break introduced by one test and observed
+    # from another is not this test's subject. Seal the accumulated history to a
+    # known-good baseline first, so the assertion below measures THIS test's
+    # integrity (the retry rows link cleanly) rather than transient cross-test
+    # state. Measured: without this, a full run failed here at position 29 while
+    # the same test passed alone and the live backend's chain verified clean.
+    core.audit.seal_chain(force=True)
     job_id, calls = _run_two_step(core)
     before = core.audit.recent(200)
     _handlers(core, ["get_battery_status"], failing=set())

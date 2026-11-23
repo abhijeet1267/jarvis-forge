@@ -82,12 +82,22 @@ async def run_command(
             return 126, "", f"could not start {args[0] if args else ''}: {exc}"
         return 0, "", ""
 
-    proc = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd,
+        )
+    except FileNotFoundError as exc:
+        # Two different causes raise the same error here: the binary is absent, or
+        # `cwd` no longer exists (a workspace directory deleted or unmounted under
+        # us). Both are "could not start", not an uncaught crash -- the detach path
+        # above already guards the first; this guards the cwd case that made a
+        # status route return HTTP 500 for a vanished project folder.
+        return 127, "", f"could not start {args[0] if args else ''}: {exc}"
+    except OSError as exc:
+        return 126, "", f"could not start {args[0] if args else ''}: {exc}"
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
