@@ -249,7 +249,7 @@ private struct VantageSidebar: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
                     group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command, .voiceOperator, .codingWorkflow])
-                    group("Capture & Documents", [.capture, .documents])
+                    group("Capture & Documents", [.capture, .documents, .research])
                     group("Connections", [.connections, .google, .mcp, .automation])
                     group("Mac", [.desktop, .desktopOperator, .reality, .control, .tower, .missions, .recovery, .flows, .studio, .shadow, .steer, .operator_])
                     group("Automate", [.skills, .evolution, .passports])
