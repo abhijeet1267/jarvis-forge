@@ -99,10 +99,20 @@ def cmd_set_key(argv: list[str]) -> int:
         fh.write(body)
     os.chmod(path, 0o600)  # O_CREAT mode is masked by umask; force it.
 
+    written_base = entries.get("LLM_BASE_URL", "")
+    warned_ipv6 = False
+    if "//localhost:" in written_base or "//localhost/" in written_base:
+        print("note: `localhost` can resolve to IPv6 ::1 first, which many local "
+              "routers do not bind -- if run reports HTTP 000, change the base URL to "
+              "127.0.0.1.", file=sys.stderr)
+        warned_ipv6 = True
+
     mode = stat.S_IMODE(path.stat().st_mode)
     print(f"wrote {path} (mode {mode:o})")
     print(f"  provider = {args.provider}")
     print(f"  model    = {args.model}")
+    if args.base_url:
+        print(f"  base_url = {args.base_url}")
     print(f"  key      = <set, {len(secret)} chars> (not printed)")
     print("Next: .venv/bin/python scripts/v287_live_inference.py run")
     return 0
@@ -172,7 +182,15 @@ async def _run_lifecycle(repo: Path) -> int:
     proposed = await propose_code_fix(
         ctx, workspace_id=workspace_id, goal="fix the failing test", paths="calc.py")
     if not proposed.ok:
-        print(f"BLOCKED: the model did not return a usable fix: {proposed.error}",
+        msg = str(proposed.error)
+        hint = ""
+        low = msg.lower()
+        if any(w in low for w in ("connection", "refused", "name or service",
+                                  "http 000", "timed out", "timeout", "unreachable")):
+            hint = ("\n  hint: the endpoint did not answer. Check it is running and the "
+                    "base URL includes /v1; if it uses `localhost`, try 127.0.0.1 (IPv6 "
+                    "::1 may be refused).")
+        print(f"BLOCKED: the model did not return a usable fix: {msg}{hint}",
               file=sys.stderr)
         return 1
 

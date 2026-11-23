@@ -157,19 +157,44 @@ store and the apply route all behaved as their source says. Three
    fails before the HTTP call — correct, and worth telling a user who configured
    only half the screen.
 
-## The precise remaining blocker for real-model inference
+## Live-vendor measurement — MEASURED
 
-`PROVIDER_LIVE_VENDOR_CALL: NOT MEASURED`. The pipeline is proven; what is still
-missing is the **credential**:
+`PROVIDER_LIVE_VENDOR_CALL: MEASURED` (2026-11-23). The stub run above proves the
+wire deterministically; this run proves a **real model** reasoned about the fix.
+`scripts/v287_live_inference.py run` drove the same secure lifecycle against the
+user's configured provider — a local OpenAI-compatible router at
+`http://127.0.0.1:20128/v1`, model `groq/openai/gpt-oss-120b` — with **no stub in
+the path**:
 
-- There is no provider API key on this machine, and the task (correctly) forbids
-  reading the user's Keychain.
-- To prove a *real* model reasoned about a fix, the user must either export
-  `JARVIS_LLM_API_KEY` (and `JARVIS_AI_PROVIDER` / `JARVIS_LLM_MODEL`) in the
-  shell, or save a key through AI Settings. Then re-run the same lifecycle with
-  `_settings_for(real_base_url)` replaced by the real provider — the assertions
-  would change from "the stub echoed the fix" to "the model proposed a fix that
-  applied and turned the test green".
+```
+${REPO} start: RED (the disposable repo's own pytest, exit 1)
+>> asking the real model for a fix ...
+  path = calc.py
+  old  = '    return a - b'
+  new  = '    return a + b'
+>> applied; backup at .../.jarvis_backups/calc.py.<ts>.bak
+PASS: the real model produced a fix that turned the disposable repo's own test green.
+PROVIDER_LIVE_VENDOR_CALL: MEASURED
+```
 
-Until then: **the wire is proven; the reasoning is not.** That is the honest line
-between this deliverable and a live-vendor measurement.
+The model returned a clean relative path and a verbatim `old` (so
+`changes.propose` matched and applied without guessing), and the repo's **own**
+test — not one we wrote to agree — exited 0 afterward. Configuration came only
+from `~/.jarvis-forge/llm.env` (written at mode 0600 by `set-key`); nothing was
+exported in the shell.
+
+### Notes for reproducing
+
+- **Address the router on `127.0.0.1`, not `localhost`.** `localhost` resolves
+  to IPv6 `::1` first on this machine, and that listener refuses; the router
+  binds IPv4. A base URL of `http://localhost:20128/v1` fails with HTTP 000.
+- The adapter appends `/chat/completions`, so the base URL **must** include
+  `/v1` (`http://127.0.0.1:20128/v1`).
+- The router exposes hundreds of models with per-key entitlements; not every id
+  is callable (`zen/openai/...` returned 403 `access_denied`). `groq/openai/gpt-oss-120b`
+  and `gemini/gemini-3-flash-preview` both answered 200 and honoured
+  `response_format: json_object`.
+- A provider key is a credentialed secret. `set-key` reads it from stdin so it
+  never lands in shell history, a process argument list, or tool output; `run`
+  never prints it. If a key is ever pasted into an interactive session, rotate
+  it afterward.
