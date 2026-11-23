@@ -353,7 +353,7 @@ def test_the_sweep_is_measured_not_improvised(core):
         "list_car_metrics", "design_integrations",
     }
     needs_value = {
-        "add_paper", "add_research_note", "add_project_node", "link_asset_to_project",
+        "add_research_note", "add_project_node", "link_asset_to_project",
         "link_paper_to_project", "apply_code_change", "apply_code_fix",
         "propose_code_change", "preview_operation", "restore_from_trash",
         "delete_design_asset", "read_design_asset", "extract_paper_datasets",
@@ -372,7 +372,10 @@ def test_the_sweep_is_measured_not_improvised(core):
         if name in core.tools.names():
             assert name in unreachable or name in reached_via_sibling or name in browser_actuations, (
                 f"{name} is listed as justified-unrouted but is now routed; update the sets")
-    assert len(unreachable) == 56, sorted(unexplained)
+    # 55, not 56: add_paper was routed (a title is a value a sentence supplies), so
+    # it left this ledger. The count tracks the set; the categorization above is
+    # what proves each remaining entry is justified rather than a hidden hole.
+    assert len(unreachable) == 55, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

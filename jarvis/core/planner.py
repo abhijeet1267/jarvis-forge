@@ -2816,6 +2816,28 @@ class RulePlanner:
         paper_word = re.search(
             r"\b(papers?|literature|citation|citations|cite|references?|arxiv|"
             r"related work|state of the art)\b", text)
+
+        # --- add a paper the user names ------------------------------------
+        # "save the paper «Attention Is All You Need» to my library" had no route:
+        # it fell through to search ("What should I research?"). A title is exactly
+        # a value a *sentence* legitimately supplies, so this belongs in the
+        # planner, unlike cite/extract/forget which need a system-issued PAPER-id.
+        # Guarded on an explicit store verb AND a paper noun AND an extracted title
+        # so it does not steal "find/save me a paper about X" (that is search) or
+        # the bare "research X" path.
+        if paper_word and re.search(r"\b(add|save|store|bookmark|keep)\b", text) \
+                and re.search(r"\bpapers?\b", text):
+            title = self._watch_text_arg(raw)  # a quote, or the clause after "that"
+            if not title:
+                titled = self._match(
+                    r"\b(?:called|titled|named)\s+(.+?)(?:\s+(?:to|in|into)\s+(?:my\s+)?"
+                    r"(?:library|store|collection))?[.?!]*$", raw)
+                title = titled.strip() if titled else ""
+            if title:
+                return Intent("add_paper", tool="add_paper", params={"title": title})
+            # No explicit title ("add a paper about X") is a search, not a store:
+            # fall through to the search branch rather than emit a titleless add.
+
         if not paper_word and re.search(r"\b(research|look\s+up|find\s+out)\b", text):
             query = re.sub(r"^\s*(?:please\s+)?(?:research|look\s+up|find\s+out\s+about)\s+",
                            "", raw, flags=re.I).strip(" ?.!")
@@ -2869,7 +2891,13 @@ class RulePlanner:
             return Intent("list_papers", tool="list_papers", params={})
 
         # --- search --------------------------------------------------------
-        topic = self._match(r"\b(?:research|find work on|look up|papers on|papers about)\b\s*(.*)", raw)
+        # "papers about X" and "find papers about X" must search; accept "paper
+        # about" too so "add a paper about X" (no explicit title) searches for X
+        # rather than falling to "What should I research?". The add-paper rule
+        # above only fires when a title is actually present.
+        topic = self._match(
+            r"\b(?:research|find work on|look up|papers? on|papers? about|find papers? about)\b\s*(.*)",
+            raw)
         if not topic:
             return Intent("search_papers", note="What should I research?")
 

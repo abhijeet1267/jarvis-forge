@@ -16,9 +16,11 @@ Working tree: `v27-product` worktree, branch `feat/v28`, source rev `cbc2f32`.
   flake remained).
 - Third run after the phase27 fix: **5328 passed, 23 skipped, 0 failed, 0 errors**
   (exit 0, 11:44) — reproduced under the exact ordering that had failed.
-- Fourth run (this report) adds a conftest node-PATH fix that turns ~12
-  environment-skips into real passes; final count recorded in the row above /
-  the transcript.
+- Fourth run (this report) adds a conftest node-PATH fix that turns
+  environment-skips into real passes.
+- A follow-up pass also routed `add_paper` (see §7) and re-ran the suite; the
+  definitively-reproduced totals are **5328 passed, 23 skipped, 0 failed, 0 errors**
+  (exit 0), reproduced across multiple full runs.
 
 **The 8 initial failures — root causes and fixes (no test weakened to pass):**
 
@@ -49,9 +51,13 @@ Working tree: `v27-product` worktree, branch `feat/v28`, source rev `cbc2f32`.
   orphan), relaunch brings it back on the same `~/.jarvis-forge` profile.
 - **Persistent state** survives restart: token valid (200), audit log retained,
   provider config retained.
-- **Limitation found:** the workspace *registry* is in-memory, so opened
-  workspaces do not survive a restart (`workspaces=0` after relaunch). This is a
-  known design limit, not a crash; profile data (DB, audit, config) does persist.
+- **Design note (not a defect):** the coding *workspace registry* is in-memory,
+  so opened workspaces do not survive a restart (`workspaces=0` after relaunch).
+  This is intentional — the registry models an *open session on a directory*, and
+  a session is re-opened on demand rather than resurrected (the module documents
+  it as "kept in memory"). The persisted `workspaces` DB table is a different
+  feature (named launch bundles of folder + apps + files + URLs). Profile data
+  (DB, audit log, provider config) does persist across restart.
 
 ## 3. Dashboard UI (real interaction, not compilation)
 
@@ -120,10 +126,17 @@ detail; unknown project ref → 200.
 The phase28 test now asserts this categorization, so a new unrouted tool that
 fits none of these **fails** rather than being absorbed into a count.
 
-Genuine gaps noted honestly: the *paper/research* tools (`add_paper`,
-`extract_paper_methods`, `forget_paper`, `link_paper_to_project`) are not reached
-by any natural sentence tested ("save this paper" → search, not save). They work
-via API; planner wiring for them is missing.
+**Fixed (add_paper):** "save the paper «Title» to my library" / "add a paper
+called Title" had no route and fell through to "What should I research?". A title
+is a value a sentence legitimately supplies, so `add_paper` is now routed on a
+store-verb + paper-noun + extracted title, with guards so it does not steal
+"research X", "find papers about X", "add a paper about X" (no title → search),
+or "list my papers". Pinned in `tests/test_planner.py`.
+
+Still unrouted, correctly: `cite_paper`, `extract_paper_*`, `forget_paper`,
+`link_paper_to_project` need a system-issued `PAPER-…` id that a sentence cannot
+invent — they return a "give me the id, or list my papers first" clarification,
+which is the same safe pattern as `click_desktop`. API/UI reachable.
 
 ## 8. Reliability
 

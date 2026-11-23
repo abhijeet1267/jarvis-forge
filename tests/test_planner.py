@@ -42,6 +42,46 @@ def test_intent_mapping(planner: RulePlanner, text: str, expected_tool: str) -> 
     assert first_tool(plan) == expected_tool, f"{text!r} -> {first_tool(plan)!r}"
 
 
+@pytest.mark.parametrize(
+    "text,expected_title",
+    [
+        ('save the paper "Attention Is All You Need" to my library', "Attention Is All You Need"),
+        ("add a paper called Deep Residual Learning", "Deep Residual Learning"),
+        ('bookmark the paper "Transformers are Great"', "Transformers are Great"),
+    ],
+)
+def test_a_named_paper_is_routed_to_add_paper(planner: RulePlanner, text: str,
+                                              expected_title: str) -> None:
+    """Saving a paper the user names reaches add_paper, not the research prompt.
+
+    Measured before this: "save the paper «…» to my library" fell through to
+    search_papers and answered "What should I research?" -- the capability existed
+    but no phrasing reached it. A title is a value a sentence legitimately
+    supplies, so it is routed; cite/extract/forget are NOT, because they need a
+    system-issued PAPER-id a sentence cannot invent.
+    """
+    plan = planner.parse(text)
+    assert first_tool(plan) == "add_paper", f"{text!r} -> {first_tool(plan)!r}"
+    assert plan.actions[0].params.get("title") == expected_title
+
+
+@pytest.mark.parametrize(
+    "text,expected_tool",
+    [
+        ("research vector databases", "search_web"),
+        ("find papers about graph neural networks", "search_papers"),
+        ("add a paper about quantum computing", "search_papers"),  # no title -> search
+        ("list my papers", "list_papers"),
+    ],
+)
+def test_adding_a_paper_does_not_steal_the_neighbouring_routes(
+    planner: RulePlanner, text: str, expected_tool: str
+) -> None:
+    """The new add-paper rule must not capture research/search/list phrasing."""
+    assert first_tool(planner.parse(text)) == expected_tool, text
+
+
+
 def test_wake_word_is_stripped(planner: RulePlanner) -> None:
     plan = planner.parse("Hey Jarvis, open VS Code")
     assert first_tool(plan) == "open_application"
