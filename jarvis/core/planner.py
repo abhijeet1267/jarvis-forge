@@ -1969,11 +1969,40 @@ class RulePlanner:
                 _re.search(r"\bwhat(?:'s|\s+is)\s+the\s+(?:url|address)\b", text, _re.I):
             return Intent("browser_page_info", tool="browser_page_info", params={})
 
-        # Deliberately NO rule for click/type/save. Phase 28 drew this line and two
-        # tests protect it: a sentence must not be able to *act* on a page. Those
-        # tools stay reachable as confirmable proposals, never as a typed route --
-        # a misheard "click buy" is not undoable. Reading is a question and is
-        # routed; acting is not.
+        # Acting on a page (type into a field, click/submit a button) now has a
+        # route, but it does NOT execute from a sentence: browser_type and
+        # browser_click are registered risk=EXTERNAL with requires_confirmation=True,
+        # so routing one produces a confirmation card and nothing runs until a
+        # person presses it. The safety property is therefore "a sentence MAY
+        # propose an actuation; a person confirms it" -- not "a sentence can act".
+        # These two rules only fire on an explicit form action; they never capture
+        # a plain "open <url>" (that stays _open_url) or a read.
+        type_into = _re.search(
+            r"\btype\s+(?P<text>.+?)\s+into\s+(?:the\s+|a\s+)?(?P<field>[\w -]+?)"
+            r"\s+(?:field|box|input|textbox|area)\b", raw, _re.I)
+        if type_into:
+            field = type_into.group("field").strip()
+            text_to_type = type_into.group("text").strip().strip("\"'")
+            # A field name is not a CSS selector; map it to the most likely one so
+            # the confirmation card shows a concrete target. The person can still
+            # decline, and the click/type tool reports target_not_found honestly if
+            # the selector misses.
+            slug = _re.sub(r"[^a-z0-9]+", "-", field.lower()).strip("-")
+            selector = f"input[name*='{field.lower()}'], input[id*='{field.lower()}'], #{(slug.split('-')[-1])}"
+            return Intent("browser_type", tool="browser_type",
+                          params={"selector": selector, "text": text_to_type})
+        click_btn = _re.search(
+            r"\b(?:click|press|tap)\s+(?:the\s+|a\s+)?(?P<what>[\w -]+?)\s+"
+            r"(?:button|link)\b", raw, _re.I) or \
+            _re.fullmatch(r"\s*(?:submit|click submit|submit the form|press submit)\s*[.!]?\s*",
+                          raw, _re.I)
+        if click_btn:
+            what = (click_btn.groupdict().get("what") or "submit").strip().lower()
+            slug = _re.sub(r"[^a-z0-9]+", "-", what.split("-")[-1]).strip("-") or "submit"
+            selector = f"button:has-text('{what.split()[-1]}'), input[type=submit], #{slug}, [type=submit]"
+            return Intent("browser_click", tool="browser_click",
+                          params={"selector": selector})
+
         return None
 
     def _availability(self, text: str, raw: str) -> Optional[Intent]:

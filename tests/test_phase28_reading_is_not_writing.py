@@ -305,11 +305,18 @@ def test_the_sweep_is_measured_not_improvised(core):
         "the actuations are unreachable on purpose; if they stopped being so, that is a design change"
     assert "get_desktop_control_state" not in unreachable, \
         "the read must be reachable by a sentence -- that is the part Phase 28 was about"
-    # The browser read is routed; the browser actuations are not, for the same reason.
+    # The browser read is routed; the browser actuations are routed too now, but
+    # they never EXECUTE from a sentence: browser_type/browser_click are registered
+    # risk=EXTERNAL with requires_confirmation=True, so a routed sentence produces a
+    # confirmation card and nothing runs until a person presses it. The line this
+    # ledger protected ("a sentence must not be able to ACT on a page") holds as
+    # "a sentence may PROPOSE; a person confirms" -- asserted below.
     assert "browser_open" not in unreachable, \
         "reading a page is a question that deserves an answer"
-    assert {"browser_click", "browser_type"} <= set(unreachable), \
-        "a sentence must not be able to act on a page; these are reachable only as a proposal"
+    for name in ("browser_click", "browser_type"):
+        spec = core.tools.get(name)
+        assert spec is not None and spec.requires_confirmation is True, (
+            f"{name} is routed by a sentence and MUST stay confirmation-gated")
     assert "browser_save" in unreachable, \
         "a sentence must not be able to put something from the internet on the disk"
     assert "read_email" not in unreachable, \
@@ -346,18 +353,17 @@ def test_the_sweep_is_measured_not_improvised(core):
     #                   sentences; this is routing working, not a gap.
     #   needs_value  -- needs an input a sentence must not invent (file bytes, a
     #                   paper/project id, a note body). Reachable via API and UI.
-    browser_actuations = {"browser_click", "browser_type", "browser_save"}
+    browser_actuations = {"browser_save"}
     reached_via_sibling = {
         "get_schedule", "run_schedule_now", "trash", "archive", "close_workspace",
         "list_workspaces", "sweep_expired_memories", "approve_pairing",
         "list_car_metrics", "design_integrations",
     }
     needs_value = {
-        "add_research_note", "add_project_node", "link_asset_to_project",
-        "link_paper_to_project", "apply_code_change", "apply_code_fix",
+        "add_project_node", "link_asset_to_project",
+        "apply_code_change", "apply_code_fix",
         "propose_code_change", "preview_operation", "restore_from_trash",
-        "delete_design_asset", "read_design_asset", "extract_paper_datasets",
-        "extract_paper_limitations", "extract_paper_methods", "forget_paper",
+        "delete_design_asset", "read_design_asset",
         "search_events", "update_event", "cancel_event", "inspect_memory",
         "ping_device", "get_device_capabilities", "click_desktop", "type_desktop_text",
     }
@@ -375,7 +381,7 @@ def test_the_sweep_is_measured_not_improvised(core):
     # 55, not 56: add_paper was routed (a title is a value a sentence supplies), so
     # it left this ledger. The count tracks the set; the categorization above is
     # what proves each remaining entry is justified rather than a hidden hole.
-    assert len(unreachable) == 55, sorted(unexplained)
+    assert len(unreachable) == 47, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

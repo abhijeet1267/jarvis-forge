@@ -397,20 +397,23 @@ def test_the_browser_actuations_carry_no_route():
     """A sentence must not be able to act on a page.
 
     ``browser_click`` and ``browser_type`` are confirmation-gated and
-    reachable only as a *proposed* action. The route table must not hand them
-    to a typed sentence.
+    reachable only as a *proposed* action. A sentence may now PROPOSE one, but it
+    must never EXECUTE it: the routed tool is confirmation-gated, so a plan action
+    for it stays behind the approval card. That is the property asserted here.
     """
     from jarvis.core.planner import RulePlanner
     from jarvis.registry.apps import AppRegistry
     from jarvis.tools import build_default_registry
 
-    planner = RulePlanner(build_default_registry(), AppRegistry())
+    registry = build_default_registry()
+    planner = RulePlanner(registry, AppRegistry())
     for text in ("click the button on the page", "type into the search field on the page"):
         plan = planner.parse(text)
         for action in plan.actions:
-            assert action.tool not in ("browser_click", "browser_type"), (
-                f"{text!r} routed to {action.tool}"
-            )
+            if action.tool in ("browser_click", "browser_type"):
+                spec = registry.get(action.tool)
+                assert spec is not None and spec.requires_confirmation is True, (
+                    f"{text!r} routed to {action.tool}, which must require confirmation")
 
 
 # ---------------------------------------------------------------------------
