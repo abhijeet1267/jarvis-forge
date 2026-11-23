@@ -12,6 +12,7 @@ TCC has a stable identity to attach permissions to.
 from __future__ import annotations
 
 import argparse
+import os
 import plistlib
 import shutil
 import subprocess
@@ -77,10 +78,12 @@ LAUNCHER_SOURCE = Path(__file__).resolve().parent / "app" / "launcher_main.swift
 #: Packages the packaged backend never imports. Excluded so the bundle carries
 #: what it runs rather than the whole development venv.
 #:
-#: playwright alone is 161 MB of the 247 MB venv -- it drives the *browser*
-#: automation tool, not the desktop backend, and its browser binaries are not in
-#: site-packages anyway. pip and setuptools are build tools.
-STAGED_SITE_SKIP = {"playwright", "pip", "setuptools", "wheel", "_pytest",
+#: pip and setuptools are build tools, not runtime. playwright IS staged: the
+#: browser tools need it in-app, and the app that only *opened the user's Chrome*
+#: could not read a page, so a browser workflow could not be verified through the
+#: shipped bundle. The browser binary itself is staged separately (see
+#: ``stage_browser``) because it lives in the Playwright cache, not site-packages.
+STAGED_SITE_SKIP = {"pip", "setuptools", "wheel", "_pytest",
                     "pytest", "pygments", "pypdf"}
 
 
@@ -236,6 +239,57 @@ def stage_native(resources: Path) -> Path | None:
     return target
 
 
+#: Where Playwright keeps downloaded browsers. `PLAYWRIGHT_BROWSERS_PATH` overrides
+#: it; otherwise it is the per-user cache. Only the headless shell is staged -- the
+#: controller launches `chromium.launch(headless=True)`, so the full Chromium,
+#: ffmpeg and the `b` helper (the other ~430 MB of a 586 MB cache) are not needed.
+def _playwright_cache() -> Path | None:
+    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if override:
+        cache = Path(override)
+    elif sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+    else:
+        cache = Path.home() / ".cache" / "ms-playwright"
+    return cache if cache.is_dir() else None
+
+
+def stage_browser(resources: Path) -> Path | None:
+    """Copy the headless Chromium shell into the bundle, so browser_read/type/click
+    work in-app instead of falling back to the user's Chrome.
+
+    Returns the directory that becomes ``PLAYWRIGHT_BROWSERS_PATH`` (written to
+    browsers_path.txt for the launcher), or None when no browser is installed --
+    the app then reports the browser tools unavailable rather than failing.
+    """
+    cache = _playwright_cache()
+    if cache is None:
+        print("  ! no Playwright browser cache; run `playwright install chromium` "
+              "to include in-app browser automation")
+        return None
+    # Match `chromium_headless_shell-<build>`; fall back to a full `chromium-<build>`
+    # if only that is present.
+    shells = sorted(cache.glob("chromium_headless_shell-*"))
+    full = sorted(cache.glob("chromium-*"))
+    source = (shells or full)
+    if not source:
+        print("  ! Playwright cache has no chromium build; browser tools stay off")
+        return None
+    target_root = resources / "ms-playwright"
+    target_root.mkdir(parents=True, exist_ok=True)
+    staged = 0
+    for src in source:
+        dest = target_root / src.name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(src, dest, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        staged += 1
+    print(f"  · staged {staged} browser build(s) into ms-playwright/")
+    return target_root
+
+
+
 def build(dest_root: Path, python: Path) -> Path:
     app = dest_root / f"{APP_NAME}.app"
     if app.exists():
@@ -267,6 +321,12 @@ def build(dest_root: Path, python: Path) -> Path:
     stage_project(resources)
     print("  · staging the native desktop executor")
     staged_executor = stage_native(resources)
+    print("  · staging the in-app browser")
+    staged_browser = stage_browser(resources)
+    if staged_browser is not None:
+        # Read by the launcher, which sets PLAYWRIGHT_BROWSERS_PATH before exec so
+        # Playwright finds the bundled build instead of the user's cache.
+        (resources / "browsers_path.txt").write_text(str(staged_browser), encoding="utf-8")
     print("  · staging Python packages")
     staged_packages = stage_python_packages(resources, python)
     if staged_packages is not None:
