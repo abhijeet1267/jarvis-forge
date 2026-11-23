@@ -88,6 +88,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "ApplePersistenceIgnoreState": true,
             "NSQuitAlwaysKeepsWindows": false,
         ])
+
+        // Start the backend here as well as from `ContentView.task`.
+        //
+        // `connect()` is idempotent (it checks the port and never spawns a second
+        // backend), so the duplicate trigger is free. It matters because the
+        // delegate's own doc comment records a measured case where the SwiftUI
+        // scene never activated: with `.task` as the only trigger, that leaves a
+        // live process with no backend and no window. Starting here makes the
+        // backend independent of whether SwiftUI ever built a view.
+        Task { await BackendManager.shared.connect() }
     }
 
 
@@ -174,6 +184,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openAnywhere() { AnywhereController.shared.show() }
     @objc private func openMainWindow() { AnywhereController.shared.openMainWindow() }
+
+    /// Bring a main window forward, rebuilding one through SwiftUI if none exists.
+    ///
+    /// `openMainWindow` already owns the rebuild path (`newWindowForTab:` when no
+    /// window remains), so this is the same route the menu bar takes rather than a
+    /// second way to make a window.
+    fileprivate func revealMainWindow() {
+        AnywhereController.shared.openMainWindow()
+    }
+
+    /// A dock click, or `open -a`, on an app whose windows are all closed. Returning
+    /// false stops AppKit from creating an empty window of its own; the reveal below
+    /// is what actually puts the real UI back.
+    func applicationShouldHandleReopen(_ sender: NSApplication,
+                                       hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { revealMainWindow() }
+        return false
+    }
 
     @objc private func runRecent(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
