@@ -172,5 +172,11 @@ which is the same safe pattern as `click_desktop`. API/UI reachable.
 
 ## App location
 
-`/Users/abhijeetmiskin/AppData/v27-product/dist/Vantage.app` (version 0.2.0).
+`/Users/abhijeetmiskin/AppData/v27-product/dist/Vantage.app` (version 0.2.0,
+rebuilt from source rev `6c49365`, ad-hoc signed, `codesign verify` OK).
 Launch: `open '/Users/abhijeetmiskin/AppData/v27-product/dist/Vantage.app'`.
+
+The rebuilt bundle carries the `add_paper` routing fix; driving its live
+`/command` endpoint with *"save the paper «Attention Is All You Need» to my
+library"* routes to `add_paper` and stores it, verified against the shipped
+binary (identity rev `6c49365`).
