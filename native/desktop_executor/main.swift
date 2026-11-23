@@ -1132,6 +1132,24 @@ func opScroll(x: Double, y: Double, lines: Int, horizontal: Bool,
 /// password prompt. Refusing those costs a person one manual step and is never
 /// wrong in a way that leaks anything.
 func typingRefusal() -> String {
+    // The frontmost-application checks run FIRST and need no Accessibility read.
+    // Measured defect this fixes: on a locked screen the system-wide focused
+    // element cannot be read (AXError -25204), so an earlier version returned
+    // "" at the focus guard below and fell through the loginwindow check --
+    // `type text=... ` then posted every character at loginwindow and reported
+    // `performed_unverified / typed_into: loginwindow`, the exact opposite of
+    // what this function exists to prevent. A locked screen or an authorization
+    // prompt is knowable from the frontmost application alone, so it is
+    // answered before anything that depends on a readable focus target.
+    let front = NSWorkspace.shared.frontmostApplication
+    let frontName = (front?.localizedName ?? "").lowercased()
+    if (front?.bundleIdentifier ?? "") == "com.apple.SecurityAgent"
+        || frontName == "securityagent" || frontName == "security agent" {
+        return "macOS is showing an authorization prompt; it will not be typed into"
+    }
+    if (front?.bundleIdentifier ?? "") == "com.apple.loginwindow" {
+        return "the screen is locked or a login window is in front"
+    }
     guard AXIsProcessTrusted() else {
         // Accessibility is not granted, so the focused element cannot be named.
         // The executor already refuses typing for the same permission, so this
@@ -1151,15 +1169,6 @@ func typingRefusal() -> String {
     if (described["role"] as? String) == "AXSecureTextField" {
         return "the focused element is a secure text field, which is exactly where a "
             + "password would go; type into it yourself"
-    }
-    let front = NSWorkspace.shared.frontmostApplication
-    let frontName = (front?.localizedName ?? "").lowercased()
-    if (front?.bundleIdentifier ?? "") == "com.apple.SecurityAgent"
-        || frontName == "securityagent" || frontName == "security agent" {
-        return "macOS is showing an authorization prompt; it will not be typed into"
-    }
-    if (front?.bundleIdentifier ?? "") == "com.apple.loginwindow" {
-        return "the screen is locked or a login window is in front"
     }
     return ""
 }
