@@ -23,6 +23,7 @@ bundle, built by `build_app.py`, and it is deliberately not this script's job.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -210,6 +211,30 @@ def check() -> int:
                                 f"but checkout is at {embedded}")
     else:
         problems.append("no Swift binary in the bundle")
+
+    # A bundle without its packages cannot start; a `--check` that reports OK on
+    # one would be certifying something that does not run. The interpreter named
+    # by `python_path.txt` is checked too, since a bundle can be moved or the
+    # recorded path can rot.
+    packages = RESOURCES / "site-packages"
+    if not packages.is_dir() or not any(packages.iterdir()):
+        problems.append("no site-packages: the bundled backend cannot import its "
+                        "dependencies")
+    else:
+        missing = [name for name in ("uvicorn", "fastapi", "pydantic")
+                   if not (packages / name).exists()
+                   and not (packages / f"{name}.py").exists()]
+        if missing:
+            problems.append(f"site-packages is missing runtime module(s): "
+                            f"{', '.join(missing)}")
+    recorded = RESOURCES / "python_path.txt"
+    if recorded.exists():
+        path = recorded.read_text(encoding="utf-8").strip()
+        resolved = Path(path) if path.startswith("/") else RESOURCES / path
+        if not path or not os.access(resolved, os.X_OK):
+            problems.append(f"python_path.txt names no executable interpreter: {path!r}")
+    else:
+        problems.append("no python_path.txt: the app has no interpreter to start")
 
     if problems:
         print(f"STALE — {len(problems)} problem(s):")
