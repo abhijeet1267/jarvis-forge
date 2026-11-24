@@ -65,6 +65,14 @@ final class ConversationService: ObservableObject {
     /// "stopped" is the more specific thing to report.
     @Published private(set) var lastMissionState: String?
 
+    /// The mission this conversation last produced.
+    ///
+    /// The verdict and state above say how it went; this says *which* mission,
+    /// which is what a link needs. Without it the app could report "verified"
+    /// and still have no way to open the mission that verified -- the person had
+    /// to go to Mission Control and find it by its title.
+    @Published private(set) var lastMissionID: String?
+
     /// Which turn the latest mission read belongs to.
     ///
     /// Bumped at the start of every turn. A read issued for an older turn
@@ -589,6 +597,9 @@ final class ConversationService: ObservableObject {
         guard let id = response.mission_id, !id.isEmpty else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // Recorded before the read: the id is known from the response, and a
+            // failed `/missions/{id}` read must not lose it.
+            self.lastMissionID = id
             guard let mission: APIModels.Mission = try? await self.api.get("/missions/\(id)")
             else { return }
             guard serial == self.missionReadSerial else { return }

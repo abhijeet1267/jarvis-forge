@@ -96,6 +96,12 @@ enum VoiceOperatorState: String, Equatable, CaseIterable {
         /// partially_completed. `cancelled` is the one outcome the verdict
         /// does not express, which is why the state is carried too.
         var missionState: String? = nil
+        /// Which mission that was, so the line can open *that* mission.
+        ///
+        /// The verdict says how it went; this says which one it is. Without it a
+        /// person reading "verified" had to go to Mission Control and find the
+        /// work by its title.
+        var missionID: String? = nil
     }
 
     /// The single phase these facts describe.

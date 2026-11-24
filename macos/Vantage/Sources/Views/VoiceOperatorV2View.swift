@@ -120,7 +120,8 @@ struct VoiceOperatorV2View: View {
             hasText: !composerText.isEmpty,
             hasError: !(chat.lastError ?? "").isEmpty,
             missionVerdict: chat.lastMissionVerdict,
-            missionState: chat.lastMissionState))
+            missionState: chat.lastMissionState,
+            missionID: chat.lastMissionID))
     }
 
     /// What the backend said about the mission this turn ran, if the phase is
@@ -247,10 +248,24 @@ struct VoiceOperatorV2View: View {
                     .font(.system(size: 12))
                     .foregroundStyle(V.textSecondary)
                 if let outcome = missionOutcomeLine {
-                    Text(outcome)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(operatorState == .verified ? V.success : V.warning)
-                        .accessibilityLabel("Mission outcome: \(outcome)")
+                    HStack(spacing: 8) {
+                        Text(outcome)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(operatorState == .verified ? V.success : V.warning)
+                            .accessibilityLabel("Mission outcome: \(outcome)")
+                        // The line says how it went; this opens the mission it
+                        // describes. Without it the person had to find the work
+                        // again in Mission Control by its title.
+                        if let missionID = chat.lastMissionID {
+                            Button("Open mission") {
+                                AppNavigation.shared.openMission(missionID)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(V.accent)
+                            .help("Open \(missionID) in Mission Control.")
+                        }
+                    }
                 }
             }
             Spacer()
