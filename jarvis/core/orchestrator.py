@@ -332,6 +332,16 @@ class JarvisCore:
                     "the step ran, but no condition could be independently verified"
             self.missions.transition(mission_id, target, actor="pipeline",
                                      reason=why)
+            # Remember what this mission established, now that its conditions
+            # have been observed rather than assumed. Best effort: a memory
+            # write must never turn a completed action into a visible error.
+            try:
+                from ..memory.missions import remember_mission
+
+                remember_mission(self.missions.get(mission_id))
+            except Exception as exc:
+                log.info(f"could not remember mission {mission_id}: "
+                         f"{type(exc).__name__}: {str(exc)[:120]}")
         except Exception as exc:
             # A ledger failure must not turn an action that really ran into an
             # error the caller sees twice. It is logged; the mission stays as it
