@@ -122,6 +122,91 @@ async def search_papers(
     )
 
 
+async def write_research_brief(ctx: ToolContext, project_id: str = "",
+                              title: str = "") -> Any:
+    """Save a real brief artifact from the papers this project has.
+
+    Every line comes from stored metadata -- `compare_papers` and
+    `identify_gaps` read what the papers themselves declare. Nothing here asks a
+    model to summarise, so the brief cannot invent a citation, a method or a
+    finding, and a paper marked unverified is labelled as such rather than
+    presented as fact.
+
+    The brief is a real file in the artifact store, so it survives a restart and
+    appears in the same place as every other artifact -- which is what turns
+    "research produced something" into something a person can open later.
+    """
+    from ..design.assets import DesignAssetStore
+    from ..research.brief import compare_papers, identify_gaps
+
+    store = _store()
+    papers = store.all(project_id=project_id or None)
+    if not papers:
+        return fail(
+            "write_research_brief",
+            "There are no stored papers for this project, so a brief would have "
+            "nothing behind it. Add or search for papers first.",
+            device=ctx.device_id,
+        )
+
+    comparison = compare_papers(papers)
+    gaps = identify_gaps(papers)
+    notes = []
+    for paper in papers:
+        if not getattr(paper, "verified", False):
+            notes.append(paper)
+
+    lines = []
+    heading = title.strip() or "Research brief"
+    lines.append(f"# {heading}")
+    lines.append("")
+    lines.append(f"{comparison['count']} paper(s) from stored metadata.")
+    if comparison.get("year_range"):
+        low, high = comparison["year_range"]
+        lines.append(f"Years: {low}-{high}.")
+    lines.append("")
+    for row in comparison["papers"]:
+        marker = "" if row["verified"] else " (unverified reference)"
+        lines.append(f"## {row['title']}{marker}")
+        if row.get("venue") or row.get("year"):
+            lines.append(f"{row.get('venue') or 'unknown venue'}, {row.get('year') or 'n.d.'}")
+        for label, key in (("Methods", "methods"), ("Datasets", "datasets"),
+                           ("Limitations", "limitations")):
+            values = row.get(key) or []
+            if values:
+                lines.append(f"- {label}: " + "; ".join(str(v) for v in values))
+        lines.append("")
+
+    lines.append("## Declared limitations")
+    if gaps["declared_limitations"]:
+        for item in gaps["declared_limitations"]:
+            lines.append(f"- [{item['paper_id']}] {item['limitation']}")
+    else:
+        lines.append("- None declared by the stored papers.")
+    if gaps["open_questions"]:
+        lines.append("")
+        lines.append("## Open questions from notes")
+        for question in gaps["open_questions"]:
+            lines.append(f"- {question}")
+    if notes:
+        lines.append("")
+        lines.append(f"{len(notes)} reference(s) are unverified and marked above. "
+                     "This brief repeats what was stored; it does not vouch for it.")
+
+    body = "\n".join(lines)
+    asset = DesignAssetStore().save(
+        heading, "documentation", body, format="markdown",
+        project_id=project_id or None, summary=f"{comparison['count']} stored paper(s)")
+    return ok(
+        "write_research_brief",
+        f"Wrote a brief from {comparison['count']} stored paper(s): {asset.filename}",
+        device=ctx.device_id,
+        asset_id=asset.asset_id,
+        filename=asset.filename,
+        papers=comparison["count"],
+        gaps=gaps["gap_count"],
+    )
+
 async def list_papers(ctx: ToolContext, project_id: str = "", query: str = "") -> Any:
     """List stored references.
 
@@ -532,6 +617,19 @@ SPECS = [
 
         ),
         list_papers,
+    ),
+    (
+        ToolSpec(
+            name="write_research_brief",
+            description=("Save a brief from the stored papers, built only from "
+                         "their own metadata -- it invents no citations."),
+            agent="research",
+            risk=RiskLevel.READ,
+            allowed_devices=["laptop_main"],
+            parameters={"project_id": "string", "title": "string"},
+            tags=["research", "artifact", "write"],
+        ),
+        write_research_brief,
     ),
     (
         ToolSpec(

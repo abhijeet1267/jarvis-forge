@@ -372,6 +372,11 @@ def test_the_sweep_is_measured_not_improvised(core):
         # project-continuation flow, which is where somebody who has just read
         # "resume mission MIS-…" actually acts.
         "resume_project_mission",
+        # Writes a file from the stored papers. There is no sentence that names
+        # what should go in it -- which papers, which project, what title -- so a
+        # routed sentence would have to invent all three. Reachable from the
+        # Research screen and the API, where a person supplies them.
+        "write_research_brief",
     }
     justified = browser_actuations | reached_via_sibling | needs_value
     non_desktop_unreachable = set(unreachable) - set(desktop_tools)
@@ -388,12 +393,15 @@ def test_the_sweep_is_measured_not_improvised(core):
     # it left this ledger. The count tracks the set; the categorization above is
     # what proves each remaining entry is justified rather than a hidden hole.
     #
+    # 49, and the two additions since 47 are both justified above rather than
+    # absorbed into the count.
+    #
     # 48, moved up by one on purpose. `resume_project_mission` is a new
     # capability and carries no sentence route: it takes a mission id, which a
     # sentence cannot know, and a sentence must not be able to resume arbitrary
     # unfinished work. It is justified under `needs_value` above, so this is the
     # on-purpose direction rather than a hole drifting in.
-    assert len(unreachable) == 48, sorted(unexplained)
+    assert len(unreachable) == 49, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

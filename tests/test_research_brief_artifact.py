@@ -1,0 +1,82 @@
+"""Research output becomes a real artifact, built only from stored metadata.
+
+The research library and the artifact store both existed and never met: a person
+could store papers and read a comparison through the API, but "research produced
+something I can open later" had no path. Nothing invented is allowed either --
+the campaign's rule is that a brief must not fabricate a citation, a method or a
+finding, and an unverified reference must not be presented as fact.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from jarvis.design.assets import DesignAssetStore
+from jarvis.research.papers import PaperStore
+from jarvis.tools import build_default_registry
+from jarvis.tools.base import ToolContext
+
+@pytest.fixture()
+def papers():
+    store = PaperStore()
+    store.add(title="Sparse Retrieval at Scale", authors=["A. Author"], year=2023,
+              venue="ACL", abstract="We use BM25. A limitation is latency.")
+    store.add(title="Dense Retrieval Revisited", authors=["B. Author"], year=2024,
+              venue="EMNLP", abstract="We use dense encoders.")
+    return store
+
+def _write(**kwargs):
+    handler = build_default_registry().handler("write_research_brief")
+    return asyncio.run(handler(ToolContext(device_id="laptop_main"), **kwargs))
+
+def test_a_brief_is_a_real_stored_file(papers):
+    result = _write()
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    path = DesignAssetStore().path_of(asset)
+    assert path is not None and path.exists(), "the brief must be a real file"
+    assert "Sparse Retrieval at Scale" in path.read_text()
+
+def test_an_unverified_reference_is_labelled(papers):
+    """The brief repeats what was stored; it must not vouch for it."""
+    result = _write()
+
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    body = DesignAssetStore().path_of(asset).read_text()
+
+    assert "unverified reference" in body
+    assert "does not vouch" in body
+
+def test_no_papers_means_no_artifact():
+    """An empty brief would be a file asserting nothing came from nowhere."""
+    result = _write(project_id="PRJ-that-has-no-papers")
+
+    assert result.ok is False
+    assert "no stored papers" in (result.error or "").lower()
+
+def test_the_brief_records_the_project_it_belongs_to():
+    """The brief carries the project, so it is filed where the work belongs."""
+    store = PaperStore()
+    store.add(title="Project-scoped paper", authors=["A"], year=2024, venue="ACL",
+              project_id="PRJ-alpha")
+
+    result = _write(project_id="PRJ-alpha")
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert asset.project_id == "PRJ-alpha"
+
+def test_the_brief_invents_nothing(papers):
+    """Everything in it traces to a stored field."""
+    result = _write()
+
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    body = DesignAssetStore().path_of(asset).read_text()
+
+    for paper in PaperStore().all():
+        assert paper.title in body
+    # The declared limitation comes from the abstract, not from a model.
+    assert "A limitation is latency." in body
