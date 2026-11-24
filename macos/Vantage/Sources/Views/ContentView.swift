@@ -256,15 +256,31 @@ private struct VantageSidebar: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
-                    group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command, .voiceOperator, .codingWorkflow])
-                    group("Capture & Documents", [.capture, .documents, .research, .artifacts])
-                    group("Connections", [.connections, .google, .mcp, .automation])
-                    group("Mac", [.desktop, .desktopOperator, .reality, .control, .tower, .missions, .recovery, .flows, .studio, .shadow, .steer, .operator_])
-                    group("Automate", [.skills, .evolution, .passports])
-                    group("People & Work", [.work, .people])
-                    group("Configure", [.providers, .capabilities, .devices, .preferences, .settings])
-                    group("Trust & Privacy", [.safety, .egress, .autonomy])
-                    group("Oversight", [.assurance, .undo, .approvals, .attentionCenter, .activity, .memory])
+                    // Ten primary areas, in the order a person works through
+                    // them: what is happening now, talk to it, work in a
+                    // project, watch the work, then the surfaces underneath.
+                    //
+                    // Everything that was here is still here. Diagnostics moved
+                    // into their own group rather than being removed -- a
+                    // working screen a person relies on is not clutter, and
+                    // hiding it would be a regression dressed as tidying.
+                    group("Now", [.today, .home, .briefing])
+                    group("JARVIS", [.command, .voiceOperator, .planner])
+                    group("Projects & Coding", [.codingWorkflow, .workspaces, .doctor])
+                    group("Mission Control", [.missions, .approvals, .attentionCenter, .steer])
+                    group("Mac & Security", [.control, .desktop, .desktopOperator, .reality,
+                                             .safety, .autonomy])
+                    group("Files & Browser", [.smartfiles, .parallelworld, .tower])
+                    group("Research & Artifacts", [.research, .artifacts, .capture, .documents])
+                    group("Automation", [.automation, .flows, .studio, .skills, .goals])
+                    group("Productivity", [.work, .people, .memory, .activity])
+                    group("Settings", [.providers, .capabilities, .devices, .connections,
+                                       .google, .mcp, .preferences, .settings])
+
+                    // Not part of the daily workflow: internals a person opens
+                    // when something is wrong or when they want to audit.
+                    group("Diagnostics", [.assurance, .undo, .egress, .recovery, .evolution,
+                                          .passports, .shadow, .operator_])
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
