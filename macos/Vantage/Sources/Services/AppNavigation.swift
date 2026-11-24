@@ -31,14 +31,34 @@ final class AppNavigation: ObservableObject {
         var flowID: UUID?
         /// Text to prefill a composer with. Never submitted automatically.
         var prefill: String?
+        /// A mission to select when Mission Control opens. An id, not a
+        /// description: the screen then reads that mission from the backend
+        /// rather than searching a list by title, which is how two missions with
+        /// similar goals get confused.
+        var missionID: String?
+        /// An artifact to select when the Artifacts screen opens.
+        var artifactID: String?
     }
 
     private init() {}
 
     func go(_ destination: NavItem, flowDraft: Flow? = nil, captureID: UUID? = nil,
-            flowID: UUID? = nil, prefill: String? = nil) {
+            flowID: UUID? = nil, prefill: String? = nil,
+            missionID: String? = nil, artifactID: String? = nil) {
         request = Request(destination: destination, flowDraft: flowDraft,
-                          captureID: captureID, flowID: flowID, prefill: prefill)
+                          captureID: captureID, flowID: flowID, prefill: prefill,
+                          missionID: missionID, artifactID: artifactID)
+    }
+
+    /// Open one specific mission. The id travels with the request so the screen
+    /// shows *that* mission instead of the first one that looks similar.
+    func openMission(_ missionID: String) {
+        go(.missions, missionID: missionID)
+    }
+
+    /// Open one specific artifact.
+    func openArtifact(_ artifactID: String) {
+        go(.artifacts, artifactID: artifactID)
     }
 
     func consume() { request = nil }

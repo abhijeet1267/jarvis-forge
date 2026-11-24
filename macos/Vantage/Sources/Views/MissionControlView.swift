@@ -41,6 +41,9 @@ struct MissionControlView: View {
     @State private var missionArtifactsList: [APIModels.DesignAsset] = []
     @State private var missionArtifactsLoadedFor: String?
     @State private var missionArtifactsError: String?
+    /// A mission another screen asked this one to open. Consumed once, so a
+    /// re-render cannot keep re-selecting it and fighting the person.
+    static var pendingFocus: String?
 
     private let api = APIClient.shared
 
@@ -95,7 +98,29 @@ struct MissionControlView: View {
             .padding(V.Space.gutter)
         }
         .background(V.background)
-        .task { await load() }
+        .task {
+            await load()
+            consumeFocus()
+        }
+        // Same reason as Artifacts: a handoff while this screen is already open
+        // does not re-run `.task`, so the request has to be observed too.
+        .onChange(of: AppNavigation.shared.request?.id) { _ in
+            if AppNavigation.shared.request?.missionID != nil { consumeFocus() }
+        }
+    }
+
+    /// Open the mission a handoff named, once.
+    ///
+    /// The list is the authority on what exists: a stale id is simply not found,
+    /// and the screen stays on the list rather than inventing a mission.
+    private func consumeFocus() {
+        guard let wanted = Self.pendingFocus else { return }
+        Self.pendingFocus = nil
+        if let match = missions.first(where: { $0.mission_id == wanted }) {
+            selected = match
+            Task { await loadProof(match.mission_id) }
+            Task { await loadMissionArtifacts(match.mission_id) }
+        }
     }
 
     private func load() async {
@@ -433,6 +458,14 @@ struct MissionControlView: View {
                                 }
                             }
                             Spacer()
+                            // Opens the exact artifact, not the Artifacts screen in
+                            // general: the id travels with the handoff, so the
+                            // destination selects this one rather than the first
+                            // artifact that looks similar.
+                            Button("Open") {
+                                AppNavigation.shared.openArtifact(asset.asset_id)
+                            }
+                            .buttonStyle(VQuietButtonStyle())
                         }
                         .padding(.vertical, 2)
                     }

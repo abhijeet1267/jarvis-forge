@@ -73,6 +73,8 @@ struct ContentView: View {
             if let draft = request.flowDraft { flowDraftHandoff = draft }
             if request.captureID != nil { CaptureInboxView.pendingFocus = request.captureID }
             if let flowID = request.flowID { FlowsView.pendingFocus = flowID }
+            if let missionID = request.missionID { MissionControlView.pendingFocus = missionID }
+            if let artifactID = request.artifactID { ArtifactsView.pendingFocus = artifactID }
             if let prefill = request.prefill { AnywhereController.shared.pendingPrefill = prefill }
             V.animate { selection = request.destination }
             navigation.consume()

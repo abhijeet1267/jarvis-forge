@@ -33,6 +33,8 @@ struct ArtifactsView: View {
     /// follows it -- which is the point of holding the selection centrally.
     @ObservedObject private var navigation = AppNavigation.shared
     @State private var selected: APIModels.DesignAsset?
+    /// An artifact another screen asked this one to open.
+    static var pendingFocus: String?
 
     var body: some View {
         HSplitView {
@@ -42,11 +44,21 @@ struct ArtifactsView: View {
                 .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(V.background)
-        .task { await load() }
+        .task {
+            await load()
+            consumeFocus()
+        }
         // Re-read when the app-wide project changes, so this screen cannot keep
         // showing a previous project's artifacts after a selection elsewhere.
         .onChange(of: navigation.selectedProjectID) { _ in
             Task { await load() }
+        }
+        // A handoff that arrives while this screen is already showing does not
+        // re-run `.task`, so the focus would be set and never consumed. Reading
+        // the request here is what makes "open that artifact" work from the
+        // Artifacts screen itself.
+        .onChange(of: navigation.request?.id) { _ in
+            if navigation.request?.artifactID != nil { consumeFocus() }
         }
     }
 
@@ -197,6 +209,15 @@ struct ArtifactsView: View {
     }
 
     // MARK: - data
+
+    /// Select the artifact a handoff named, once it is in the list.
+    private func consumeFocus() {
+        guard let wanted = Self.pendingFocus else { return }
+        Self.pendingFocus = nil
+        if let match = assets.first(where: { $0.asset_id == wanted }) {
+            selected = match
+        }
+    }
 
     private func load() async {
         isLoading = true
