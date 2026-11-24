@@ -224,6 +224,9 @@ class RulePlanner:
             # planner object, and `_delete` would otherwise propose deleting a
             # file called "the task to call Sam".
             self._cancel_task,
+            # Before the file and app rules: "resume mission MIS-..." must not be
+            # read as something else the sentence superficially resembles.
+            self._resume_mission,
             self._delete,
             self._begin_work,
             self._running_apps,
@@ -754,6 +757,26 @@ class RulePlanner:
                 "me the full path and I will ask before writing."
             )
         return str(resolved), None
+
+    def _resume_mission(self, text: str, raw: str) -> Optional[Intent]:
+        """`resume mission MIS-...` -> the gated resumer, by id.
+
+        The id is required, deliberately. A bare "resume the mission" is
+        ambiguous on a board with several open, and the tool refuses rather than
+        guessing -- so the conversation supplies the id it knows (see
+        `VoiceSession._mission_with_context`) and this rule only routes a
+        sentence that already names one.
+        """
+        found = re.search(r"\b(?:continue|resume)\b.{0,24}?\b(MIS-[A-Za-z0-9_-]+)\b",
+                          raw, re.I)
+        if not found:
+            return None
+        return Intent(
+            "resume_mission",
+            tool="resume_project_mission",
+            params={"mission_id": found.group(1)},
+            confidence=0.9,
+        )
 
     def _write_file(self, text: str, raw: str) -> Optional[Intent]:
         found = self._CREATE_FILE.search(raw)

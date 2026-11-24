@@ -223,10 +223,28 @@ class VoiceSession:
         before dispatch; with no such mission the sentence is left alone and the
         tool's own refusal stands.
         """
+        # "continue that mission" / "resume it" is the same problem the stop
+        # rule solved: a board with many missions makes the pronoun ambiguous,
+        # and the tool rightly refuses rather than guessing. The conversation
+        # knows which mission it produced, so its id is supplied -- and the id
+        # is the only thing supplied. Resuming still goes through the gated
+        # `resume_project_mission` path, so this grants no authority: a mission
+        # whose step needs a person still parks for them.
+        if re.search(r"\b(continue|resume|carry on with)\b.{0,24}\bmission\b"
+                     r"|\b(continue|resume)\s+(?:it|that|this)\b", command, re.I):
+            # "Names a mission id" means the sentence contains something shaped
+            # like one, not that it contains a *well-formed* one. A malformed id
+            # ("MIS-newsession1") must not be silently replaced by a stale id from
+            # earlier in the conversation -- that would resume a different mission
+            # than the one the person asked for. A named-but-wrong id is the
+            # tool's refusal to make, not this layer's silent correction.
+            if not re.search(r"\bMIS-\S+", command, re.I) and self.last_mission_id:
+                return f"resume mission {self.last_mission_id}"
+            return command
         if not re.search(r"\b(stop|cancel|abort)\b.{0,20}\bmission\b", command, re.I):
             return command
-        if re.search(r"MIS-[0-9a-f]{8,}", command, re.I):
-            return command          # already named
+        if re.search(r"\bMIS-\S+", command, re.I):
+            return command          # already named, well-formed or not
         if not self.last_mission_id:
             return command
         return f"{command} {self.last_mission_id}"

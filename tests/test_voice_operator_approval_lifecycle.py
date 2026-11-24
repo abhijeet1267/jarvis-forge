@@ -233,9 +233,14 @@ def test_denying_prevents_execution_and_the_mission_reflects_it(client, probe,
     # And the refusal survives a run attempt through the real route.
     refused = _run(client, mission_id)
     assert probe == [], "the denied step executed on a later /run"
-    assert refused.status_code in (404, 409), (
-        f"a run of a denied mission was accepted ({refused.status_code}); "
-        f"body: {refused.text}")
+    # Same distinction as above: the contract is that the denial holds, not which
+    # status code says so. `/run` now returns the mission still blocked, with the
+    # reason "a denial is not cleared by running the mission again", instead of a
+    # 404 that only told the caller the transition was illegal.
+    assert refused.status_code == 200, refused.text
+    body = refused.json()
+    assert body["state"] == "blocked", body
+    assert "denial" in (body.get("reason") or "").lower(), body
 
     stored = _state(mission_id)
     assert stored["state"] == "blocked"
@@ -303,9 +308,19 @@ def test_a_denied_mission_cannot_be_resumed_into_execution(client, probe,
     assert probe == []
 
     # 1. Run again while blocked.
+    #
+    # The contract this protects is "a denied step does not execute", and that is
+    # `probe` below -- unchanged. The status code is *not* the contract: `/run`
+    # used to answer 404 for a blocked mission because BLOCKED -> RUNNING was not
+    # a legal transition. It is legal now (a resume from blocked is a person
+    # saying "try again"), so the route returns the mission still parked rather
+    # than an error. Asserting the code pinned an implementation detail that has
+    # since changed for a good reason; asserting the effect is what was meant.
     blocked_run = _run(client, mission_id)
     assert probe == [], "a blocked mission executed on /run"
-    assert blocked_run.status_code in (404, 409), blocked_run.text
+    assert blocked_run.status_code == 200, blocked_run.text
+    # Still blocked, so nothing was resumed by running it.
+    assert blocked_run.json()["state"] == "blocked", blocked_run.text
 
     # 2. Re-present the id that was answered "deny" -- the exact credential a
     #    stale client would still be holding.
