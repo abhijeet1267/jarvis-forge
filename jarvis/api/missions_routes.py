@@ -808,7 +808,7 @@ def _gate_factory(core, *, requested_surface: str = "mission", source: str = "")
     """
     from ..core.models import PlannedAction
 
-    def gate(step, mission) -> Dict[str, Any]:
+    def gate(step, mission, approval=None) -> Dict[str, Any]:
         action = PlannedAction(
             tool=step.tool or "", params=dict(step.params or {}),
             device=str((step.params or {}).get("device") or "laptop_main"))

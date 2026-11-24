@@ -1467,16 +1467,46 @@ class JarvisCore:
                     log.info(f"could not resolve the project for this mission: "
                              f"{type(exc).__name__}: {str(exc)[:160]}")
 
+                # A condition only exists where something can be observed after
+                # the fact. `_acceptance_for` proposes one for write_file,
+                # copy_file and delete_file -- steps whose parameters name a
+                # path a verifier can re-read from disk -- and returns None for
+                # reads and launches, which establish nothing that persists.
+                #
+                # This used to build `verifier: "tool:<name>"` for every action.
+                # No verifier kind resolves that string, so every condition
+                # landed UNKNOWN and every command mission settled
+                # `partially_completed` saying the outcome could not be
+                # confirmed -- including a battery read that had plainly
+                # succeeded (measured 2026-11-24). A condition that cannot be
+                # checked is worse than no condition: it turns an honest "this
+                # was a read" into a permanent, unexplained "unverified".
+                from ..core.recorder import _acceptance_for
+
+                mission_conditions: List[Dict[str, Any]] = []
+                mission_steps: List[Dict[str, Any]] = []
+                for index, action in enumerate(plan.actions):
+                    condition = _acceptance_for(action.tool, dict(action.params or {}))
+                    step = {"step_id": f"S{index + 1}", "title": action.tool,
+                            "tool": action.tool, "params": dict(action.params or {})}
+                    if condition is not None:
+                        condition_id = f"C{len(mission_conditions) + 1}"
+                        mission_conditions.append({
+                            "condition_id": condition_id,
+                            "statement": condition["statement"],
+                            "verifier": {k: v for k, v in condition.items()
+                                         if k != "statement"},
+                        })
+                        # The join the diagnosis reads. Without it a real
+                        # observation cannot be credited to the step that made
+                        # it, and the mission reports unverified regardless.
+                        step["satisfies"] = condition_id
+                    mission_steps.append(step)
+
                 mission = self.missions.create(
                     (request.text or "").strip() or "command",
-                    scope=mission_scope, conditions=[
-                        {"condition_id": f"S{index + 1}",
-                         "statement": f"{action.tool} on {action.device}",
-                         "verifier": f"tool:{action.tool}"}
-                        for index, action in enumerate(plan.actions)],
-                    steps=[{"step_id": f"S{index + 1}", "title": a.tool,
-                            "tool": a.tool, "params": dict(a.params or {})}
-                           for index, a in enumerate(plan.actions)])
+                    scope=mission_scope, conditions=mission_conditions,
+                    steps=mission_steps)
                 self.missions.transition(mission.mission_id, MissionState.PLANNED,
                                          actor="pipeline", reason="the planner routed this command")
                 self.missions.transition(mission.mission_id, MissionState.RUNNING,

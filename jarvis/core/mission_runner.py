@@ -1082,12 +1082,48 @@ class MissionRunner:
 
         if gate is not None and not gate.get("allowed", False):
             reason = str(gate.get("reason") or "refused by policy")
-            self.service.mark_step(
-                mission.mission_id, step.step_id, status="failed",
-                detail=_detail_with_outcome(
-                    StepOutcomeKind.REFUSED, f"not executed: {reason}"),
-                actor=actor)
-            return _GuardedOutcome(step, "refused", reason, StepOutcomeKind.REFUSED)
+
+            # The person answering a parked step is not a refusal.
+            #
+            # This path refused every CONFIRM unconditionally. The sequential
+            # `run()` has always matched an approval against the confirmation id
+            # recorded when the step parked, and then asked the engine whether
+            # that answer is still alive; `run_parallel` never did, so a step a
+            # person had approved re-parked on every concurrent run and could
+            # never execute (measured 2026-11-24). Ordering was supposed to be
+            # the only difference between the two paths, and this made it an
+            # authority difference as well.
+            #
+            # The engine keeps the authority: the id must be the one this step
+            # parked with (or, when nothing was recorded, the one the gate just
+            # minted), and `_approval_expiry` decides whether that answer is
+            # still live. A pending, denied, expired or foreign id changes
+            # nothing here.
+            approved_here = False
+            if str(gate.get("decision") or "").upper() == "CONFIRM":
+                parked_conf = _parked_confirmation(
+                    str(getattr(step, "detail", "") or ""))
+                offered = str((approval or {}).get("confirmation_id") or "").strip()
+                approved_here = bool(
+                    offered
+                    and (offered == parked_conf
+                         or (not parked_conf
+                             and offered == str(gate.get("confirmation_id") or "").strip())))
+                if approved_here and self._approval_expiry(offered):
+                    approved_here = False
+
+            if approved_here:
+                self.service.mark_step(
+                    mission.mission_id, step.step_id, status="pending",
+                    detail=f"approved ({gate.get('confirmation_id')}); running",
+                    actor=actor)
+            else:
+                self.service.mark_step(
+                    mission.mission_id, step.step_id, status="failed",
+                    detail=_detail_with_outcome(
+                        StepOutcomeKind.REFUSED, f"not executed: {reason}"),
+                    actor=actor)
+                return _GuardedOutcome(step, "refused", reason, StepOutcomeKind.REFUSED)
 
         refusal = self._spend_lease(step, mission, approval)
         if refusal is not None:

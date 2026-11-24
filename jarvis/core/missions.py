@@ -493,7 +493,7 @@ class MissionService:
             mission.conditions.append(SuccessCondition(
                 condition_id=str(raw.get("condition_id") or f"C{len(mission.conditions) + 1}"),
                 statement=str(raw.get("statement") or ""),
-                verifier=str(raw.get("verifier") or ""),
+                verifier=_verifier_spec_text(raw.get("verifier")),
             ))
         for raw in (steps or []):
             mission.steps.append(MissionStep(
@@ -777,6 +777,19 @@ def _iso(epoch: float) -> str:
 
     return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
 
+def _verifier_spec_text(raw: Any) -> str:
+    """The stored form of a condition's verifier spec: JSON, never ``str()``.
+
+    A condition's verifier is data `mission_runner._verifier_from_spec` reads
+    back with `json.loads`. Callers pass either a ready JSON string or the
+    declarative dict itself, so a dict is serialised here. `str(dict)` would
+    store a Python repr, which is not JSON and parses to nothing -- the
+    condition then stays UNKNOWN forever with a spec that looks populated.
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, sort_keys=True)
+    return str(raw or "")
+
 
 def _from_row(row: Any) -> Mission:
     def _load(value: Any, default: Any) -> Any:
@@ -791,7 +804,7 @@ def _from_row(row: Any) -> Mission:
         SuccessCondition(
             condition_id=str(c.get("condition_id") or ""),
             statement=str(c.get("statement") or ""),
-            verifier=str(c.get("verifier") or ""),
+            verifier=_verifier_spec_text(c.get("verifier")),
             status=str(c.get("status") or ConditionStatus.PENDING.value),
             observation=str(c.get("observation") or ""),
             evidence=list(c.get("evidence") or []),
