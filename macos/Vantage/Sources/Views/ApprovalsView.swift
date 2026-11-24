@@ -215,6 +215,27 @@ struct ApprovalsView: View {
 
 struct ConfirmationCard: View {
     let confirmation: APIModels.Confirmation
+
+    /// A confirmation raised by a mission step, which only the mission can answer.
+    private var isMissionOwned: Bool { confirmation.requested_surface == "mission" }
+
+    /// The mission this confirmation belongs to, if it can be named.
+    ///
+    /// Two sources, because both exist: the explicit `mission_id` column, and
+    /// the `mission:<id>` session id the gate uses when it mints one directly.
+    /// Either is authoritative; neither is guessed from the tool name.
+    private var missionIdForConfirmation: String? {
+        if let explicit = confirmation.mission_id, !explicit.isEmpty {
+            return explicit
+        }
+        let session = confirmation.session_id ?? ""
+        if session.hasPrefix("mission:") {
+            let rest = String(session.dropFirst("mission:".count))
+            return rest.isEmpty ? nil : rest
+        }
+        return nil
+    }
+
     var isDeciding = false
     var decisionsLocked = false
     var onApprove: () async -> Void
@@ -289,7 +310,25 @@ struct ConfirmationCard: View {
                             .foregroundStyle(V.textSecondary)
                     }
 
-                    if isPending {
+                    if isPending && isMissionOwned {
+                        // A mission step is answered on the mission, not here.
+                        // The backend refuses this route for a mission-owned
+                        // confirmation ("A step of a mission is answered on the
+                        // mission itself"), so offering Approve would be a
+                        // button that can never work -- and pressing it teaches
+                        // the person that approvals are unreliable rather than
+                        // that this is the wrong screen.
+                        Button("Open Mission Control") {
+                            AppNavigation.shared.go(.missions,
+                                                    missionID: missionIdForConfirmation)
+                        }
+                        .buttonStyle(VSecondaryButtonStyle())
+                        Text("This step belongs to a mission. Answer it there so the "
+                             + "mission records who approved it.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if isPending {
                         Button("Deny") {
                             Task { await onDeny() }
                         }

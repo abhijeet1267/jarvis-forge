@@ -291,7 +291,13 @@ enum APIModels {
         let created_at: String?
         let resolved_at: String?
         let requested_by_session: String?
+        /// Which surface raised it, and which mission owns it when a mission
+        /// step did. Both come from the backend; the screen uses them to send a
+        /// mission step to Mission Control instead of offering an Approve button
+        /// the backend would refuse.
         let requested_surface: String?
+        let mission_id: String?
+        let mission_step: String?
         let approved_by_session: String?
         let approved_surface: String?
 
