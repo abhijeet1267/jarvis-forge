@@ -5962,33 +5962,23 @@ async def decompose_mission_goal(body: dict = Body(None),
 
 @app.post("/workspaces/{workspace_id}/apply")
 async def workspaces_apply(
-    workspace_id: str, body: ChangeBody, _: None = Protected
+    workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
 ) -> Dict[str, Any]:
-    """Apply a change with a backup. Audited, since it modifies files."""
-    from ..coding.changes import apply, propose
-    from ..coding.workspace import get_workspace_registry
+    """Apply a reviewed proposal. Kept as an alias of `/apply-fix`.
 
-    workspace = get_workspace_registry().resolve(workspace_id)
-    if workspace is None:
-        raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
+    This route used to take `old`/`new` in the request body and write them with
+    nothing but token auth: no proposal row, no review, no digest binding. That
+    made it a second write path that bypassed the whole secure flow -- the exact
+    defect `/apply-fix` was rewritten to close, left open one URL away. Measured
+    2026-11-24: the body was `ChangeBody(path, old, new)` behind `Protected`.
 
-    change = propose(workspace, body.path, body.old, body.new)
-    if not change.applies:
-        raise HTTPException(status_code=400, detail=change.reason)
-
-    outcome = apply(workspace, change)
-    if not outcome.get("ok"):
-        raise HTTPException(status_code=400, detail=outcome.get("error", "could not apply"))
-
-    get_core().audit.record(
-        intent="coding.apply_change",
-        tool="apply_code_change",
-        target=body.path,
-        risk="external",
-        result="success",
-        detail={"workspace": workspace.display, "backup": outcome.get("backup")},
-    )
-    return outcome
+    It now delegates, so the URL keeps working for anything that still calls it
+    and the content it writes can only come from a proposal this server created
+    and a reviewer approved. The pair is not accepted at all; a caller that sends
+    it gets the same 422 `/apply-fix` gives.
+    """
+    return await workspaces_apply_fix(workspace_id, body=body,
+                                      _=None)  # type: ignore[arg-type]
 
 
 @app.post("/workspaces/{workspace_id}/apply-fix")
