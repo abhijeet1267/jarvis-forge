@@ -1334,7 +1334,7 @@ class MissionRunner:
         return self._execute_step(step, mission)
 
     def _verify_all(self, mission: Mission, verifiers: Dict[str, Verifier],
-                    *, actor: str) -> Mission:
+                    *, actor: str, request_id: str = "") -> Mission:
         """Run each condition's independent observer and record what it found.
 
         A caller-supplied verifier wins. When none is supplied, the condition's
@@ -1362,7 +1362,8 @@ class MissionRunner:
                         condition.condition_id, ConditionStatus.UNKNOWN,
                         f"the verifier raised: {exc}")
 
-            evidence_id = self._record_evidence(mission, condition, result)
+            evidence_id = self._record_evidence(mission, condition, result,
+                                                request_id=request_id)
 
             # Evidence is what a VERIFIED verdict rests on. If an audit log is
             # attached and the write failed, the observation exists only in
@@ -1418,11 +1419,17 @@ class MissionRunner:
                      extra_fields={"error": str(exc)[:120]})
             return ""
 
-    def _record_evidence(self, mission: Mission, condition, result: Verification) -> str:
+    def _record_evidence(self, mission: Mission, condition, result: Verification,
+                         *, request_id: str = "") -> str:
         """Write the observation to the hash-chained audit log and return its id.
 
         Returns "" when no audit log is attached or the write failed; the caller
         treats that as "this claim has no citable evidence".
+
+        ``request_id`` links the row to the response that carried the outcome.
+        Every audit row a request produces must be retraceable to it; a
+        verification written from inside an approval would otherwise be the one
+        row in the chain with no way to ask "which answer produced this".
         """
         if self._audit is None:
             return ""
@@ -1434,6 +1441,7 @@ class MissionRunner:
                 target=condition.statement,
                 risk="read",
                 result=result.status.value,
+                request_id=request_id,
                 detail={
                     "mission_id": mission.mission_id,
                     "condition_id": condition.condition_id,

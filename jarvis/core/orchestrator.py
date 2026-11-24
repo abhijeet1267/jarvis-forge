@@ -233,6 +233,102 @@ class JarvisCore:
             log.info(f"could not settle mission {mission_id}: "
                      f"{type(exc).__name__}: {str(exc)[:160]}")
 
+    def _settle_confirmed_mission(self, mission_id: str, tool: str,
+                                  action_ok: bool, summary: str,
+                                  request_id: str = "") -> None:
+        """Finish the mission whose parked step an approval just executed.
+
+        The approval arrives in a later request than the command that parked it,
+        and only the confirmation record survives that gap. Two things have to
+        happen here that the command path does on its own exit: the step the
+        approval executed is marked done (or failed), and every condition is put
+        to its independent verifier -- the same `_verify_all` the mission runner
+        uses, so a mission settled through an approval is held to exactly the
+        standard a mission settled through `run()` is.
+
+        Without this, `/confirm` created the file and answered "Created X" while
+        the mission still read `blocked` / "waiting for approval" with its
+        condition `pending` and no evidence. The user was told it worked; the
+        ledger said nothing had been approved and nothing verified. Measured
+        2026-11-24.
+
+        Authority is unchanged: this runs only after `policy.resolve` has
+        accepted the approval for that confirmation id, and it never widens what
+        the approval covered -- it records what already happened.
+        """
+        if not mission_id:
+            return
+        from .mission_runner import MissionRunner
+        from .missions import MissionState
+
+        try:
+            mission = self.missions.get(mission_id)
+            if mission is None:
+                return
+            if mission.state in ("completed", "failed", "cancelled",
+                                 "partially_completed"):
+                return
+
+            # The step this approval executed. The mission was built from the same
+            # plan as the confirmation, so the tool names it; the first step still
+            # pending on that tool is the one that just ran. A mission whose steps
+            # carry no tool (a record from before plans were stored) simply has no
+            # step to mark, and the conditions below are still checked.
+            step_id = ""
+            for step in mission.steps:
+                if step.status in ("pending", "running") and \
+                        (not step.tool or step.tool == tool):
+                    step_id = step.step_id
+                    break
+
+            if MissionState(mission.state) is MissionState.BLOCKED:
+                # BLOCKED -> RUNNING is a legal edge precisely so a precondition
+                # that has since been met can be continued. An approval is that
+                # precondition.
+                mission = self.missions.transition(
+                    mission_id, MissionState.RUNNING, actor="pipeline",
+                    reason="the operator approved the parked step")
+
+            if step_id:
+                self.missions.mark_step(
+                    mission_id, step_id,
+                    status="done" if action_ok else "failed",
+                    detail=summary[:300], actor="pipeline")
+
+            # Dispatch's own success is not an observation. Each condition is
+            # re-read from the world by its verifier; a mission with no verifier
+            # stays UNKNOWN rather than claiming a pass.
+            if MissionState(mission.state) in (MissionState.RUNNING,
+                                               MissionState.VERIFYING):
+                mission = self.missions.transition(
+                    mission_id, MissionState.VERIFYING, actor="pipeline",
+                    reason="the step ran; checking what is true now")
+            runner = MissionRunner(self.missions, execute_step=None,
+                                   permission=None, audit=self.audit)
+            mission = runner._verify_all(mission, {}, actor="verifier",
+                                         request_id=request_id)
+
+            counts = mission.condition_summary()
+            if counts["failed"]:
+                target, why = MissionState.FAILED, "an acceptance condition failed"
+            elif counts["verified"] and not (counts["pending"] or counts["unknown"]):
+                target, why = MissionState.COMPLETED, \
+                    "every acceptance condition was independently verified"
+            elif counts["verified"]:
+                target, why = MissionState.PARTIALLY_COMPLETED, \
+                    "some conditions verified; others could not be checked"
+            else:
+                target, why = MissionState.PARTIALLY_COMPLETED, \
+                    "the step ran, but no condition could be independently verified"
+            self.missions.transition(mission_id, target, actor="pipeline",
+                                     reason=why)
+        except Exception as exc:
+            # A ledger failure must not turn an action that really ran into an
+            # error the caller sees twice. It is logged; the mission stays as it
+            # was and the next reader can see why.
+            log.info(f"could not settle mission {mission_id} after approval: "
+                     f"{type(exc).__name__}: {str(exc)[:160]}")
+
     def _log_message(self, session_id: str, role: str, content: str, intent: str = "") -> None:
         # R2.2: the conversation service is the one place a turn is written, so
         # the pipeline and the chat surfaces share one history model. The
@@ -1529,6 +1625,12 @@ class JarvisCore:
                 action,
                 session_id=request.session_id,
                 requested_surface=self._request_surface(request),
+                # The mission this action is a step of. Stored on the
+                # confirmation so the approval can find it again: the approval
+                # arrives in a later request and the record is the only thing
+                # that survives. Without it the action ran under /confirm while
+                # the mission went on saying it was waiting for that approval.
+                mission_id=mission_id or "",
             )
             risk_label = self.classifier.risk_label(self.tools.get(action.tool).risk)  # type: ignore[union-attr]
 
@@ -2115,6 +2217,14 @@ class JarvisCore:
             detail={"ok": result.ok, "verification": result.verification.value},
         )
         unfinished = self._settle_step(confirmation_id, self._action_status(result), result.summary, response)
+        # The job step is settled; the mission the approval belongs to is not.
+        # `record` is the confirmation row as it was minted, and it is the only
+        # thing that survived the gap between the command parking the step and
+        # this approval arriving -- which is why the mission id is stored on it.
+        self._settle_confirmed_mission(
+            str(record.get("mission_id") or ""), action.tool,
+            bool(result.ok), result.summary,
+            request_id=response.request_id)
         if unfinished:
             # One approval buys one action. The steps behind it were never
             # offered to the user, so continuing would be JARVIS granting itself

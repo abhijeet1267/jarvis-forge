@@ -88,28 +88,39 @@ class PermissionEngine:
         )
 
     def _ensure_provenance_columns(self):
-        """Add provenance columns to confirmations table (Phase 71 migration)."""
-        try:
-            self.db.query("SELECT requested_by_session FROM confirmations LIMIT 1")
-            # Columns already exist
-            return
-        except Exception:
-            pass
-        
-        # Run migrations
+        """Add provenance columns to confirmations table (Phase 71 migration).
+
+        Each column is checked on its own rather than behind one probe. The old
+        version returned as soon as ``requested_by_session`` existed, so a
+        column added after that migration never reached a database that had
+        already been migrated -- the ALTERs were skipped and the reader then
+        failed on a column that had existed in the source for a year.
+        """
         for col_name, col_def in [
-            ("requested_by_session", "TEXT DEFAULT ''"), 
+            ("requested_by_session", "TEXT DEFAULT ''"),
             ("approved_by_session", "TEXT DEFAULT ''"),
             ("requested_surface", "TEXT DEFAULT ''"),
             ("approved_surface", "TEXT DEFAULT ''"),
+            # The mission this confirmation is a step of, when a command became
+            # one. Without it the approval path executed the action and settled
+            # the *job* step, but had no way back to the mission: the mission
+            # stayed `blocked` saying "waiting for approval" after the operator
+            # had approved and the file had genuinely been written, and its
+            # condition stayed `pending` with no evidence. Measured 2026-11-24.
+            ("mission_id", "TEXT DEFAULT ''"),
         ]:
+            try:
+                self.db.query(f"SELECT {col_name} FROM confirmations LIMIT 1")
+                continue  # this one is already present
+            except Exception:
+                pass
             try:
                 self.db.execute(f"ALTER TABLE confirmations ADD COLUMN {col_name} {col_def}")
                 log.info(f"provenance column added: {col_name}")
             except Exception as e:
                 # Column might already exist from previous run
                 log.info(f"provenance column migration skip: {col_name}", extra_fields={"error": str(e)})
-        
+
         log.info("confirmations provenance schema ready")
 
 
@@ -187,13 +198,19 @@ class PermissionEngine:
 
     # -- evaluation ----------------------------------------------------------
     def evaluate(self, action: PlannedAction, session_id: str = "", request_id: str = "",
-                requested_surface: str = "") -> PolicyResult:
+                requested_surface: str = "", mission_id: str = "") -> PolicyResult:
         """Evaluate a single planned action.
 
         ``requested_surface`` is which surface raised the request. It is recorded
         on the confirmation so that a later answer can be compared with it --
         a narrow surface approving its own request is refused, and that rule
         needs to know the request came from a phone.
+
+        ``mission_id`` is the mission this action is a step of, when the command
+        was recorded as one. It is stored on the confirmation so the approval
+        path can find the mission again and settle it: without the link an
+        approved action ran, but its mission went on saying it was waiting for
+        an approval that had already been given.
         """
         spec = self.tools.get(action.tool)
         if spec is None:
@@ -267,7 +284,7 @@ class PermissionEngine:
         if decision is PolicyDecision.CONFIRM:
             confirmation_id = self._create_confirmation(
                 spec, action, session_id=session_id, request_id=request_id,
-                requested_surface=requested_surface,
+                requested_surface=requested_surface, mission_id=mission_id,
             )
             return PolicyResult(
                 decision,
@@ -417,15 +434,17 @@ class PermissionEngine:
         session_id: str,
         request_id: str,
         requested_surface: str = "",
+        mission_id: str = "",
     ) -> str:
         confirmation_id = new_secret_id("CONF")
-        
+
         self.db.execute(
             """
             INSERT INTO confirmations
                 (confirmation_id, request_id, session_id, tool, params, device,
-                 risk, preview, state, created_at, requested_by_session, requested_surface)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                 risk, preview, state, created_at, requested_by_session, requested_surface,
+                 mission_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
             (
                 confirmation_id,
@@ -446,6 +465,7 @@ class PermissionEngine:
                 # had raised it. The value had no readers, so nothing broke;
                 # it was simply a fact that was wrong and unused.
                 requested_surface or "unknown",
+                str(mission_id or ""),
             ),
         )
         log.info(
