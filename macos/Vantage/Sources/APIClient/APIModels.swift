@@ -3359,3 +3359,14 @@ extension APIModels {
         let next_step: String?
     }
 }
+
+extension APIModels {
+    /// `GET /workspaces` — the coding projects currently open.
+    ///
+    /// A wrapper object rather than a bare array, which is what the route
+    /// returns. Typed here so a shape change is a compile error instead of a
+    /// silently empty selector.
+    struct OpenWorkspaceList: Codable {
+        let workspaces: [WorkspaceInfo]
+    }
+}

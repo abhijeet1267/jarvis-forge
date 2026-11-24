@@ -530,6 +530,9 @@ struct CodingWorkflowView: View {
             // The backend addresses workspaces by id; the screen holds a path.
             let workspace = try await APIClient.shared.openWorkspace(
                 path: model.workspacePath.trimmingCharacters(in: .whitespacesAndNewlines))
+            // Publish the choice: the rest of the app follows the project this
+            // screen is working in, rather than each screen keeping its own.
+            AppNavigation.shared.selectProject(workspace)
             let report: APIModels.ProjectContinuation = try await APIClient.shared.get(
                 "/missions/continuation?workspace_id=\(workspace.workspace_id)",
                 as: APIModels.ProjectContinuation.self)

@@ -29,7 +29,9 @@ struct ArtifactsView: View {
     @State private var errorMessage: String?
     /// The project filter. Empty means every project, which is the honest
     /// default: the store is not per-project, so neither is this list.
-    @State private var projectFilter = ""
+    /// The app-wide selection. When a project is chosen elsewhere, this list
+    /// follows it -- which is the point of holding the selection centrally.
+    @ObservedObject private var navigation = AppNavigation.shared
     @State private var selected: APIModels.DesignAsset?
 
     var body: some View {
@@ -41,6 +43,11 @@ struct ArtifactsView: View {
         }
         .background(V.background)
         .task { await load() }
+        // Re-read when the app-wide project changes, so this screen cannot keep
+        // showing a previous project's artifacts after a selection elsewhere.
+        .onChange(of: navigation.selectedProjectID) { _ in
+            Task { await load() }
+        }
     }
 
     // MARK: - list
@@ -197,9 +204,9 @@ struct ArtifactsView: View {
         defer { isLoading = false }
         do {
             var path = "/design/assets"
-            if !projectFilter.isEmpty {
-                let encoded = projectFilter.addingPercentEncoding(
-                    withAllowedCharacters: .urlQueryAllowed) ?? projectFilter
+            if let project = navigation.selectedProjectID, !project.isEmpty {
+                let encoded = project.addingPercentEncoding(
+                    withAllowedCharacters: .urlQueryAllowed) ?? project
                 path += "?project_id=\(encoded)"
             }
             let response: APIModels.DesignAssetList = try await APIClient.shared.get(path)

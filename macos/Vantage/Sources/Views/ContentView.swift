@@ -242,10 +242,15 @@ struct ContentView: View {
 private struct VantageSidebar: View {
     @Binding var selection: NavItem
     @ObservedObject var backend: BackendManager
+    /// The project every screen follows. Shown at the top so the answer to
+    /// "which project am I working in" is never a guess.
+    @ObservedObject private var navigation = AppNavigation.shared
+    @State private var projects: [APIModels.WorkspaceInfo] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brand
+            projectSelector
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
@@ -267,6 +272,64 @@ private struct VantageSidebar: View {
             StatusFooter(backend: backend)
         }
         .background(V.sidebar)
+    }
+
+    /// Which project the app is working in, chosen once and followed everywhere.
+    ///
+    /// It reads the open projects from the backend rather than keeping a list of
+    /// its own: the registry is authoritative, and a sidebar list that drifted
+    /// from it would offer a project the backend does not have open.
+    ///
+    /// "No project" is stated plainly rather than shown as an empty menu. Every
+    /// project-scoped screen then works globally, which is a real mode -- not a
+    /// missing selection the person has to discover.
+    private var projectSelector: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("PROJECT")
+                .font(V.Font.caption)
+                .foregroundColor(V.textTertiary)
+            Menu {
+                Button("No project (global)") {
+                    navigation.selectProject(nil)
+                }
+                if !projects.isEmpty {
+                    Divider()
+                    ForEach(projects) { project in
+                        Button(project.name ?? project.workspace_id) {
+                            navigation.selectProject(project)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(navigation.selectedProject?.name ?? "None selected")
+                        .font(V.Font.caption)
+                        .foregroundColor(navigation.selectedProject == nil
+                                         ? V.textTertiary : V.text)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8))
+                        .foregroundColor(V.textTertiary)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .padding(.horizontal, V.Space.m)
+        .padding(.bottom, V.Space.s)
+        .task { await loadProjects() }
+    }
+
+    private func loadProjects() async {
+        do {
+            let reply: APIModels.OpenWorkspaceList =
+                try await APIClient.shared.get("/workspaces")
+            projects = reply.workspaces
+        } catch {
+            // A failed read leaves the selector saying "None selected", which is
+            // true: no project can be followed if none could be listed.
+            projects = []
+        }
     }
 
     private var brand: some View {
