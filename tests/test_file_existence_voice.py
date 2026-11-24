@@ -45,13 +45,36 @@ def test_an_absent_file_is_still_reported_absent(tmp_path) -> None:
 
 
 def test_two_candidates_do_not_produce_a_guess(tmp_path) -> None:
-    # "voice-test.txt" and "voice_test.txt" are two different files. Collapsing
-    # them would report one when the person asked about the other, so with two
-    # matches the request keeps its own name and is answered "not there".
+    # "voice-test.txt" and "voice_test.txt" are two different files. Picking one
+    # would report a file the person did not name, and answering "No" would be a
+    # false negative about a file that is right there. The answer must ask.
     (tmp_path / "voice-test.txt").write_text("a", encoding="utf-8")
     (tmp_path / "voice_test.txt").write_text("b", encoding="utf-8")
     result = run("voice test.txt", str(tmp_path))
+    assert result.output["resolved"] is False
+    assert result.output["resolution"] == "ambiguous"
+    assert sorted(result.output["candidates"]) == ["voice-test.txt", "voice_test.txt"]
+    assert "more than one file" in result.message
+
+
+def test_a_mangled_name_is_never_reported_as_absent(tmp_path) -> None:
+    # Measured 2026-11-24 on a real recording: "check whether voice-test.txt
+    # exists" was transcribed as "check weather voice - test.XT exists", giving
+    # the name "test.XT". That matched nothing exactly, and the tool answered
+    # "No ... the file does not" about a file that was present. A name that
+    # cannot be resolved is not evidence of absence.
+    (tmp_path / "voice-test.txt").write_text("x", encoding="utf-8")
+    result = run("test.XT", str(tmp_path))
+    assert result.output["resolved"] is False
+    assert result.output["resolution"] == "unresolved"
+    assert "voice-test.txt" in result.output["candidates"]
+
+
+def test_a_name_with_nothing_near_it_is_reported_absent(tmp_path) -> None:
+    (tmp_path / "unrelated-notes.md").write_text("x", encoding="utf-8")
+    result = run("quarterly-budget.txt", str(tmp_path))
     assert result.output["exists"] is False
+    assert "resolved" not in result.output
 
 
 def test_an_exact_name_is_never_second_guessed(tmp_path) -> None:

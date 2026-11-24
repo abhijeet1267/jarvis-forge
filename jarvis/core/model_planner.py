@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..logging_setup import get_logger
 from ..registry.tools import ToolRegistry
-from .domain import narrow_domain
+from .domain import detect_domains, narrow_domain
 from .models import Plan, PlannedAction, RiskLevel
 
 log = get_logger("core.model_planner")
@@ -145,7 +145,12 @@ class ModelPlanner:
         planner will not originate all come back as a plan with no actions and
         a reason attached; none of them raise.
         """
-        catalogue = self._catalogue(narrow_domain(text))
+        # A sentence can name two domains ("check my battery and open Safari").
+        # `narrow_domain` returns None for that, which used to mean the full
+        # catalogue; passing the domains it did detect keeps the offer small
+        # without hiding either thing the person asked about.
+        detected = detect_domains(text)
+        catalogue = self._catalogue(narrow_domain(text), detected)
         if not catalogue:
             return self._no_action("I have no tools to plan with yet.", reply_kind="capability_missing")
 
@@ -330,7 +335,7 @@ class ModelPlanner:
             f"({now.strftime('%A')}, {now.strftime('%Z')})."
         )
 
-    def _catalogue(self, domain: str = "") -> str:
+    def _catalogue(self, domain: str = "", domains: Optional[List[str]] = None) -> str:
         """The tools this planner may propose, with their parameters.
 
         Only the tiers in :data:`PROPOSABLE_RISKS` are listed. Sending the model
@@ -357,12 +362,20 @@ class ModelPlanner:
         that domain's tools. The full catalogue is still the fallback when
         no domain is recognised, because a request with an unrecognised
         vocabulary must not be narrowed away from the tool that fits it.
+
+        ``domains`` handles the case the single-domain rule used to send
+        straight to the full catalogue: a sentence naming **two** domains
+        ("check my battery and open Safari") matched no single domain, so all
+        ~183 proposable tools were listed. The union of the domains it named
+        is a far smaller, still-correct set. Sentences naming no domain keep
+        the full catalogue, because there is nothing to narrow on.
         """
         specs = [spec for spec in self.tools.all()
                  if spec.risk in PROPOSABLE_RISKS]
-        if domain:
+        wanted = set(domains or ([domain] if domain else []))
+        if wanted:
             tagged = [spec for spec in specs
-                      if domain in spec.tags]
+                      if any(d in spec.tags for d in wanted)]
             if tagged:
                 specs = tagged
         lines: List[str] = []

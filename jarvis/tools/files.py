@@ -17,7 +17,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.models import RiskLevel, ToolSpec
 from ..logging_setup import get_logger
@@ -333,30 +333,95 @@ def _rank(paths: List[Path], query: str, sort: str = "relevance") -> List[Dict[s
     return [info for _score, info in scored]
 
 
-def _sibling_spelling(target: Path) -> Optional[Path]:
-    """The one file in ``target.parent`` whose name is ``target.name`` up to separators.
+def _dictated_name_siblings(target: Path) -> List[Path]:
+    """Every file in ``target.parent`` whose name is ``target.name`` up to separators.
 
     Dictation emits no hyphens or underscores, so a request for "voice-test.txt"
     can arrive as "voice test.txt". Comparing the words with every separator
     removed makes the two spellings equal without treating two genuinely
-    different files as one. Ambiguity is not resolved here: two candidates mean
-    the person's intent is unknown, and the caller still sees its own name.
+    different files as one.
     """
     parent = target.parent
     if not parent.is_dir():
-        return None
+        return []
 
     def flat(name: str) -> str:
         return re.sub(r"[\s._-]+", "", name).lower()
 
     wanted = flat(target.name)
     if not wanted:
-        return None
+        return []
     try:
-        matches = [child for child in parent.iterdir() if flat(child.name) == wanted]
+        return [child for child in parent.iterdir() if flat(child.name) == wanted]
     except OSError:
-        return None
+        return []
+
+
+def _sibling_spelling(target: Path) -> Optional[Path]:
+    """The single sibling whose words match ``target.name``, or ``None``.
+
+    Ambiguity is not resolved here: two candidates mean the person's intent is
+    unknown, and the caller must say so rather than pick one.
+    """
+    matches = _dictated_name_siblings(target)
     return matches[0] if len(matches) == 1 else None
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _resolve_dictated_name(target: Path) -> Tuple[str, List[Path]]:
+    """Decide whether ``target`` names one real sibling, several, or nothing.
+
+    Returns ``(state, matches)`` where state is:
+
+    * ``"found"`` -- exactly one sibling has the same words with different
+      separators. Answering with it is honest: the recogniser lost the
+      punctuation, not the name.
+    * ``"ambiguous"`` -- several siblings match. The request must be answered by
+      asking, never by picking one, because they are genuinely different files.
+    * ``"unresolved"`` -- no sibling has quite the same words, but nearby ones
+      do. This is the case a mangled dictation produces: "check weather voice -
+      test.XT exists" asked about a file that is really ``voice-test.txt``, and
+      the words "voice" and "test" both survive in the sentence. Answering "No"
+      here would be a false negative about a file that exists, which is the one
+      answer this tool may not give. The caller is told the name could not be
+      resolved and shown what is nearby.
+    * ``"absent"`` -- nothing nearby. The file really is not there.
+    """
+    matches = _dictated_name_siblings(target)
+    if len(matches) == 1:
+        return "found", matches
+    if len(matches) > 1:
+        return "ambiguous", matches
+
+    # How much of the dictated name has to survive to call something "nearby".
+    # The stem is what a recogniser most often mangles; requiring at least four
+    # characters keeps "a.txt" from matching half the home folder.
+    wanted_stem = re.sub(r"\.[A-Za-z0-9]+$", "", target.name).lower()
+    tokens = [t for t in re.split(r"[\s._-]+", wanted_stem) if len(t) >= 4]
+    if not tokens:
+        return "absent", []
+
+    parent = target.parent
+    if not parent.is_dir():
+        return "absent", []
+
+    def parts(name: str) -> List[str]:
+        return [p for p in re.split(r"[\s._-]+", name.lower()) if p]
+
+    # A token must equal a whole part of the candidate's name. Substring
+    # matching looked reasonable and was wrong: "no-such-file.txt" matched
+    # ".zprofile" because "file" is inside "zprofile", so a file that is
+    # genuinely absent was reported as merely unresolvable (measured
+    # 2026-11-24). Equal parts keep "test" → "voice-test.txt" and drop that.
+    try:
+        candidates = [c for c in parent.iterdir()
+                      if c.is_file() and set(tokens) & set(parts(c.name))]
+    except OSError:
+        return "absent", []
+    return ("unresolved", sorted(candidates)[:5]) if candidates else ("absent", [])
 
 
 async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "") -> Any:
@@ -390,15 +455,31 @@ async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "
         return fail("check_path_exists", guard, device=ctx.device_id)
 
     if not target.exists():
-        # A dictated filename carries no punctuation, so "voice-test.txt" arrives
-        # as "voice test.txt" and the exact path is missing even though the file
-        # is there. Only a name whose words match a single sibling exactly is
-        # accepted, and the answer says which spelling was found — answering
-        # "No" to a file that exists is the one outcome this tool may not
-        # produce.
-        sibling = _sibling_spelling(target)
-        if sibling is not None:
-            target = sibling
+        state, nearby = _resolve_dictated_name(target)
+        if state == "found":
+            # The recogniser dropped the punctuation, not the name.
+            target = nearby[0]
+        elif state in ("ambiguous", "unresolved"):
+            # Answering "No" here would be a false negative about a file that
+            # may well be there. Say the name could not be resolved and show
+            # what is nearby, so the person can confirm which one they meant.
+            names = [p.name for p in nearby]
+            if state == "ambiguous":
+                lead = (f"That could be more than one file: {', '.join(names)}. "
+                        "Which did you mean?")
+            else:
+                lead = (f"I could not resolve {target.name!r} to a file. "
+                        f"Nearby: {', '.join(names)}. "
+                        "Say the exact name and I will check again.")
+            return unverified(
+                "check_path_exists",
+                lead,
+                device=ctx.device_id,
+                resolved=False,
+                resolution=state,
+                path=str(target),
+                candidates=names,
+            )
 
     if target.exists():
         info = _file_info(target)
