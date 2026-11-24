@@ -585,9 +585,27 @@ class RulePlanner:
         # world, so the same rule applies: a demonstrative names the selection.
         if re.search(r"\b(?:task|todo|to-do|reminder)\b", text, re.I):
             return "" if self._EMAIL_REFERENT_OBJECT.search(text) else None
+        email_signal = bool(has_email_noun or self._EMAIL_REFERENT_EMAILISH.search(text))
         if not self._EMAIL_REFERENT_STRONG_VERBS.search(text):
-            if not (self._EMAIL_REFERENT_WEAK_VERBS.search(text)
-                    and (has_email_noun or self._EMAIL_REFERENT_EMAILISH.search(text))):
+            if not (self._EMAIL_REFERENT_WEAK_VERBS.search(text) and email_signal):
+                return None
+        elif not email_signal:
+            # A strong verb alone used to be enough, on the reasoning that a
+            # bare "read it" is a message reference by its own nature and the
+            # orchestrator is fail-closed. Measured 2026-11-24: "open it" right
+            # after opening Safari was classified `read_email`, so the app told
+            # the person there was no *email* to point at when they had just
+            # been talking about an application. The fail-closed answer was
+            # correct; the classification was not.
+            #
+            # `read`/`summarise`/`reply` still name a message by their nature.
+            # `open` does not: it is at least as likely to mean an application, a
+            # file or a window, so it needs the same email signal a weak verb
+            # does. Without one the sentence falls through to the ordinary
+            # routes, and "open it" reaches the app planner instead of claiming
+            # a mailbox.
+            if not re.search(r"\b(?:read|summar\w*|print|repl\w*|answer|respond|write back)\b",
+                             text, re.I):
                 return None
         ordinal = self._EMAIL_REFERENT_ORDINAL.search(text)
         if ordinal:

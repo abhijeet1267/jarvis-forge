@@ -740,9 +740,23 @@ class JarvisCore:
 
         selection = self.email_context.get(request.session_id)
         if selection is None or (not selection.uid and not selection.candidates):
+            # The wording has to match what the sentence actually asked for.
+            #
+            # "Summarise that one" names a message by its verb, so "there is no
+            # email in this conversation" answers the question that was asked.
+            # "Open it" does not: measured 2026-11-24, it was classified as a
+            # mail read right after the person opened Safari, and telling them
+            # there was no *email* to point at answered a question they never
+            # asked. A pronoun with an ambiguous verb gets a general answer; an
+            # email-shaped one keeps the specific one.
             _clarify(
                 "There is no email in this conversation for me to point at. "
                 'Find one first -- for example: "find my email about the report".'
+                if self._names_a_message(getattr(request, "text", "") or "") else
+                "I am not sure what \"it\" refers to -- nothing in this "
+                "conversation has been read yet. Name it and I will act on it: "
+                'for example "open Safari", "read my last email", or '
+                '"continue mission MIS-...".'
             )
             return
 
@@ -769,6 +783,21 @@ class JarvisCore:
             self._finish_task_from_email(plan, row)
         else:
             self._finish_referent_read(plan, row)
+
+    @staticmethod
+    def _names_a_message(text: str) -> bool:
+        """Whether the sentence's verb points at a message by its own nature.
+
+        `read`, `summarise`, `print` and the reply family do: "summarise that
+        one" is a mail request with no email word in it. `open` does not -- it is
+        at least as likely to mean an application, a file or a window, which is
+        why a bare "open it" must not be answered with "there is no email".
+        """
+        import re
+
+        return bool(re.search(
+            r"\b(?:read|summar\w*|print|repl\w*|answer|respond|write back)\b",
+            text or "", re.I))
 
     def _clarify_referent(self, plan: Plan, message: str) -> None:
         """Answer a referent that cannot be resolved, honestly, and run nothing."""
