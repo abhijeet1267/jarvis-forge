@@ -521,6 +521,27 @@ class MissionRunner:
                 reason=("approval supplied; continuing"
                         if approval else
                         "no step requires approval before execution"))
+        elif MissionState(mission.state) in (MissionState.PAUSED,
+                                             MissionState.BLOCKED,
+                                             MissionState.RECOVERING):
+            # These are work that stopped, not work that finished, and the
+            # transition table already allows each of them to resume -- paused
+            # -> running, blocked -> running, recovering -> running -- for
+            # exactly this. `run()` simply never used those edges, so a mission
+            # resumed from any of them ran its steps and then died on the final
+            # move to VERIFYING with "paused -> awaiting_approval is not a legal
+            # transition": the work had already happened and the ledger said the
+            # run was illegal. Measured 2026-11-24 while wiring project
+            # continuation, whose RESUMABLE set names all three.
+            #
+            # A BLOCKED mission that is being resumed for a reason other than an
+            # approval is a person saying "try again", which is the same
+            # precondition-changed case the table's blocked -> running edge is
+            # for. Nothing here widens authority: every step below still goes
+            # through the gate.
+            mission = self.service.transition(
+                mission_id, MissionState.RUNNING, actor=actor,
+                reason="resuming interrupted work")
 
         # A step that already finished is not repeated: resuming a mission must
         # not re-run a side effect that already happened.

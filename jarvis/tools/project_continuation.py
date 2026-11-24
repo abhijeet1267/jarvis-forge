@@ -264,6 +264,105 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
     )
 
 
+async def resume_project_mission(ctx: ToolContext, mission_id: str = "") -> Any:
+    """Actually resume one unfinished mission of the open project.
+
+    ``project_continuation`` reports that a project has unfinished work; this is
+    the half that acts on it. Kept as a separate tool rather than a parameter on
+    the report for two reasons:
+
+    * the report is documented read-only and is registered at ``RiskLevel.READ``.
+      Giving it a parameter that executes would make a read tool able to change
+      the world, and every caller that reads it would be holding a capability it
+      never asked for;
+    * this one runs a plan, so it must be gated on its own.
+
+    Execution still goes through ``MissionRunner``, which re-checks the
+    permission engine per step and records what it did -- so "resume" is not a
+    way around the approval a fresh step would need. A mission that parks for
+    approval parks again here; this never grants authority the person has not
+    given.
+
+    The mission must belong to this project. Without that check, "continue my
+    project" would be a way to run any unfinished mission on the machine.
+    """
+    from ..api.missions_routes import _audit, _executor_factory, _gate_factory
+    from ..coding.workspace import get_workspace_registry
+    from ..core.mission_runner import MissionRunner
+    from ..core.missions import MissionState
+
+    if ctx.core is None:
+        return fail(TOOL, "Project continuation needs the running core to resume work.",
+                    device=ctx.device_id)
+
+    mission_id = (mission_id or "").strip()
+    if not mission_id:
+        return fail(TOOL, "Which mission should I resume? Give me its id.",
+                    device=ctx.device_id)
+
+    mission = ctx.core.missions.get(mission_id)
+    if mission is None:
+        return fail(TOOL, f"There is no mission {mission_id!r}.",
+                    device=ctx.device_id)
+
+    # The same resumable set the report uses. A terminal mission is over, and
+    # resuming one would replay work the person already finished or cancelled.
+    if MissionState(mission.state) in (MissionState.CANCELLED, MissionState.COMPLETED,
+                                       MissionState.FAILED,
+                                       MissionState.PARTIALLY_COMPLETED):
+        return fail(
+            TOOL,
+            f"Mission {mission_id} is already {mission.state}; there is nothing to "
+            "resume. Start a new request instead.",
+            device=ctx.device_id)
+
+    # It must belong to the open project. A mission created with no scope has no
+    # project, and is therefore not this project's work.
+    recorder = get_workspace_registry()
+    open_workspaces = recorder.all()
+    scope = getattr(mission, "scope", {}) or {}
+    mission_workspace = str(scope.get("workspace_id") or "")
+    if not mission_workspace:
+        return fail(
+            TOOL,
+            f"Mission {mission_id} is not linked to a project, so 'continue my "
+            "project' is not the right way to resume it.",
+            device=ctx.device_id)
+    if not any(ws.workspace_id == mission_workspace for ws in open_workspaces):
+        return fail(
+            TOOL,
+            f"Mission {mission_id} belongs to a project that is not open.",
+            device=ctx.device_id)
+
+    runner = MissionRunner(
+        ctx.core.missions,
+        execute_step=_executor_factory(ctx.core),
+        permission=_gate_factory(ctx.core),
+        audit=_audit(),
+        confirmations=ctx.core.policy.get_confirmation,
+    )
+
+    try:
+        resumed = await runner.run(mission_id)
+    except Exception as exc:
+        return fail(TOOL, f"Could not resume {mission_id}: {exc}",
+                    device=ctx.device_id)
+
+    state = resumed.state.value if hasattr(resumed.state, "value") else str(resumed.state)
+    counts = resumed.condition_summary()
+    detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()) if v) or "no conditions"
+    return ok(
+        TOOL,
+        f"Resumed {mission_id}: now {state} ({detail}).",
+        device=ctx.device_id,
+        mission_id=mission_id,
+        state=state,
+        verdict=resumed.verdict(),
+        conditions=counts,
+        steps=[{"step_id": s.step_id, "status": s.status,
+                "detail": (s.detail or "")[:160]} for s in resumed.steps],
+    )
+
 SPECS = [
     (
         ToolSpec(
@@ -278,5 +377,22 @@ SPECS = [
             tags=["project", "continuation", "resume", "git", "read"],
         ),
         project_continuation,
+    ),
+    (
+        ToolSpec(
+            name="resume_project_mission",
+            description=(
+                "Resume one unfinished mission that belongs to the open project. "
+                "Every step still goes through the permission engine."
+            ),
+            agent="laptop_center",
+            # LOW, not READ: this executes a plan. HIGH enough to be gated on its
+            # own, and each step is still checked individually by the runner.
+            risk=RiskLevel.LOW,
+            parameters={"mission_id": "the id of the unfinished mission to resume"},
+            required_parameters=("mission_id",),
+            tags=["project", "continuation", "resume", "mission"],
+        ),
+        resume_project_mission,
     ),
 ]

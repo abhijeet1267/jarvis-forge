@@ -366,6 +366,12 @@ def test_the_sweep_is_measured_not_improvised(core):
         "delete_design_asset", "read_design_asset",
         "search_events", "update_event", "cancel_event", "inspect_memory",
         "ping_device", "get_device_capabilities", "click_desktop", "type_desktop_text",
+        # Resuming a specific mission takes a mission id, which a sentence cannot
+        # know -- and a sentence must not be able to resume arbitrary unfinished
+        # work on the machine. It is reachable through the API, the UI and the
+        # project-continuation flow, which is where somebody who has just read
+        # "resume mission MIS-…" actually acts.
+        "resume_project_mission",
     }
     justified = browser_actuations | reached_via_sibling | needs_value
     non_desktop_unreachable = set(unreachable) - set(desktop_tools)
@@ -381,7 +387,13 @@ def test_the_sweep_is_measured_not_improvised(core):
     # 55, not 56: add_paper was routed (a title is a value a sentence supplies), so
     # it left this ledger. The count tracks the set; the categorization above is
     # what proves each remaining entry is justified rather than a hidden hole.
-    assert len(unreachable) == 47, sorted(unexplained)
+    #
+    # 48, moved up by one on purpose. `resume_project_mission` is a new
+    # capability and carries no sentence route: it takes a mission id, which a
+    # sentence cannot know, and a sentence must not be able to resume arbitrary
+    # unfinished work. It is justified under `needs_value` above, so this is the
+    # on-purpose direction rather than a hole drifting in.
+    assert len(unreachable) == 48, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

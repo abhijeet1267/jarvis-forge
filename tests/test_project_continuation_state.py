@@ -18,11 +18,18 @@ from jarvis.tools.project_continuation import project_continuation
 
 @pytest.fixture()
 def workspace_root(tmp_path):
-    """One open project, and only that one.
+    """One open project, and only that one -- closed again afterwards.
 
     The registry is process-wide, so a second workspace left open by an earlier
     test makes `project=""` ambiguous and the tool refuses before it looks at
     mission state. Closing everything first keeps each test's premise true.
+
+    Closing again on the way out is the half that was missing. Leaving the
+    project open leaked into every test that ran afterwards: file commands in
+    `test_phase12_command_path.py` resolve against the open project instead of
+    the file workspace, and six of them failed -- but only when the whole batch
+    ran, so the failure looked like whatever change was made that day. Measured
+    2026-11-24; the six reproduce on the unmodified tree in this order.
     """
     from jarvis.coding.workspace import get_workspace_registry
 
@@ -34,7 +41,10 @@ def workspace_root(tmp_path):
     root.mkdir()
     (root / "src.py").write_text("x = 1\n", encoding="utf-8")
     registry.open(str(root))
-    return root
+    yield root
+
+    for opened in registry.all():
+        registry.close(opened.workspace_id)
 
 
 def test_a_linked_mission_is_resumed_without_a_warning(workspace_root) -> None:
