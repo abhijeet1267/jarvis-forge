@@ -36,6 +36,10 @@ class DesignAsset:
     filename: str
     created_by: str = "local"  # local | <integration name>
     project_id: Optional[str] = None
+    #: The mission that produced this artifact, when one did. Empty means the
+    #: artifact was made outside a mission, which is a normal state -- not every
+    #: piece of work is a mission.
+    mission_id: str = ""
     summary: str = ""
     added_at: Optional[datetime] = None
 
@@ -48,6 +52,7 @@ class DesignAsset:
             "filename": self.filename,
             "created_by": self.created_by,
             "project_id": self.project_id,
+            "mission_id": self.mission_id,
             "summary": self.summary,
             "added_at": self.added_at.isoformat() if self.added_at else None,
         }
@@ -87,6 +92,7 @@ class DesignAssetStore:
         extension: Optional[str] = None,
         created_by: str = "local",
         project_id: Optional[str] = None,
+        mission_id: str = "",
         summary: str = "",
     ) -> DesignAsset:
         """Write an artifact to the design directory and record it."""
@@ -104,6 +110,7 @@ class DesignAssetStore:
             filename=filename,
             created_by=created_by,
             project_id=project_id,
+            mission_id=str(mission_id or ""),
             summary=summary,
             added_at=utcnow(),
         )
@@ -112,8 +119,8 @@ class DesignAssetStore:
             """
             INSERT INTO design_assets
                 (asset_id, title, kind, format, filename, created_by, project_id,
-                 summary, added_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 mission_id, summary, added_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 asset.asset_id,
@@ -123,6 +130,7 @@ class DesignAssetStore:
                 asset.filename,
                 asset.created_by,
                 asset.project_id,
+                asset.mission_id,
                 asset.summary,
                 asset.added_at.isoformat() if asset.added_at else None,
             ),
@@ -142,6 +150,7 @@ class DesignAssetStore:
             filename=row["filename"],
             created_by=row["created_by"] or "local",
             project_id=row["project_id"],
+            mission_id=(row["mission_id"] or ""),
             summary=row["summary"] or "",
             added_at=datetime.fromisoformat(added) if added else None,
         )
@@ -158,13 +167,27 @@ class DesignAssetStore:
         if kind:
             clauses.append("kind = ?")
             params.append(kind)
-
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         rows = self.db.query(
             f"SELECT * FROM design_assets{where} ORDER BY added_at DESC LIMIT ?",
             tuple(params),
         )
+        return [self._row_to_asset(r) for r in rows]
+
+    def for_mission(self, mission_id: str, limit: int = 100) -> List[DesignAsset]:
+        """Every artifact one mission produced, newest first.
+
+        The question this answers -- "what did that work actually produce" -- is
+        not the same as "what is in this project": a project accumulates
+        artifacts from many missions, and a mission's outputs are the evidence
+        its own receipt should be able to name.
+        """
+        if not str(mission_id or "").strip():
+            return []
+        rows = self.db.query(
+            "SELECT * FROM design_assets WHERE mission_id = ? "
+            "ORDER BY added_at DESC LIMIT ?", (str(mission_id), limit))
         return [self._row_to_asset(r) for r in rows]
 
     def path_of(self, asset: DesignAsset) -> Optional[Path]:

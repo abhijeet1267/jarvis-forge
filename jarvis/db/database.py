@@ -283,6 +283,10 @@ CREATE TABLE IF NOT EXISTS design_assets (
     filename   TEXT NOT NULL,
     created_by TEXT DEFAULT 'local',
     project_id TEXT,
+    -- The mission that produced this artifact, when one did. Without it an
+    -- artifact could be listed but not traced back to the work that made it,
+    -- so "what did that mission produce" had no answer.
+    mission_id TEXT DEFAULT '',
     summary    TEXT DEFAULT '',
     added_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -669,6 +673,12 @@ class Database:
             "missions": {
                 "plan_revision": "INTEGER DEFAULT 0",
                 "intent": "TEXT DEFAULT ''",
+            },
+            # The mission that produced an artifact. An artifact could be listed
+            # but not traced back to the work that made it, so "what did that
+            # mission produce" had no answer beyond guessing from the title.
+            "design_assets": {
+                "mission_id": "TEXT DEFAULT ''",
             },
         }
         for table, columns in additions.items():
