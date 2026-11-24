@@ -101,3 +101,25 @@ def test_an_older_database_without_the_column_still_opens(tmp_path, monkeypatch)
     stored = database.query(
         "SELECT mission_id FROM design_assets WHERE asset_id = 'OLD-1'")
     assert dict(stored[0])["mission_id"] == ""
+
+def test_the_route_can_filter_by_mission():
+    """"What did that mission produce" is not "what is in this project".
+
+    A project accumulates artifacts from many missions; a mission's own outputs
+    are the evidence its receipt should name. The store already knew this
+    (`for_mission`); the route only exposed `project_id`, so the native Mission
+    Control panel had no way to ask.
+    """
+    import inspect
+
+    from jarvis.api.app import app as fastapi_app
+
+    route = next(r for r in fastapi_app.routes
+                 if getattr(r, "path", "") == "/design/assets"
+                 and "GET" in getattr(r, "methods", set()))
+    source = inspect.getsource(route.endpoint)
+
+    assert "mission_id" in inspect.signature(route.endpoint).parameters
+    assert "for_mission" in source, (
+        "the route must use the store's own mission query rather than filtering "
+        "in the handler")

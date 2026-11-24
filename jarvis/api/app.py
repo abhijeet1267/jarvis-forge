@@ -6280,13 +6280,25 @@ def _design_store():
 
 @app.get("/design/assets")
 async def design_assets(
-    project_id: str = Query(""), kind: str = Query(""), _: None = Protected
+    project_id: str = Query(""), kind: str = Query(""), mission_id: str = Query(""),
+    _: None = Protected,
 ) -> Dict[str, Any]:
-    """List generated design assets."""
+    """List generated design assets.
+
+    ``mission_id`` answers "what did that mission produce", which is a different
+    question from "what is in this project": a project accumulates artifacts from
+    many missions, and a mission's own outputs are the evidence its receipt
+    should be able to name. The store already knew how (`for_mission`); the route
+    simply never asked it.
+    """
     store = _design_store()
+    if mission_id:
+        assets = store.for_mission(mission_id)
+    else:
+        assets = store.all(project_id=project_id or None, kind=kind or None)
     return {
         "stats": store.stats(),
-        "assets": [a.as_dict() for a in store.all(project_id=project_id or None, kind=kind or None)],
+        "assets": [a.as_dict() for a in assets],
     }
 
 

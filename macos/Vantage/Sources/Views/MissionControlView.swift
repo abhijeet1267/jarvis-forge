@@ -37,6 +37,10 @@ struct MissionControlView: View {
     @State private var creating = false
     @State private var acting: String?
     @State private var runNote: String?
+    /// Artifacts this mission produced, and which mission they were read for.
+    @State private var missionArtifactsList: [APIModels.DesignAsset] = []
+    @State private var missionArtifactsLoadedFor: String?
+    @State private var missionArtifactsError: String?
 
     private let api = APIClient.shared
 
@@ -73,6 +77,7 @@ struct MissionControlView: View {
                                     // would attribute evidence to the wrong
                                     // mission. loadProof clears it as well.
                                     Task { await loadProof(mission.mission_id) }
+                                    Task { await loadMissionArtifacts(mission.mission_id) }
                                 }
                         }
                     }
@@ -84,6 +89,7 @@ struct MissionControlView: View {
                                    receipt: receipt, receiptError: receiptError,
                                    receiptLoading: receiptLoading,
                                    loadReceipt: { await loadReceipt(mission.mission_id) })
+                    missionArtifacts(mission)
                 }
             }
             .padding(V.Space.gutter)
@@ -392,6 +398,66 @@ struct MissionControlView: View {
             }
         }
         return nil
+    }
+
+    /// What this mission actually produced.
+    ///
+    /// Read from `/design/assets?mission_id=`, which is the store's own
+    /// `for_mission` query -- a different question from "what is in this
+    /// project", because a project accumulates artifacts from many missions.
+    ///
+    /// Nothing is shown until the read succeeds. An empty section after a failed
+    /// read would say "this mission produced nothing", which is a claim the
+    /// backend never made.
+    @ViewBuilder
+    private func missionArtifacts(_ mission: APIModels.Mission) -> some View {
+        if missionArtifactsLoadedFor == mission.mission_id {
+            if let error = missionArtifactsError {
+                Notice(kind: .error, message: error, actionTitle: "Retry") {
+                    Task { await loadMissionArtifacts(mission.mission_id) }
+                }
+            } else if !missionArtifactsList.isEmpty {
+                VStack(alignment: .leading, spacing: V.Space.s) {
+                    SectionHeader("Produced by this mission")
+                    ForEach(missionArtifactsList) { asset in
+                        HStack(alignment: .top, spacing: V.Space.s) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(asset.title).font(V.Font.body)
+                                    .foregroundColor(V.text)
+                                HStack(spacing: V.Space.xs) {
+                                    Text(asset.kind).font(V.Font.caption)
+                                        .foregroundColor(V.textSecondary)
+                                    Text("·").foregroundColor(V.textTertiary)
+                                    Text(asset.filename).font(V.Font.mono)
+                                        .foregroundColor(V.textTertiary)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadMissionArtifacts(_ missionID: String) async {
+        do {
+            let reply: APIModels.DesignAssetList = try await api.get(
+                "/design/assets?mission_id=\(missionID)")
+            // Guard against a late response for a mission the person already
+            // moved off: attributing artifacts to the wrong mission is exactly
+            // the confusion this panel exists to remove.
+            guard selected?.mission_id == missionID else { return }
+            missionArtifactsList = reply.assets
+            missionArtifactsLoadedFor = missionID
+            missionArtifactsError = nil
+        } catch {
+            guard selected?.mission_id == missionID else { return }
+            missionArtifactsList = []
+            missionArtifactsLoadedFor = missionID
+            missionArtifactsError = error.localizedDescription
+        }
     }
 
     // MARK: - Composer
