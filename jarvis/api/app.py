@@ -563,6 +563,11 @@ async def require_auth(request: Request) -> None:
         # token, and a caller cannot present a token it does not hold. A digest,
         # not the token itself, so this value is safe to log or return.
         request.state.auth_scope = "session:" + _token_digest(presented)
+        # The surface this credential belongs to, so a route can refuse a narrow
+        # surface approving its own request without re-reading the token (which
+        # it no longer holds). Empty for the master token below: the local
+        # operator is not a handset.
+        request.state.auth_surface = surface or ""
         return
 
     if not get_token_store().verify(presented):
@@ -572,6 +577,7 @@ async def require_auth(request: Request) -> None:
     # The master token: the local operator. One identity, whichever route it
     # reaches, so its idempotency scope is stable across surfaces.
     request.state.auth_scope = "master:" + _token_digest(presented)
+    request.state.auth_surface = "master"
 
 
 def _token_digest(token: str) -> str:
@@ -5853,7 +5859,7 @@ async def workspaces_propose(
 
 @app.post("/workspaces/{workspace_id}/propose-fix")
 async def workspaces_propose_fix(
-    workspace_id: str, body: dict = Body(None), _: None = Protected
+    workspace_id: str, request: Request, body: dict = Body(None), _: None = Protected
 ) -> Dict[str, Any]:
     """Ask the configured model provider for a fix and return its diff.
 
@@ -5920,6 +5926,11 @@ async def workspaces_propose_fix(
         diff=str(output.get("diff") or ""),
         requester=str(body.get("requester") or ""),
         session_id=str(body.get("session_id") or ""),
+        # The identity the backend verified, not one the caller claimed. This is
+        # what the self-approval rule compares at decide time; a body field
+        # would agree with itself.
+        requester_scope=str(getattr(request.state, "auth_scope", "") or ""),
+        requester_surface=str(getattr(request.state, "auth_surface", "") or ""),
         expected_source_hash=expected,
     )
     payload = dict(output)
@@ -6092,8 +6103,8 @@ async def workspaces_apply_fix(
 
 @app.post("/workspaces/{workspace_id}/proposals/{proposal_id}/decision")
 async def decide_coding_proposal(
-    workspace_id: str, proposal_id: str, body: dict = Body(None),
-    _: None = SameOriginProtected,
+    workspace_id: str, proposal_id: str, request: Request,
+    body: dict = Body(None), _: None = SameOriginProtected,
 ) -> Dict[str, Any]:
     """Record a reviewer's approve/reject for one proposal, on the server.
 
@@ -6117,9 +6128,39 @@ async def decide_coding_proposal(
     if proposal_store.is_expired(proposal) and proposal.status == proposal_store.CREATED:
         raise HTTPException(status_code=409, detail="that proposal has expired")
 
+    # A *narrow* surface may not approve a proposal it raised itself.
+    #
+    # This is the same rule the confirmation path uses, and it is deliberately
+    # not stricter. A local operator -- the master token, the CLI, the dashboard
+    # -- raising a proposal and then reviewing it is the primary way the product
+    # is meant to be used, and refusing that would break the workflow rather
+    # than protect it. What must not happen is a handset approving work it asked
+    # for, which is the case this and the confirmation guard both exist for.
+    #
+    # The comparison is on surfaces recorded from the authenticated session, not
+    # on `requester`/`reviewer`, which are request-body fields the caller fills
+    # in and which would therefore agree with themselves.
+    approver_surface = str(getattr(request.state, "auth_surface", "") or "")
+    if (decision == "approve"
+            and approver_surface in NARROW_SURFACES
+            and proposal.requester_surface in NARROW_SURFACES):
+        get_core().audit.record(
+            intent="coding.proposal_decision",
+            tool="apply_code_change",
+            target=proposal.target_path,
+            risk="external",
+            result="denied",
+            detail={"proposal_id": proposal_id,
+                    "reason": "self-approval prohibited"},
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=("A phone cannot approve a fix it asked for. Open the proposal "
+                    "on the laptop and review it there."))
+
     decided = proposal_store.decide(
         proposal_id, approve=(decision == "approve"),
-        decided_by=str(body.get("reviewer") or ""))
+        decided_by=str(body.get("reviewer") or "") or approver_surface)
     if decided is None:
         raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
     return {"ok": True, "proposal": decided.public()}

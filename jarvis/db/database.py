@@ -680,6 +680,17 @@ class Database:
             "design_assets": {
                 "mission_id": "TEXT DEFAULT ''",
             },
+            # The authenticated identity that raised a coding proposal, taken
+            # from the credential the backend verified -- never from a body
+            # field. `requester` cannot be used for the self-approval rule
+            # because the caller supplies it, so a comparison against
+            # `decided_by` (also caller-supplied) would agree whenever the same
+            # caller sent both. Empty means the row predates this column, and a
+            # proposal with no recorded scope is not judged rather than assumed.
+            "coding_proposals": {
+                "requester_scope": "TEXT DEFAULT ''",
+                "requester_surface": "TEXT DEFAULT ''",
+            },
         }
         for table, columns in additions.items():
             try:

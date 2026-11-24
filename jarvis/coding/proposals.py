@@ -88,6 +88,16 @@ class Proposal:
     expected_source_hash: str
     requester: str
     session_id: str
+    #: The authenticated identity the backend verified when the proposal was
+    #: raised -- `auth_scope`, derived from the credential, never from a body
+    #: field. This is what the self-approval rule compares; `requester` cannot
+    #: be used because the caller supplies it, so two caller-supplied strings
+    #: would agree whenever the same caller sent both.
+    requester_scope: str
+    #: Which surface raised it (`phone`, `dashboard`, ...), recorded from the
+    #: authenticated session so the self-approval rule can ask "was this raised
+    #: on a handset" without re-deriving it from a token that is gone by then.
+    requester_surface: str
     status: str
     created_at: str
     expires_at: str
@@ -123,6 +133,19 @@ class Proposal:
         }
 
 
+def _column(row: Any, name: str, default: Any = "") -> Any:
+    """One column from a row, or `default` when the row predates it.
+
+    `sqlite3.Row` raises on a missing key rather than returning None, and a
+    proposal written before a column existed must still load -- a migration
+    that only affects new rows cannot be allowed to break reading old ones.
+    """
+    try:
+        value = row[name]
+    except (IndexError, KeyError):
+        return default
+    return default if value is None else value
+
 def _row_to_proposal(row: Any) -> Proposal:
     return Proposal(
         proposal_id=row["proposal_id"],
@@ -135,6 +158,8 @@ def _row_to_proposal(row: Any) -> Proposal:
         expected_source_hash=row["expected_source_hash"],
         requester=row["requester"],
         session_id=row["session_id"],
+        requester_scope=_column(row, "requester_scope"),
+        requester_surface=_column(row, "requester_surface"),
         status=row["status"],
         created_at=row["created_at"],
         expires_at=row["expires_at"],
@@ -150,7 +175,8 @@ def _row_to_proposal(row: Any) -> Proposal:
 
 
 def create(*, workspace_id: str, target_path: str, old: str, new: str, diff: str = "",
-           requester: str = "", session_id: str = "",
+           requester: str = "", session_id: str = "", requester_scope: str = "",
+           requester_surface: str = "",
            expected_source_hash: str = "",
            ttl_minutes: int = DEFAULT_TTL_MINUTES) -> Proposal:
     """Record a proposal the server just produced. The patch is fixed here."""
@@ -172,6 +198,8 @@ def create(*, workspace_id: str, target_path: str, old: str, new: str, diff: str
         expected_source_hash=expected_source_hash,
         requester=requester,
         session_id=session_id,
+        requester_scope=str(requester_scope or ""),
+        requester_surface=str(requester_surface or ""),
         status=CREATED,
         created_at=_iso(now),
         expires_at=_iso(now + timedelta(minutes=max(1, int(ttl_minutes)))),
@@ -181,14 +209,14 @@ def create(*, workspace_id: str, target_path: str, old: str, new: str, diff: str
     get_db().execute(
         """INSERT INTO coding_proposals (
                proposal_id, workspace_id, target_path, old_text, new_text, diff_text,
-               proposal_digest, expected_source_hash, requester, session_id, status,
-               created_at, expires_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               proposal_digest, expected_source_hash, requester, session_id,
+               requester_scope, requester_surface, status, created_at, expires_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (proposal.proposal_id, proposal.workspace_id, proposal.target_path,
          proposal.old_text, proposal.new_text, proposal.diff_text,
          proposal.proposal_digest, proposal.expected_source_hash, proposal.requester,
-         proposal.session_id, proposal.status, proposal.created_at,
-         proposal.expires_at),
+         proposal.session_id, proposal.requester_scope, proposal.requester_surface,
+         proposal.status, proposal.created_at, proposal.expires_at),
     )
     return proposal
 

@@ -185,3 +185,113 @@ def test_decision_route_exists_and_is_same_origin_guarded():
     deps = [d.call.__name__ for d in dev.dependant.dependencies]
     assert "require_same_origin_auth" in deps, (
         f"recording an approval must be same-origin guarded; guards: {deps}")
+# -- a proposal cannot be approved by whoever raised it --------------------
+
+def test_the_authenticated_scope_is_recorded_at_creation(store):
+    """The identity comes from the verified credential, not a body field."""
+    owner = "master:" + "a" * 32
+
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester="alice", requester_scope=owner)
+
+    assert store.get(proposal.proposal_id).requester_scope == owner
+
+def test_a_proposal_with_no_scope_loads_for_old_rows(store):
+    """A row written before the column existed must still read back."""
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y")
+
+    assert store.get(proposal.proposal_id).requester_scope == ""
+
+def test_two_different_scopes_are_distinguishable(store):
+    """The guard is only meaningful if two actors really differ."""
+    owner = "master:" + "a" * 32
+    reviewer = "session:" + "b" * 32
+
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester_scope=owner)
+
+    assert store.get(proposal.proposal_id).requester_scope != reviewer
+
+def _request(surface: str = "master", scope: str = "master:" + "a" * 32):
+    """A stand-in for the Request the auth dependency annotated."""
+    import types
+
+    request = types.SimpleNamespace()
+    request.state = types.SimpleNamespace(auth_scope=scope, auth_surface=surface)
+    return request
+
+def test_a_phone_cannot_approve_a_proposal_it_raised(store):
+    """The guard has to fire, not merely exist in the source.
+
+    Surfaces are compared, not `requester`/`decided_by` -- those are request-body
+    fields the caller fills in, so they would agree with themselves.
+    """
+    import asyncio
+    import importlib
+
+    from fastapi import HTTPException
+
+    api = importlib.import_module("jarvis.api.app")
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester_scope="session:" + "a" * 32,
+                            requester_surface="phone")
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(api.decide_coding_proposal(
+            "WS-1", proposal.proposal_id, _request("phone", "session:" + "a" * 32),
+            {"decision": "approve"}, None))
+
+    assert refused.value.status_code == 403
+    assert "phone" in refused.value.detail
+    # A refused attempt is not a decision.
+    assert store.get(proposal.proposal_id).status == store.CREATED
+
+def test_the_local_operator_may_approve_their_own_proposal(store):
+    """Asking for a fix and reviewing it is the primary local workflow."""
+    import asyncio
+    import importlib
+
+    api = importlib.import_module("jarvis.api.app")
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester_scope="master:" + "a" * 32,
+                            requester_surface="master")
+
+    out = asyncio.run(api.decide_coding_proposal(
+        "WS-1", proposal.proposal_id, _request("master", "master:" + "a" * 32),
+        {"decision": "approve"}, None))
+
+    assert out["ok"] is True
+    assert out["proposal"]["status"] == store.APPROVED
+
+def test_a_proposal_raised_on_a_phone_can_be_approved_on_the_laptop(store):
+    import asyncio
+    import importlib
+
+    api = importlib.import_module("jarvis.api.app")
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester_scope="session:" + "a" * 32,
+                            requester_surface="phone")
+
+    out = asyncio.run(api.decide_coding_proposal(
+        "WS-1", proposal.proposal_id, _request("master", "master:" + "b" * 32),
+        {"decision": "approve"}, None))
+
+    assert out["ok"] is True
+    assert out["proposal"]["status"] == store.APPROVED
+
+def test_the_raiser_may_still_reject_their_own_proposal(store):
+    """A denial needs no separation; refusing it would trap the proposal."""
+    import asyncio
+    import importlib
+
+    api = importlib.import_module("jarvis.api.app")
+    proposal = store.create(workspace_id="WS-1", target_path="a.py", old="x", new="y",
+                            requester_scope="session:" + "a" * 32,
+                            requester_surface="phone")
+
+    out = asyncio.run(api.decide_coding_proposal(
+        "WS-1", proposal.proposal_id, _request("phone", "session:" + "a" * 32),
+        {"decision": "reject"}, None))
+
+    assert out["ok"] is True
+    assert out["proposal"]["status"] == store.REJECTED
