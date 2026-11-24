@@ -3259,3 +3259,60 @@ extension APIModels {
         }
     }
 }
+
+extension APIModels {
+
+    /// `GET /design/assets` — an artifact the backend actually stored.
+    ///
+    /// Every field mirrors `DesignAsset.as_dict()` one for one. The screen that
+    /// shows these must not invent an entry: an artifact is a file on disk with
+    /// a row pointing at it, and anything that cannot name its `filename` is not
+    /// one. `missionId` is empty for artifacts made outside a mission, which is
+    /// a normal state rather than a missing link.
+    struct DesignAsset: Codable, Identifiable {
+        let asset_id: String
+        let title: String
+        let kind: String
+        let format: String
+        let filename: String
+        let created_by: String
+        let project_id: String?
+        /// Absent in responses from a backend older than the column, so it is
+        /// optional rather than required — a decode failure would hide the whole
+        /// artifact list behind one missing key.
+        let mission_id: String?
+        let summary: String
+        let added_at: String?
+
+        var id: String { asset_id }
+
+        /// The mission that produced this, or nil. Empty and absent both mean
+        /// "no mission", and neither is an error.
+        var missionID: String? {
+            guard let value = mission_id, !value.isEmpty else { return nil }
+            return value
+        }
+
+        var projectID: String? {
+            guard let value = project_id, !value.isEmpty else { return nil }
+            return value
+        }
+    }
+
+    /// The counts `DesignAssetStore.stats()` returns. Typed rather than a free
+    /// dictionary because the shape is fixed and a wrong decode would blank the
+    /// whole list, not just the footer.
+    struct DesignAssetStats: Codable {
+        let assets: Int
+        let by_kind: [String: Int]?
+        let directory: String?
+    }
+
+    /// `GET /design/assets` envelope. `stats` is the backend's own count, kept
+    /// separate from `assets.count` so a paged list cannot be shown as the whole
+    /// library.
+    struct DesignAssetList: Codable {
+        let stats: DesignAssetStats?
+        let assets: [DesignAsset]
+    }
+}

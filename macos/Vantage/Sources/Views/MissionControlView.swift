@@ -182,6 +182,20 @@ struct MissionControlView: View {
                 case "running":
                     Text("This mission is running.").font(V.Font.caption)
                         .foregroundColor(V.textSecondary)
+                case "paused", "blocked", "recovering":
+                    // These are work that stopped, not work that finished. The
+                    // backend can resume all three (`POST /missions/{id}/resume`)
+                    // and used to be unable to -- `run()` moved to RUNNING only
+                    // from PLANNED and AWAITING_APPROVAL, so a resume ran the
+                    // steps and then died on the final transition. This screen
+                    // said "Nothing to do" for them, which was wrong twice over.
+                    //
+                    // Resuming runs the plan; it does not authorize it. Any step
+                    // that needs a person still parks, and this screen shows it.
+                    actionButton("Resume this mission",
+                                 busyKey: "resume:\(mission.mission_id)") {
+                        await resume(mission)
+                    }
                 default:
                     Text("Nothing to do: this mission is \(mission.state).")
                         .font(V.Font.caption).foregroundColor(V.textTertiary)
@@ -341,9 +355,35 @@ struct MissionControlView: View {
         }
     }
 
+    /// Resume a mission that stopped in a state it can be continued from.
+    ///
+    /// `POST /missions/{id}/resume` is the backend's own gated path: it refuses a
+    /// mission with no project link and a mission that already finished, and each
+    /// step still goes through the permission engine. This screen does not
+    /// re-implement any of that -- it reports what the backend answered, which is
+    /// why a mission needing approval comes back parked rather than done.
+    private func resume(_ mission: APIModels.Mission) async {
+        acting = "resume:\(mission.mission_id)"
+        runNote = nil
+        defer { acting = nil }
+        do {
+            let updated: APIModels.Mission = try await api.post(
+                "/missions/\(mission.mission_id)/resume",
+                body: nil,
+                as: APIModels.Mission.self)
+            runNote = "Resumed; now \(updated.state)."
+                + ((updated.reason ?? "").isEmpty ? "" : " \((updated.reason ?? ""))")
+            selected = updated
+            await load()
+        } catch {
+            // A refusal (a terminal mission, an unlinked one) is a real answer,
+            // not a fault: the backend says which it was.
+            runNote = error.localizedDescription
+        }
+    }
+
     /// The confirmation a parked step recorded, read from its detail line.
-    private func parkedConfirmation(_ mission: APIModels.Mission) -> String? {
-        for step in mission.steps ?? [] {
+    private func parkedConfirmation(_ mission: APIModels.Mission) -> String? {        for step in mission.steps ?? [] {
             guard let detail = step.detail else { continue }
             if let range = detail.range(of: "confirmation ") {
                 let rest = detail[range.upperBound...]

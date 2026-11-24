@@ -144,6 +144,7 @@ struct ContentView: View {
             case .command:      CommandCenterView(handoff: $handedOff)
             case .voiceOperator: VoiceOperatorV2View()
             case .research:      ResearchView()
+            case .artifacts:     ArtifactsView()
             case .codingWorkflow: CodingWorkflowHost(
                 loadAvailability: {
                     let a = try await APIClient.shared.codingAvailability()
@@ -249,7 +250,7 @@ private struct VantageSidebar: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
                     group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command, .voiceOperator, .codingWorkflow])
-                    group("Capture & Documents", [.capture, .documents, .research])
+                    group("Capture & Documents", [.capture, .documents, .research, .artifacts])
                     group("Connections", [.connections, .google, .mcp, .automation])
                     group("Mac", [.desktop, .desktopOperator, .reality, .control, .tower, .missions, .recovery, .flows, .studio, .shadow, .steer, .operator_])
                     group("Automate", [.skills, .evolution, .passports])
@@ -486,6 +487,11 @@ enum NavItem: String, Identifiable, CaseIterable {
     /// conversation; this is the screen that makes them visible and operable.
     case research
 
+    /// V32: what the work actually produced. The artifact store, its project
+    /// association and its mission link all existed in the backend with no way
+    /// to see them from this application.
+    case artifacts
+
     var id: String { rawValue }
 
     var title: String {
@@ -511,6 +517,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .planner: return "Planner"
         case .codingWorkflow: return "Coding"
         case .research: return "Research"
+        case .artifacts: return "Artifacts"
         case .operator_: return "Operator"
         case .control: return "Control Mac"
         case .workspaces: return "Workspaces"
@@ -566,6 +573,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .planner: return "calendar.day.timeline.left"
         case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
         case .research: return "books.vertical"
+        case .artifacts: return "square.stack.3d.up"
         case .operator_: return "rectangle.on.rectangle"
         case .control: return "slider.horizontal.3"
         case .workspaces: return "square.grid.2x2.fill"
