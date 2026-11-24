@@ -1477,15 +1477,60 @@ class RulePlanner:
             text,
         ) or re.search(r"\b(check|verify|see|confirm)\s+(?:if|whether)\b", text)
         if not exists_verb:
-            return None
+            # A person checking a file says "check <file> exists", without the
+            # "whether", and a recogniser may write "whether" as "weather" —
+            # measured 2026-11-24 on a real microphone recording: "check whether
+            # voice-test.txt exists" came back as "check weather voice - test.XT
+            # exists" and was answered "I understood the words but not the goal".
+            #
+            # The bare verb is not enough on its own: "check the weather" is not
+            # a file question. So this only opens the rule, and the noun tests
+            # below still have to find a file-shaped name before it can produce
+            # an action.
+            if re.search(r"\b(check|verify|confirm)\b", text):
+                exists_verb = True
+            else:
+                return None
 
         # The noun must be file-shaped: a filename token, or a file/folder word.
         # "does the backend exist" is a question about the system, not a file.
+        #
+        # The leading `/` is captured by its own alternative, not left to `\b`:
+        # a word boundary never matches between a space and `/`, so the earlier
+        # pattern started the match at `tmp/...` and silently dropped the root
+        # slash. That turned an absolute path into a relative one and reported
+        # a file that exists as missing (measured 2026-11-24).
         name = self._match(
             r"\b(?:does|do|is|are|did|check|verify|see|confirm)\b[^?]*?"
-            r"\b([\w.~/~-]+\.[a-z0-9]{2,5})\b", raw
+            r"(/?[\w.~/~-]+\.[a-z0-9]{2,5})\b", raw
         )
-        folder_word = self._match(r"\b(?:file|folder|directory)\b\s+([\w.~/~-]+)", raw)
+        folder_word = self._match(
+            r"\b(?:file|folder|directory)\b\s+(/?[\w.~/~-]+)", raw
+        )
+        if name is None:
+            # A filename dictated by a speech recogniser comes back as the words
+            # it sounds like: "voice-test.txt" is heard as "voice test dot txt",
+            # because a recogniser emits no punctuation. The literal-extension
+            # pattern above requires a real `.`, so every spoken file check
+            # reached nothing — measured 2026-11-24 against the candidate
+            # backend: the literal form answered "Yes — voice-test.txt exists",
+            # the spoken form answered "I understood the words but not the goal".
+            #
+            # Only a *known* extension word becomes the dot. Mapping an arbitrary
+            # trailing word would turn "does my report look right" into a
+            # filename, so the vocabulary is closed. The stem keeps the words the
+            # person said, joined by spaces: which separator the real file uses
+            # is not something the recogniser can tell us, and guessing a hyphen
+            # would answer "No" for a file that is really there. The tool
+            # resolves that ambiguity against the directory it can actually read.
+            spoken = re.search(
+                r"\b(?:if|whether|that)\s+(?:the\s+|a\s+|an\s+|my\s+)?([\w-]+(?:\s+[\w-]+)*)"
+                r"\s+(?:dot|point)\s+"
+                r"(txt|text|pdf|doc|docx|md|python|py|json|csv|xlsx?|png|jpe?g"
+                r"|gif|swift|sh|zip|html?)\b", raw, re.I
+            )
+            if spoken:
+                name = f"{spoken.group(1).strip()}.{spoken.group(2).lower()}"
         if name is None:
             name = folder_word
         if name is None:

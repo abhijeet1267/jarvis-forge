@@ -43,6 +43,65 @@ def test_intent_mapping(planner: RulePlanner, text: str, expected_tool: str) -> 
 
 
 @pytest.mark.parametrize(
+    "text,expected_path",
+    [
+        # A recogniser emits no punctuation, so a dictated filename arrives as
+        # the words it sounds like. Measured 2026-11-24: the literal form
+        # routed and answered, the spoken form reached no capability at all.
+        ("Jarvis, check whether voice test dot txt exists", "voice test.txt"),
+        ("check whether voice-test.txt exists", "voice-test.txt"),
+        ("check if the report dot pdf exists", "report.pdf"),
+    ],
+)
+def test_a_dictated_filename_reaches_the_file_check(
+    planner: RulePlanner, text: str, expected_path: str
+) -> None:
+    plan = planner.parse(text)
+    assert first_tool(plan) == "check_path_exists", f"{text!r} was not routed"
+    assert plan.actions[0].params.get("path") == expected_path
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # An extension word is the only thing that may become a dot. A sentence
+        # with no file-shaped noun is a question about the system, not a file.
+        "does my report look right",
+        "check whether the backend exists",
+        "does the scheduler work",
+        # The direct form opens the rule on the bare verb, so a sentence that
+        # merely says "check" must still reach nothing when it names no file.
+        "check the weather",
+        "what's the weather",
+        "check my battery",
+    ],
+)
+def test_a_sentence_without_a_file_is_not_a_file_check(
+    planner: RulePlanner, text: str
+) -> None:
+    assert first_tool(planner.parse(text)) != "check_path_exists"
+
+
+@pytest.mark.parametrize(
+    "text,expected_path",
+    [
+        # Dictation drops "whether" (and often writes it as "weather"), so the
+        # spoken sentence is "check <file> exists". Measured 2026-11-24: this
+        # form reached nothing while "check whether <file> exists" routed.
+        ("Jarvis check voice-test.txt exists", "voice-test.txt"),
+        ("check weather voice-test.txt exists", "voice-test.txt"),
+    ],
+)
+def test_a_direct_check_statement_reaches_the_file_check(
+    planner: RulePlanner, text: str, expected_path: str
+) -> None:
+    plan = planner.parse(text)
+    assert first_tool(plan) == "check_path_exists", f"{text!r} was not routed"
+    assert plan.actions[0].params.get("path") == expected_path
+
+
+
+@pytest.mark.parametrize(
     "text,expected_title",
     [
         ('save the paper "Attention Is All You Need" to my library', "Attention Is All You Need"),

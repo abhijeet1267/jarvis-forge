@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import time
 import zipfile
@@ -49,7 +50,20 @@ MAX_READ_EXCERPT = 1200
 
 
 def _resolve(path: str) -> Path:
-    return Path(os.path.expanduser(path)).resolve()
+    """Resolve a caller-supplied path against the home folder.
+
+    An absolute path is taken as-is. A relative one is anchored to home, not
+    to the process working directory: the backend runs out of the app bundle,
+    so `Path.resolve()` turned "Documents/notes.txt" into
+    `Vantage.app/Contents/Resources/Documents/notes.txt` and reported files
+    that exist as missing. Measured 2026-11-24 with
+    "check whether /tmp/x/voice-test.txt exists".
+    """
+    expanded = os.path.expanduser(path)
+    target = Path(expanded)
+    if not target.is_absolute():
+        target = Path.home() / target
+    return target.resolve()
 
 
 def _guard(path: Path) -> Optional[str]:
@@ -319,6 +333,32 @@ def _rank(paths: List[Path], query: str, sort: str = "relevance") -> List[Dict[s
     return [info for _score, info in scored]
 
 
+def _sibling_spelling(target: Path) -> Optional[Path]:
+    """The one file in ``target.parent`` whose name is ``target.name`` up to separators.
+
+    Dictation emits no hyphens or underscores, so a request for "voice-test.txt"
+    can arrive as "voice test.txt". Comparing the words with every separator
+    removed makes the two spellings equal without treating two genuinely
+    different files as one. Ambiguity is not resolved here: two candidates mean
+    the person's intent is unknown, and the caller still sees its own name.
+    """
+    parent = target.parent
+    if not parent.is_dir():
+        return None
+
+    def flat(name: str) -> str:
+        return re.sub(r"[\s._-]+", "", name).lower()
+
+    wanted = flat(target.name)
+    if not wanted:
+        return None
+    try:
+        matches = [child for child in parent.iterdir() if flat(child.name) == wanted]
+    except OSError:
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
 async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "") -> Any:
     """Answer "does <file> exist?" about one named path.
 
@@ -348,6 +388,17 @@ async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "
     guard = _guard(target)
     if guard:
         return fail("check_path_exists", guard, device=ctx.device_id)
+
+    if not target.exists():
+        # A dictated filename carries no punctuation, so "voice-test.txt" arrives
+        # as "voice test.txt" and the exact path is missing even though the file
+        # is there. Only a name whose words match a single sibling exactly is
+        # accepted, and the answer says which spelling was found — answering
+        # "No" to a file that exists is the one outcome this tool may not
+        # produce.
+        sibling = _sibling_spelling(target)
+        if sibling is not None:
+            target = sibling
 
     if target.exists():
         info = _file_info(target)

@@ -277,6 +277,13 @@ async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
                 device=ctx.device_id,
             )
 
+    # Half of "I opened it" is knowing whether it was open beforehand. Without
+    # this snapshot, `open -a` on an app that is already running still exits 0
+    # and the process table still shows it, so the reply said "is open" for a
+    # launch that changed nothing visible. Measured 2026-11-24: "open browser"
+    # answered "Google Chrome is open" while Chrome had been up for an hour.
+    was_running = folder is None and await _process_observed(target, ctx.platform)
+
     # The editor stays open, so this must not wait on it; whether the folder actually
     # opened is decided below, by reading the editor's own record.
     code, _out, err = await run_command(argv, detach=True)
@@ -297,6 +304,22 @@ async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
                 break
             await asyncio.sleep(LAUNCH_OBSERVATION_INTERVAL_S)
 
+        if was_running:
+            # "open" for an app that is already open means "show it to me". The
+            # honest answer is what focus_app can prove (it reads the frontmost
+            # application back), not a claim that something was launched.
+            focus = await focus_app(ctx, app=spec.key)
+            summary = (getattr(focus, "summary", None)
+                       or f"{spec.display_name} was already running; I asked for it to come forward.")
+            return ok("open_application",
+                f"{spec.display_name} was already open. {summary}",
+                device=ctx.device_id,
+                app_key=spec.key,
+                display_name=spec.display_name,
+                already_running=True,
+                verified=bool(getattr(focus, "ok", False)),
+                risk=int(RiskLevel.LOW),
+            )
         if observed:
             return ok("open_application",
                 f"{spec.display_name} is open on your {ctx.platform} machine.",
