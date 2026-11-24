@@ -132,10 +132,72 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
         [line.strip() for line in log_out.splitlines() if line.strip()] if log_code == 0 else []
     )
 
+    # Durable mission state outranks the git heuristic. A `git log` tells you
+    # what was committed; it says nothing about work that was started and left
+    # unfinished, which is the thing "continue my project" is actually asking
+    # about — measured 2026-11-24: this tool answered every "continue" with a
+    # commit summary and never looked at a parked mission.
+    #
+    # Missions do not record a workspace id (the orchestrator creates them with
+    # `scope={}`), so the join is the project path appearing in the mission's
+    # own request text. That is a weaker join than a foreign key and is treated
+    # as evidence to show, never as an order to act: a mission that merely
+    # mentions this folder is worth surfacing, and the person decides.
+    unfinished: List[dict] = []
+    try:
+        from ..core.missions import _from_row
+        from ..db.database import get_db
+
+        # `incomplete_missions` answers a different question: what a relaunch
+        # should surface. It excludes DRAFT (never started) and
+        # PARTIALLY_COMPLETED (terminal, so "finished" to the state machine).
+        # Both are exactly what "continue my project" means — a draft was never
+        # run, and a partially-completed mission is the classic half-finished
+        # work. Measured 2026-11-24: a draft mission for this project was
+        # invisible to this tool.
+        RESUMABLE = ("draft", "planned", "running", "verifying", "paused",
+                     "awaiting_approval", "blocked", "recovering",
+                     "partially_completed", "failed")
+        placeholders = ", ".join("?" for _ in RESUMABLE)
+        rows = get_db().query(
+            f"SELECT * FROM missions WHERE state IN ({placeholders}) "
+            "ORDER BY updated_at DESC LIMIT 25", RESUMABLE)
+        missions = [_from_row(r) for r in rows] if rows else []
+
+        root_l = root.lower()
+        for mission in missions:
+            request_text = str(getattr(mission, "request", "") or "")
+            if root_l and root_l not in request_text.lower():
+                continue
+            open_steps = [
+                {"title": s.title, "tool": s.tool, "status": s.status}
+                for s in getattr(mission, "steps", [])
+                if getattr(s, "status", "") in ("pending", "running", "failed")
+            ]
+            state = mission.state.value if hasattr(mission.state, "value") else str(mission.state)
+            unfinished.append({
+                "mission_id": mission.mission_id,
+                "state": state,
+                "request": request_text[:200],
+                "reason": str(getattr(mission, "reason", "") or "")[:160],
+                "open_steps": open_steps[:6],
+            })
+    except Exception:
+        # Mission state is an enhancement to the answer, never a reason for the
+        # tool to fail: a store that cannot be read must not hide the git facts.
+        unfinished = []
+
     if not git_installed:
         next_step = (
             "git is not installed here, so the history cannot be read — "
             "explore the project files directly."
+        )
+    elif unfinished:
+        first = unfinished[0]
+        open_titles = ", ".join(s["title"] for s in first["open_steps"][:3]) or "no named step"
+        next_step = (
+            f"Resume the unfinished mission {first['mission_id']} "
+            f"({first['state']}): {open_titles}."
         )
     elif changed_files:
         next_step = f"{len(changed_files)} uncommitted change(s) — review them before continuing."
@@ -146,14 +208,17 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
     else:
         next_step = "This folder is not a git repository — open it in the Coding Agent to see what is inside."
 
-    if recent_commits:
-        history = f"last commit {recent_commits[0]!r}"
+    if unfinished:
+        history_note = (f"{len(unfinished)} unfinished mission(s); "
+                        + (f"last commit {recent_commits[0]!r}" if recent_commits else "no commits yet"))
+    elif recent_commits:
+        history_note = f"last commit {recent_commits[0]!r}"
     elif is_git_repo:
-        history = "no commits yet"
+        history_note = "no commits yet"
     else:
-        history = "no git history"
+        history_note = "no git history"
     message = (
-        f"{display} at {root}: {len(changed_files)} uncommitted change(s), {history}. "
+        f"{display} at {root}: {len(changed_files)} uncommitted change(s), {history_note}. "
         f"Next: {next_step}"
     )
     return ok(
@@ -168,6 +233,7 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
         recent_commits=recent_commits,
         changed_count=len(changed_files),
         changed_files=changed_files,
+        unfinished_missions=unfinished,
         next_step=next_step,
     )
 
