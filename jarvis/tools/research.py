@@ -624,7 +624,13 @@ SPECS = [
             description=("Save a brief from the stored papers, built only from "
                          "their own metadata -- it invents no citations."),
             agent="research",
-            risk=RiskLevel.READ,
+            # LOW, not READ: it writes a file. It is not EXTERNAL like
+            # `write_file` because the caller names no path -- the destination
+            # is the artifact store and the filename comes from `safe_filename`,
+            # so it cannot overwrite an unrelated file. That is the same shape
+            # as `add_paper`, which is LOW and needs no confirmation. Leaving it
+            # at READ claimed a mutation-free operation while persisting state.
+            risk=RiskLevel.LOW,
             allowed_devices=["laptop_main"],
             parameters={"project_id": "string", "title": "string"},
             tags=["research", "artifact", "write"],

@@ -80,3 +80,31 @@ def test_the_brief_invents_nothing(papers):
         assert paper.title in body
     # The declared limitation comes from the abstract, not from a model.
     assert "A limitation is latency." in body
+
+def test_the_brief_is_classified_as_a_write_not_a_read():
+    """It persists state, so READ would be a false claim.
+
+    READ means "no consequential mutation". The brief writes a file and a row.
+    It is not EXTERNAL like `write_file` because the caller names no path -- the
+    destination is the artifact store and the filename is generated -- so it is
+    LOW, exactly like `add_paper`.
+    """
+    from jarvis.core.models import RiskLevel
+
+    spec = build_default_registry().get("write_research_brief")
+
+    assert int(spec.risk) == int(RiskLevel.LOW), (
+        "a tool that writes a file must not claim to be a read")
+    assert int(spec.risk) < int(RiskLevel.EXTERNAL), (
+        "the caller names no path, so it does not need write_file's tier")
+    assert spec.requires_confirmation is False, (
+        "it writes into its own store, like add_paper; adding a confirmation "
+        "would train people to click through them")
+
+def test_the_destination_is_not_caller_controlled():
+    """safe_filename strips any path the title might carry."""
+    from jarvis.design.assets import safe_filename
+
+    for hostile in ("../../etc/passwd", "/etc/passwd", "a/b/c"):
+        made = safe_filename(hostile, "md")
+        assert "/" not in made and ".." not in made, made
