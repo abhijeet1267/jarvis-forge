@@ -198,6 +198,35 @@ def parse_schedule(text: str, now: Optional[datetime] = None) -> Optional[Recurr
             return None
         return Recurrence(kind="interval", interval_minutes=minutes)
 
+    # --- once, an exact timestamp -----------------------------------------
+    # A programmatic caller (and anyone who copies a time out of their calendar)
+    # has an instant in mind, and the phrase-shaped parser refused it outright:
+    # "2026-11-24T01:17" came back "I could not understand the schedule". Only
+    # the two unambiguous ISO-8601 shapes are accepted here — a date alone is
+    # not a time, and a bare hour is deliberately ambiguous (see below).
+    exact = re.fullmatch(
+        r"\s*(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?"
+        r"(Z|[+-]\d{2}:?\d{2})?\s*", text)
+    if exact:
+        try:
+            at = datetime.fromisoformat(
+                f"{exact.group(1)}T{exact.group(2)}:{exact.group(3)}"
+                f":{exact.group(4) or '00'}"
+                + (exact.group(5) or "").replace("Z", "+00:00"))
+        except ValueError:
+            # A well-shaped string with an impossible date ("2026-02-30") is not
+            # understood, and must not fall through to the clock parser below,
+            # which would read "30" as a minute past some default hour.
+            return None
+        # A bare local timestamp is the common case (a person copying a clock
+        # time); an explicit offset is honoured as written.
+        at = at.replace(tzinfo=now.tzinfo) if at.tzinfo is None else at
+        if at <= now:
+            # A time already past cannot be "once at", and silently rolling it to
+            # tomorrow would fire the caller's job on the wrong day.
+            return None
+        return Recurrence(kind="once", at=at)
+
     # --- once, relative ("in 20 minutes", "in 2 hours") --------------------
     # The most common reminder shape, and the parser produced nothing for it, so
     # "remind me to stretch in 20 minutes" asked the person what they meant about
