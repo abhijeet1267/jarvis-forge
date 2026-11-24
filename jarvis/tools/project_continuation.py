@@ -167,7 +167,19 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
         root_l = root.lower()
         for mission in missions:
             request_text = str(getattr(mission, "request", "") or "")
-            if root_l and root_l not in request_text.lower():
+            scope = getattr(mission, "scope", {}) or {}
+            same_workspace = bool(scope.get("workspace_id")) and \
+                scope.get("workspace_id") == workspace.workspace_id
+            if same_workspace:
+                # An authoritative link recorded when the mission was created.
+                association = "workspace"
+            elif root_l and root_l in request_text.lower():
+                # A legacy mission that only mentions this project's path. Kept
+                # as a candidate, but marked unconfirmed: a string in a request
+                # is not an association, and a consequential resume must not be
+                # bound to another project's work on the strength of it.
+                association = "mentioned"
+            else:
                 continue
             open_steps = [
                 {"title": s.title, "tool": s.tool, "status": s.status}
@@ -180,8 +192,12 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
                 "state": state,
                 "request": request_text[:200],
                 "reason": str(getattr(mission, "reason", "") or "")[:160],
+                "association": association,
                 "open_steps": open_steps[:6],
             })
+        # An authoritative link outranks a text mention, so the suggested next
+        # step is taken from work this project actually owns.
+        unfinished.sort(key=lambda m: 0 if m["association"] == "workspace" else 1)
     except Exception:
         # Mission state is an enhancement to the answer, never a reason for the
         # tool to fail: a store that cannot be read must not hide the git facts.
@@ -195,10 +211,20 @@ async def project_continuation(ctx: ToolContext, project: str = "") -> Any:
     elif unfinished:
         first = unfinished[0]
         open_titles = ", ".join(s["title"] for s in first["open_steps"][:3]) or "no named step"
-        next_step = (
-            f"Resume the unfinished mission {first['mission_id']} "
-            f"({first['state']}): {open_titles}."
-        )
+        if first.get("association") == "workspace":
+            next_step = (
+                f"Resume the unfinished mission {first['mission_id']} "
+                f"({first['state']}): {open_titles}."
+            )
+        else:
+            # No recorded link: the mission was matched because it mentions this
+            # folder. Say so, and ask before resuming — a match in a sentence is
+            # not proof this project owns the work.
+            next_step = (
+                f"A mission mentions this project and is unfinished — {first['mission_id']} "
+                f"({first['state']}): {open_titles}. It is not linked to this project, "
+                "so confirm before resuming it."
+            )
     elif changed_files:
         next_step = f"{len(changed_files)} uncommitted change(s) — review them before continuing."
     elif recent_commits:

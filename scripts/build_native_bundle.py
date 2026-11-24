@@ -113,10 +113,32 @@ def write_plist(ver: str, rev: str) -> None:
     PLIST.write_bytes(plistlib.dumps(data))
 
 
+def working_tree_state() -> tuple[str, str]:
+    """Fingerprint what the build actually compiled, not just the commit.
+
+    A bundle stamped with a revision alone cannot be reproduced when the tree is
+    dirty: the last one compiled Swift changes that were never committed, and
+    nothing in the bundle said so. Returning both the cleanliness and a hash of
+    the uncommitted diff makes an irreproducible build visible instead of
+    silently claiming the commit's contents.
+    """
+    status = run(["git", "status", "--porcelain"], cwd=PROJECT_DIR).stdout.strip()
+    if not status:
+        return "clean", ""
+    import hashlib
+
+    diff = run(["git", "diff", "HEAD"], cwd=PROJECT_DIR).stdout
+    digest = hashlib.sha256(diff.encode("utf-8")).hexdigest()[:16]
+    return "dirty", digest
+
+
 def write_provenance(ver: str, rev: str) -> None:
     """Record what the bundle is, so the running app can report it honestly."""
-    (RESOURCES / "BUILD_PROVENANCE.txt").write_text(
-        f"version={ver}\nrevision={rev}\n", encoding="utf-8")
+    state, fingerprint = working_tree_state()
+    lines = [f"version={ver}", f"revision={rev}", f"working_tree={state}"]
+    if fingerprint:
+        lines.append(f"uncommitted_diff_sha256_16={fingerprint}")
+    (RESOURCES / "BUILD_PROVENANCE.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def write_version_module(ver: str, rev: str) -> None:

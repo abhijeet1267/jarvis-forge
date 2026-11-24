@@ -1434,9 +1434,42 @@ class JarvisCore:
         mission_id = ""
         if plan.actions:
             try:
+                # Bind the mission to the selected project durably.
+                #
+                # Missions used to be created with `scope={}`, so nothing
+                # recorded which project the work belonged to. "Continue my
+                # project" then had to guess by looking for the project path
+                # inside the mission's request text — a string match standing in
+                # for an association, and one that silently missed every
+                # mission whose request never named the path (measured
+                # 2026-11-24: a draft mission for the open project was
+                # invisible).
+                #
+                # The scope is the established field for "what this mission is
+                # allowed to touch", so the link lives there rather than in a
+                # new table. It is recorded only when exactly one project is
+                # open: with zero or several there is no single project the
+                # command can be said to belong to, and guessing one would
+                # attribute work to the wrong project.
+                mission_scope: Dict[str, Any] = {}
+                try:
+                    from ..coding.workspace import get_workspace_registry
+
+                    open_workspaces = get_workspace_registry().all()
+                    if len(open_workspaces) == 1:
+                        only = open_workspaces[0]
+                        mission_scope = {
+                            "workspace_id": only.workspace_id,
+                            "workspace_root": str(only.root) if only.root else "",
+                            "project": only.display,
+                        }
+                except Exception as exc:
+                    log.info(f"could not resolve the project for this mission: "
+                             f"{type(exc).__name__}: {str(exc)[:160]}")
+
                 mission = self.missions.create(
                     (request.text or "").strip() or "command",
-                    scope={}, conditions=[
+                    scope=mission_scope, conditions=[
                         {"condition_id": f"S{index + 1}",
                          "statement": f"{action.tool} on {action.device}",
                          "verifier": f"tool:{action.tool}"}

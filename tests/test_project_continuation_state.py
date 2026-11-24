@@ -37,24 +37,67 @@ def workspace_root(tmp_path):
     return root
 
 
-def test_a_draft_mission_is_surfaced_as_the_next_step(workspace_root) -> None:
+def test_a_linked_mission_is_resumed_without_a_warning(workspace_root) -> None:
+    """A mission created with this workspace in its scope is authoritative."""
+    from jarvis.core.missions import MissionService
+    from jarvis.db.database import get_db
+    from jarvis.coding.workspace import get_workspace_registry
+
+    ws = get_workspace_registry().all()[0]
+    mission = MissionService(get_db()).create(
+        request="finish the parser",
+        outcome="parser finished",
+        scope={"workspace_id": ws.workspace_id, "workspace_root": str(workspace_root),
+               "project": ws.display},
+        steps=[{"title": "Add the tokenizer", "tool": "apply_code_change"}],
+    )
+
+    result = asyncio.run(project_continuation(ToolContext(device_id="t"), project=""))
+
+    entry = next(m for m in result.output["unfinished_missions"]
+                 if m["mission_id"] == mission.mission_id)
+    assert entry["association"] == "workspace"
+    assert "Resume the unfinished mission" in result.output["next_step"]
+    assert "confirm before resuming" not in result.output["next_step"]
+
+
+def test_a_mission_that_only_mentions_the_path_is_flagged_unconfirmed(workspace_root) -> None:
+    """A path inside the request text is evidence, not an association.
+
+    Legacy missions carry no workspace link, so they are surfaced with the
+    uncertainty stated rather than silently treated as this project's work.
+    """
     from jarvis.core.missions import MissionService
     from jarvis.db.database import get_db
 
     mission = MissionService(get_db()).create(
         request=f"Continue work in {workspace_root}: finish the parser",
-        outcome="parser finished",
-        steps=[{"title": "Add the tokenizer", "tool": "apply_code_change"},
-               {"title": "Test it", "tool": "check_path_exists"}],
+        steps=[{"title": "Add the tokenizer", "tool": "apply_code_change"}],
     )
 
     result = asyncio.run(project_continuation(ToolContext(device_id="t"), project=""))
+    entry = next(m for m in result.output["unfinished_missions"]
+                 if m["mission_id"] == mission.mission_id)
+    assert entry["association"] == "mentioned"
+    assert "confirm before resuming" in result.output["next_step"]
 
-    ids = [m["mission_id"] for m in result.output["unfinished_missions"]]
-    assert mission.mission_id in ids, (
-        "a draft mission for this project was not surfaced as unfinished work")
-    assert "Resume the unfinished mission" in result.output["next_step"]
-    assert "Add the tokenizer" in result.output["next_step"]
+
+def test_a_linked_mission_outranks_a_merely_mentioned_one(workspace_root) -> None:
+    from jarvis.core.missions import MissionService
+    from jarvis.db.database import get_db
+    from jarvis.coding.workspace import get_workspace_registry
+
+    ws = get_workspace_registry().all()[0]
+    svc = MissionService(get_db())
+    svc.create(request=f"Continue work in {workspace_root}: legacy",
+               steps=[{"title": "Legacy step", "tool": "apply_code_change"}])
+    linked = svc.create(request="an unrelated sentence",
+                        scope={"workspace_id": ws.workspace_id},
+                        steps=[{"title": "Owned step", "tool": "apply_code_change"}])
+
+    result = asyncio.run(project_continuation(ToolContext(device_id="t"), project=""))
+    assert result.output["unfinished_missions"][0]["mission_id"] == linked.mission_id
+    assert "Owned step" in result.output["next_step"]
 
 
 def test_a_mission_for_another_project_is_not_offered(workspace_root) -> None:
