@@ -198,3 +198,46 @@ def test_a_verifying_mission_is_not_silently_resumed(tmp_path):
     assert resumed.state in (MissionState("completed").value,
                              MissionState("partially_completed").value,
                              MissionState("failed").value), resumed.state
+# -- the route the native app can actually reach ---------------------------
+
+def _resume_endpoint():
+    import importlib
+
+    from jarvis.api import missions_routes
+
+    router = missions_routes.build_router(lambda: None)
+    route = next((r for r in router.routes
+                  if getattr(r, "path", "") == "/missions/{mission_id}/resume"), None)
+    assert route is not None, (
+        "no resume route: the gated tool existed but nothing could reach it")
+    return route.endpoint
+
+def test_the_resume_route_exists_and_delegates_to_the_gated_tool():
+    """A capability nothing can call is not a capability."""
+    import inspect
+
+    source = inspect.getsource(_resume_endpoint())
+
+    assert "resume_project_mission" in source, (
+        "the route must go through the gated tool, not a second execution path")
+
+def test_the_route_resumes_a_paused_mission(core, project):
+    mission_id = _mission(core, project.workspace_id)
+    core.missions.transition(mission_id, MissionState("paused"), actor="test")
+
+    out = asyncio.run(_resume_endpoint()(mission_id, None))
+
+    assert out["ok"] is True
+    # The step needs a person; resuming runs the plan, it does not authorize it.
+    assert out["mission"]["state"] == MissionState("awaiting_approval").value
+
+def test_the_route_refuses_a_mission_with_no_project(core, project):
+    from fastapi import HTTPException
+
+    mission_id = _mission(core, workspace_id="")
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(_resume_endpoint()(mission_id, None))
+
+    assert refused.value.status_code == 409
+    assert "not linked" in str(refused.value.detail)

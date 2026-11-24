@@ -482,6 +482,42 @@ def build_router(require_auth) -> APIRouter:
                           actor="user")
         return _dump(service.get(mission_id))
 
+    @router.post("/{mission_id}/resume")
+    async def resume_mission(mission_id: str,
+                             body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Resume one mission from whatever state it stopped in.
+
+        Distinct from `/run`, which executes a plan from a runnable state.
+        A mission can stop `paused`, `blocked` or `recovering` -- the states
+        `project_continuation` reports as resumable -- and `run()` could not
+        legally leave any of them until this campaign: it moved to RUNNING only
+        from PLANNED and AWAITING_APPROVAL, so a resume ran the steps and then
+        died on the final transition.
+
+        This delegates to the same gated tool the project-continuation flow uses
+        (`resume_project_mission`), so the authority is identical: the mission
+        must belong to an open project, a terminal mission is refused, and every
+        step still goes through the permission engine. Nothing here widens it.
+        """
+        from ..tools import build_default_registry
+        from ..tools.base import ToolContext
+        from .app import get_core
+
+        core = get_core()
+        handler = build_default_registry().handler("resume_project_mission")
+        if handler is None:
+            raise HTTPException(status_code=503,
+                                detail="resuming a mission is not available in this build")
+        result = await handler(
+            ToolContext(device_id="laptop_main", session_id="", core=core),
+            mission_id=mission_id)
+        if not result.ok:
+            # A refusal is a client-visible answer, not a server fault: the
+            # mission may be terminal, unlinked, or belong to a closed project.
+            raise HTTPException(status_code=409, detail=result.error or "could not resume")
+        return {"ok": True, "mission": _dump(_service().get(mission_id)),
+                "message": result.message, **(result.output or {})}
+
     @router.post("/{mission_id}/run")
     async def run_mission(mission_id: str,
                           body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
