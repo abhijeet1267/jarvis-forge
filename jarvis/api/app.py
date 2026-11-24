@@ -6087,6 +6087,34 @@ async def workspaces_apply_fix(
         proposal_id, result_hash=source_hash(result_text),
         backup=str(outcome.get("backup") or ""))
 
+    # Verify the change instead of assuming it helped. A patch that applies and
+    # leaves the tests failing is a failed fix, and reporting only "applied"
+    # describes the write, not the result. `run_workspace_tests` already exists
+    # as a tool but nothing called it from here, so an applied fix was never
+    # checked against the thing it was proposed to fix.
+    #
+    # Three outcomes are kept apart on purpose: passed, failed, and could-not-run
+    # (no runner, or one the allowlist refuses). Collapsing the third into either
+    # of the others would report a verdict nobody observed.
+    verification: Dict[str, Any] = {"ran": False, "outcome": "not_run", "detail": ""}
+    try:
+        from ..tools.base import ToolContext
+        from ..tools.coding import run_workspace_tests
+
+        tested = await run_workspace_tests(
+            ToolContext(device_id="laptop_main", settings=get_settings(), core=get_core()),
+            workspace_id=workspace_id)
+        verification = {
+            "ran": bool(tested.ok),
+            "outcome": str((tested.output or {}).get("outcome") or
+                           ("not_run" if not tested.ok else "unknown")),
+            "detail": str(tested.error or tested.message or "")[:300],
+        }
+    except Exception as exc:
+        # A verification that could not run is reported as that, never as a pass.
+        verification = {"ran": False, "outcome": "not_run",
+                        "detail": f"could not run the tests: {exc}"[:300]}
+
     get_core().audit.record(
         intent="coding.apply_fix",
         tool="apply_code_fix",
@@ -6094,10 +6122,12 @@ async def workspaces_apply_fix(
         risk="external",
         result="success",
         detail={"workspace": workspace.display, "backup": outcome.get("backup"),
-                "proposal_id": proposal_id, "proposal_digest": proposal.proposal_digest},
+                "proposal_id": proposal_id, "proposal_digest": proposal.proposal_digest,
+                "verification": verification["outcome"]},
     )
     return {"ok": True, "path": proposal.target_path, "backup": outcome.get("backup"),
             "result_hash": (settled.result_hash if settled else ""),
+            "verification": verification,
             "proposal": (settled.public() if settled else proposal.public())}
 
 

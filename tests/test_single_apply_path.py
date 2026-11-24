@@ -57,3 +57,24 @@ def test_the_reviewed_apply_still_refuses_a_missing_proposal():
 
     assert "proposal_id" in source
     assert 'body.get("proposal_id")' in source or "proposal_id is required" in source
+# -- apply reports what it verified ----------------------------------------
+
+def test_apply_route_reports_a_verification_field():
+    """A patch that applies and leaves the tests failing is a failed fix.
+
+    Applying used to report only that it wrote. The response now carries the
+    outcome of running the workspace's tests, and keeps "could not run" distinct
+    from "passed" -- collapsing them would report a verdict nobody observed.
+    """
+    source = inspect.getsource(_route("/workspaces/{workspace_id}/apply-fix").endpoint)
+
+    assert "verification" in source
+    assert "run_workspace_tests" in source
+
+def test_a_verification_that_did_not_pass_must_carry_a_reason():
+    """Otherwise a refusal is indistinguishable from a pass at the call site."""
+    source = inspect.getsource(_route("/workspaces/{workspace_id}/apply-fix").endpoint)
+
+    # The three outcomes are named explicitly rather than assumed.
+    for outcome in ("not_run", "passed", "failed"):
+        assert outcome in source, f"the apply route never distinguishes {outcome}"

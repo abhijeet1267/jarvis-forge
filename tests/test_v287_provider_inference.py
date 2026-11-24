@@ -423,6 +423,23 @@ def test_routes_propose_decide_apply_end_to_end(repo, stub, monkeypatch) -> None
     assert applied.json()["ok"] is True
     assert FIXED in (repo / "calc.py").read_text(encoding="utf-8")
 
+    # The apply route now reports what it verified, instead of only where it
+    # wrote. Before this, an applied fix was never checked against the tests it
+    # was proposed to fix, so "applied" described the write and not the result.
+    #
+    # It must report truthfully even when it cannot check. This environment has
+    # no runner on the command allowlist, so the honest answer is
+    # `not_allowlisted` with that reason -- and inventing `passed` here would be
+    # the exact failure this field exists to prevent.
+    verification = applied.json().get("verification")
+    assert verification is not None, "apply returned no verification at all"
+    assert verification["outcome"] in ("passed", "failed", "not_allowlisted",
+                                       "not_run"), verification
+    if verification["outcome"] != "passed":
+        assert verification["detail"], (
+            "a verification that did not pass must say why, or it is "
+            f"indistinguishable from one that did: {verification}")
+
     after = _run_repo_tests(repo)
     assert after.returncode == 0, after.stdout + after.stderr
 
