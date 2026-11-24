@@ -1600,8 +1600,34 @@ class JarvisCore:
                 try:
                     from ..coding.workspace import get_workspace_registry
 
-                    open_workspaces = get_workspace_registry().all()
-                    if len(open_workspaces) == 1:
+                    registry = get_workspace_registry()
+                    open_workspaces = registry.all()
+
+                    # An explicit selection wins. The app sends the project the
+                    # person chose in `request.context["workspace_id"]`, and with
+                    # several projects open that is the only thing that can say
+                    # which one this work belongs to -- the old rule simply
+                    # declined to attribute anything, so a multi-project user got
+                    # missions with no project at all.
+                    #
+                    # It is resolved against the registry rather than trusted:
+                    # an id that is not currently open is ignored instead of
+                    # recorded, because scope is what the mission is *allowed*
+                    # to touch.
+                    chosen = str((request.context or {}).get("workspace_id") or "").strip()
+                    picked = registry.resolve(chosen) if chosen else None
+
+                    if picked is not None:
+                        mission_scope = {
+                            "workspace_id": picked.workspace_id,
+                            "workspace_root": str(picked.root) if picked.root else "",
+                            "project": picked.display,
+                        }
+                    elif len(open_workspaces) == 1:
+                        # No selection and exactly one project: that is the one
+                        # it means. This is unchanged, and still only applies for
+                        # commands that became actions -- a global sentence never
+                        # reaches here.
                         only = open_workspaces[0]
                         mission_scope = {
                             "workspace_id": only.workspace_id,

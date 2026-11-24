@@ -493,7 +493,11 @@ final class ConversationService: ObservableObject {
         // series of unrelated questions.
         let request = APIModels.CommandRequest(
             text: trimmed,
-            sessionId: conversation.outgoingSessionID
+            sessionId: conversation.outgoingSessionID,
+            // The project the person selected app-wide. The backend resolves it
+            // against its own registry and ignores an id that is not open, so a
+            // stale selection cannot attribute work to a project that is gone.
+            workspaceId: AppNavigation.shared.selectedProjectID
         )
 
         // One key per logical submission. `send` is a new submission and always

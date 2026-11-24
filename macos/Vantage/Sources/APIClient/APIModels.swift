@@ -193,12 +193,22 @@ enum APIModels {
         /// like "explain the second part" had nothing to refer to. The session id
         /// is what the backend uses to scope a conversation, to thread history
         /// to the model, and to keep two conversations apart.
-        init(text: String, sessionId: String? = nil) {
+        /// `workspaceId` is the project the person has selected app-wide.
+        ///
+        /// It travels as command context so the backend can attach the work to
+        /// that project. Without it a mission created while several projects
+        /// were open carried no project at all -- the backend only attributed
+        /// work automatically when exactly one was open, and declined otherwise.
+        init(text: String, sessionId: String? = nil, workspaceId: String? = nil) {
             self.text = text
             self.session_id = sessionId
             self.device_id = "laptop_main"
             self.source = "native"
-            self.context = [:]
+            var context: [String: String] = [:]
+            if let workspaceId, !workspaceId.isEmpty {
+                context["workspace_id"] = workspaceId
+            }
+            self.context = context
         }
     }
 
