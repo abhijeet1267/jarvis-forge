@@ -682,6 +682,31 @@ class RulePlanner:
             return True
         return author.start() <= consume.start()
 
+    def _selected_workspace(self) -> Path:
+        """The root a spoken file name is resolved against.
+
+        Exactly one open project is the project the person means. With none
+        open there is no selection to honour and the configured file workspace
+        stands, which is the global scope a bare "write a file called x" had
+        before projects existed. With several open there is no single answer,
+        so it falls back rather than picking one: choosing arbitrarily would put
+        a file in a project the person did not name, and the refusal message
+        tells them the path when the fallback is not where they meant.
+
+        Malformed or unavailable registry state falls back too. A workspace
+        lookup must never turn a file write into a crash, and the containment
+        check downstream still applies whatever root is chosen here.
+        """
+        try:
+            from ..coding.workspace import get_workspace_registry
+
+            workspaces = get_workspace_registry().all()
+        except Exception:
+            workspaces = []
+        if len(workspaces) == 1 and getattr(workspaces[0], "root", None):
+            return Path(workspaces[0].root).resolve()
+        return Path(os.path.expanduser(get_settings().file_workspace)).resolve()
+
     def _anchored(self, name: str) -> tuple[Optional[str], Optional[str]]:
         """Resolve a user-typed filename inside the file workspace.
 
@@ -698,7 +723,7 @@ class RulePlanner:
         requires the direct tool call a non-speaking client makes with an
         explicit path.
         """
-        workspace = Path(os.path.expanduser(get_settings().file_workspace)).resolve()
+        workspace = self._selected_workspace()
         candidate = Path(os.path.expanduser(name.strip()))
         if not candidate.is_absolute():
             candidate = workspace / candidate
