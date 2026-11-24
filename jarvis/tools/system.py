@@ -6,6 +6,7 @@ the model to an arbitrary shell (section 10).
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -288,6 +289,172 @@ async def run_allowlisted_command(ctx: ToolContext, command: str = "", args: str
     )
 
 
+XP_PROTECT_BUNDLE = Path(
+    "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist")
+XP_PROTECT_META = Path(
+    "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/"
+    "XProtect.meta.plist")
+QUARANTINE_DB = Path(
+    "~/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2").expanduser()
+
+
+async def mac_security_assessment(ctx: ToolContext, limit_quarantine: int = 20) -> Any:
+    """Collect read-only macOS security evidence and report what was observed.
+
+    Every field is something this process actually read; a source that was
+    unavailable is reported as unavailable with its reason rather than as
+    "clean". The result deliberately never concludes "your Mac is safe": the
+    only thing these reads can establish is what was seen, and the biggest gaps
+    (on-access scanning telemetry, network flows, TCC state) need privileges a
+    READ tool must not acquire.
+    """
+    if ctx.platform != "macos":
+        return fail("mac_security_assessment",
+                    f"macOS security sources are not available on {ctx.platform}.",
+                    device=ctx.device_id)
+
+    findings: List[Dict[str, Any]] = []
+    limitations: List[str] = []
+    sources: Dict[str, Any] = {}
+
+    # --- XProtect: the signature bundle's own version, and its meta plist -----
+    if XP_PROTECT_BUNDLE.exists():
+        code, out, _ = await run_command(
+            ["defaults", "read", str(XP_PROTECT_BUNDLE), "CFBundleShortVersionString"])
+        version = out.strip() if code == 0 else ""
+        sources["xprotect"] = {"version": version, "present": True}
+        if not version:
+            limitations.append("XProtect is installed but its version could not be read.")
+    else:
+        sources["xprotect"] = {"present": False}
+        findings.append({
+            "severity": "high", "kind": "xprotect-missing",
+            "detail": "The XProtect bundle is not installed at its system path.",
+        })
+
+    if XP_PROTECT_META.exists():
+        code, out, _ = await run_command(["plutil", "-convert", "json", "-o", "-",
+                                          str(XP_PROTECT_META)])
+        if code == 0 and out.strip():
+            try:
+                meta = json.loads(out)
+                blocked = meta.get("XProtectCompatibilityVersion") or meta.get(
+                    "PlugInCompatibilityUUIDs")
+                sources["xprotect_meta"] = {"readable": True}
+                if isinstance(blocked, list) and not blocked:
+                    findings.append({
+                        "severity": "info", "kind": "xprotect-meta-empty",
+                        "detail": "XProtect.meta.plist parsed but carried no compatibility list.",
+                    })
+            except json.JSONDecodeError:
+                limitations.append("XProtect.meta.plist exists but did not parse as JSON.")
+        else:
+            limitations.append("XProtect.meta.plist could not be read.")
+
+    # --- Gatekeeper ----------------------------------------------------------
+    code, out, err = await run_command(["spctl", "--status"])
+    gatekeeper = (out or err or "").strip()
+    sources["gatekeeper"] = {"raw": gatekeeper}
+    if "disabled" in gatekeeper.lower():
+        findings.append({
+            "severity": "high", "kind": "gatekeeper-disabled",
+            "detail": "Gatekeeper assessments are disabled on this Mac.",
+        })
+
+    # --- Quarantine: files macOS marked as downloaded ------------------------
+    quarantined: List[Dict[str, Any]] = []
+    if QUARANTINE_DB.exists():
+        try:
+            import sqlite3
+            # Read-only URI: this tool must never write to the quarantine store.
+            con = sqlite3.connect(f"file:{QUARANTINE_DB}?mode=ro", uri=True)
+            try:
+                rows = con.execute(
+                    "SELECT LSQuarantineOriginURLString, LSQuarantineAgentName, "
+                    "LSQuarantineTimeStamp FROM LSQuarantineEvent "
+                    "ORDER BY LSQuarantineTimeStamp DESC LIMIT ?",
+                    (max(1, min(int(limit_quarantine), 200)),),
+                ).fetchall()
+            finally:
+                con.close()
+            for origin, agent, ts in rows:
+                quarantined.append({
+                    "origin": (origin or "")[:200],
+                    "agent": agent or "",
+                    "when": ts,
+                })
+            sources["quarantine"] = {"readable": True, "recent": len(quarantined)}
+        except Exception as exc:  # noqa: BLE001 - report, never crash the assessment
+            sources["quarantine"] = {"readable": False, "error": type(exc).__name__}
+            limitations.append(
+                f"The quarantine database could not be read ({type(exc).__name__}); "
+                "recent downloads are unknown.")
+    else:
+        sources["quarantine"] = {"readable": False, "error": "missing"}
+        limitations.append("No quarantine database exists, so downloaded files cannot be listed.")
+
+    # --- Persistence: login items and launch agents/daemons ------------------
+    for label, path in (
+        ("user_launch_agents", Path("~/Library/LaunchAgents").expanduser()),
+        ("system_launch_agents", Path("/Library/LaunchAgents")),
+        ("system_launch_daemons", Path("/Library/LaunchDaemons")),
+    ):
+        try:
+            entries = sorted(p.name for p in path.iterdir() if p.suffix == ".plist")
+            sources[label] = {"path": str(path), "count": len(entries),
+                              "entries": entries[:40]}
+        except OSError as exc:
+            sources[label] = {"path": str(path), "error": type(exc).__name__}
+
+    daemons = sources.get("system_launch_daemons", {}).get("count", 0)
+    agents = sources.get("system_launch_agents", {}).get("count", 0)
+    if daemons > 60 or agents > 40:
+        findings.append({
+            "severity": "info", "kind": "persistence-volume",
+            "detail": f"{agents} system LaunchAgent(s) and {daemons} LaunchDaemon(s) "
+                      "are installed; that is above the usual macOS baseline.",
+        })
+
+    # --- What this tool cannot see, stated rather than assumed ---------------
+    limitations.extend([
+        "XProtect on-access scan results are not exposed by a public API; only its "
+        "signature version was read.",
+        "No process or code-signature analysis was performed (that is a separate, "
+        "higher-risk tool).",
+        "Nothing here proves the Mac is free of malware. A clean-looking assessment "
+        "means these specific sources showed nothing.",
+        "No file was deleted, quarantined, or changed; no process was inspected or "
+        "stopped; no security setting was modified.",
+    ])
+
+    counts = {"high": 0, "info": 0}
+    for f in findings:
+        counts[f.get("severity", "info")] = counts.get(f.get("severity", "info"), 0) + 1
+
+    xp = sources.get("xprotect", {}).get("version") or "unknown version"
+    if findings:
+        headline = (f"Read-only macOS assessment: XProtect {xp}, Gatekeeper "
+                    f"'{gatekeeper}', {counts.get('high', 0)} high-severity finding(s), "
+                    f"{len(quarantined)} recent quarantine record(s).")
+    else:
+        headline = (f"Read-only macOS assessment found no high-severity issue in the "
+                    f"sources it could read: XProtect {xp}, Gatekeeper '{gatekeeper}', "
+                    f"{len(quarantined)} recent quarantine record(s). That is not proof "
+                    f"the Mac is clean — see the limitations.")
+
+    return ok(
+        "mac_security_assessment",
+        headline,
+        device=ctx.device_id,
+        verified=True,
+        findings=findings,
+        severity_counts=counts,
+        quarantine=quarantined,
+        sources=sources,
+        limitations=limitations,
+    )
+
+
 async def emergency_stop(ctx: ToolContext) -> Any:
     """Stop what JARVIS can actually stop, and say precisely what that was.
 
@@ -439,6 +606,20 @@ SPECS = [
             tags=["system", "terminal"],
         ),
         run_allowlisted_command,
+    ),
+    (
+        ToolSpec(
+            name="mac_security_assessment",
+            description=(
+                "Read-only macOS security evidence: XProtect version, Gatekeeper "
+                "state, quarantine records, launch agents/daemons. Reports what it "
+                "observed and what it could not; never concludes the Mac is clean."
+            ),
+            risk=RiskLevel.READ,
+            parameters={"limit_quarantine": "int"},
+            tags=["system", "security", "read"],
+        ),
+        mac_security_assessment,
     ),
     (
         ToolSpec(

@@ -101,14 +101,22 @@ async def search_files(
     directory: str = "~",
     limit: int = 10,
     sort: str = "relevance",
+    extension: str = "",
 ) -> Any:
-    """Find files by name.
+    """Find files by name, or by extension.
 
     Results are ranked rather than returned in filesystem order, because
     "find my latest report" is only answered correctly if the newest match
     comes first. ``sort`` is one of ``relevance`` (default) or ``recent``.
+
+    ``extension`` is a comma-separated list ("pdf" or "png,jpg") and matches the
+    file's own suffix. It exists because a type word is a filter, not a name:
+    searching names for "pdf" also matches `pdfkit.js`.
     """
-    if not query:
+    wanted_ext = {
+        e.strip().lower().lstrip(".") for e in (extension or "").split(",") if e.strip()
+    }
+    if not query and not wanted_ext:
         return fail("search_files", "I need something to search for.", device=ctx.device_id)
 
     base = _resolve(directory)
@@ -118,10 +126,19 @@ async def search_files(
     limit = max(1, min(int(limit), MAX_SEARCH_RESULTS))
     candidates: List[Path] = []
 
-    # Preferred path: Spotlight index (fast, no full-disk walk).
+    # Preferred path: Spotlight index (fast, no full-disk walk). A type filter
+    # becomes a content-type predicate, so it does not depend on the name at all.
     if ctx.platform == "macos" and shutil.which("mdfind"):
+        predicate = (
+            f"kMDItemFSName == '*{query}*'cd" if query
+            else "kMDItemFSName == '*'"
+        )
+        if wanted_ext:
+            types = " || ".join(
+                f'kMDItemFSName == "*.{e}"cd' for e in sorted(wanted_ext))
+            predicate = f"({predicate}) && ({types})" if query else types
         code, out, _err = await run_command(
-            ["mdfind", "-onlyin", str(base), f"kMDItemFSName == '*{query}*'cd"],
+            ["mdfind", "-onlyin", str(base), predicate],
             timeout=15.0,
         )
         if code == 0 and out:
@@ -146,7 +163,11 @@ async def search_files(
             dirs[:] = kept
             for name in files:
                 scanned += 1
-                if needle in name.lower():
+                if wanted_ext:
+                    # The suffix decides, not the name: `pdfkit.js` is not a PDF.
+                    if Path(name).suffix.lower().lstrip(".") in wanted_ext:
+                        candidates.append(Path(root) / name)
+                elif needle in name.lower():
                     candidates.append(Path(root) / name)
                 if len(candidates) >= pool_limit or scanned >= SEARCH_SCAN_CAP:
                     break
@@ -186,16 +207,23 @@ async def search_files(
     results = _rank(candidates, query, sort=sort)[:limit]
 
     newest = results[0]
+    # Say what was actually filtered on: an extension search has no query text,
+    # and "matching ''" told the person nothing about why those files matched.
+    if wanted_ext:
+        what = "/".join(sorted(wanted_ext)) + " file(s)"
+    else:
+        what = f"file(s) matching {query!r}"
     return ok(
         "search_files",
         (
-            f"I found {len(candidates)} file(s) matching {query!r}. "
+            f"I found {len(candidates)} {what}. "
             f"Most recent: {newest['name']} ({newest['modified_human']})."
             if len(candidates) > 1
             else f"I found {newest['name']}."
         ),
         device=ctx.device_id,
         query=query,
+        extension=extension,
         sort=sort,
         results=results,
         scanned=scanned,
@@ -289,6 +317,73 @@ def _rank(paths: List[Path], query: str, sort: str = "relevance") -> List[Dict[s
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [info for _score, info in scored]
+
+
+async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "") -> Any:
+    """Answer "does <file> exist?" about one named path.
+
+    ``search_files`` cannot answer this: it matches a substring across a whole
+    tree, so "does voice-test.txt exist" came back with any file whose *name*
+    contained the text, and "no match" was indistinguishable from "the folder
+    does not exist". This reports the three states separately — found (with
+    size and age), the parent folder is there but the file is not, and the
+    folder itself is missing — because "it is not there" is only a useful answer
+    when we know where we looked.
+
+    ``directory`` lets a name be resolved inside a known folder ("in Downloads")
+    without the caller having to know the absolute path.
+    """
+    name = (path or "").strip()
+    if not name:
+        return fail("check_path_exists", "Which file should I check?", device=ctx.device_id)
+
+    # A bare name searches the caller-named folder (or the home folder), which is
+    # what "in Downloads" means. An explicit path is resolved relative to home.
+    if directory:
+        base = _resolve(directory)
+        target = base / name
+    else:
+        target = _resolve(name)
+
+    guard = _guard(target)
+    if guard:
+        return fail("check_path_exists", guard, device=ctx.device_id)
+
+    if target.exists():
+        info = _file_info(target)
+        kind = "folder" if target.is_dir() else "file"
+        return ok(
+            "check_path_exists",
+            f"Yes — {target.name} exists in {target.parent} "
+            f"({kind}, {info['size_human']}, {info['modified_human']}).",
+            device=ctx.device_id,
+            exists=True,
+            path=str(target),
+            kind=kind,
+            size=info["size"],
+            size_human=info["size_human"],
+            modified_human=info["modified_human"],
+        )
+
+    parent = target.parent
+    if parent.is_dir():
+        return ok(
+            "check_path_exists",
+            f"No — {target.name} is not in {parent}. The folder exists, the file does not.",
+            device=ctx.device_id,
+            exists=False,
+            path=str(target),
+            parent_exists=True,
+        )
+
+    return ok(
+        "check_path_exists",
+        f"No — neither {target.name} nor its folder {parent} exists.",
+        device=ctx.device_id,
+        exists=False,
+        path=str(target),
+        parent_exists=False,
+    )
 
 
 async def list_directory(ctx: ToolContext, path: str = "~") -> Any:
@@ -703,8 +798,9 @@ SPECS = [
             name="search_files",
             description="Find files by name, ranked by relevance and recency.",
             risk=RiskLevel.READ,
-            parameters={"query": "string", "directory": "string", "limit": "int", "sort": "string"},
-            required_parameters=["query"],
+            parameters={"query": "string", "directory": "string", "limit": "int",
+                        "sort": "string", "extension": "string"},
+            required_parameters=[],
             tags=["files", "read"],
         ),
         search_files,
@@ -720,6 +816,20 @@ SPECS = [
             tags=["files", "open"],
         ),
         find_and_open,
+    ),
+    (
+        ToolSpec(
+            name="check_path_exists",
+            description=(
+                "Say whether one named file or folder exists, distinguishing "
+                "'not there' from 'the folder itself is missing'."
+            ),
+            risk=RiskLevel.READ,
+            parameters={"path": "string", "directory": "string"},
+            required_parameters=["path"],
+            tags=["files", "read"],
+        ),
+        check_path_exists,
     ),
     (
         ToolSpec(

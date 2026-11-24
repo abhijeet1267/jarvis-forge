@@ -355,7 +355,79 @@ def _ask_which(core: Any, ctx: ToolContext, candidates: List[Any]) -> Any:
               candidates=[_as_dict(m).get("mission_id") for m in candidates[:4]])
 
 
+async def cancel_mission(ctx: ToolContext, mission_id: str = "") -> Any:
+    """Cancel a mission through the ledger's own transition table.
+
+    The HTTP route has done this since missions existed, but a tool did not, so
+    "stop the mission" had no registered capability to reach and fell through to
+    the general-knowledge answer. With no ``mission_id`` it cancels the single
+    mission that is actually active, and refuses when that is ambiguous rather
+    than guessing which one the person meant.
+    """
+    core = getattr(ctx, "core", None)
+    service = getattr(core, "missions", None) if core is not None else None
+    if service is None:
+        return fail("cancel_mission",
+                    "I cannot reach the mission ledger, so I will not claim I "
+                    "stopped anything.", device=ctx.device_id)
+
+    target = (mission_id or "").strip()
+    if not target:
+        # "The mission" means the one this conversation just opened, which is
+        # usually still in draft — a mission on the board is not "running" in the
+        # worker sense, and excluding draft made this answer "nothing is running"
+        # about a mission the person was looking at.
+        active = []
+        for row in service.list(limit=50) or []:
+            state = str(getattr(row, "state", "") or "")
+            if state in ("draft", "planned", "running", "awaiting_approval",
+                         "verifying", "partially_completed"):
+                active.append(row)
+        if not active:
+            return fail("cancel_mission",
+                        "Nothing is running, so there is no mission to stop.",
+                        device=ctx.device_id)
+        if len(active) > 1:
+            names = ", ".join(str(getattr(m, "mission_id", "?")) for m in active[:4])
+            return fail("cancel_mission",
+                        f"{len(active)} missions are active ({names}); say which "
+                        "one to stop.", device=ctx.device_id)
+        target = str(getattr(active[0], "mission_id", ""))
+
+    try:
+        mission = service.transition(target, MissionState.CANCELLED, actor="user",
+                                     reason="cancelled by voice request")
+    except Exception as exc:  # noqa: BLE001 - a refusal is a real answer
+        return fail("cancel_mission", f"Could not cancel {target}: {exc}",
+                    device=ctx.device_id)
+
+    return ok("cancel_mission",
+              f"Cancelled mission {target}; it is now "
+              f"{getattr(mission, 'state', 'cancelled')}.",
+              device=ctx.device_id, mission_id=target,
+              state=getattr(mission, "state", "cancelled"))
+
+
 SPECS = [
+    (
+        ToolSpec(
+            name="cancel_mission",
+            description=(
+                "Cancel the active mission (or a named one) through the mission "
+                "ledger's own transition table. Refuses when several are active "
+                "and none was named."
+            ),
+            agent="laptop",
+            risk=RiskLevel.EXTERNAL,
+            requires_confirmation=True,
+            reversible=False,
+            allowed_devices=["laptop_main"],
+            parameters={"mission_id": "string"},
+            required_parameters=[],
+            tags=["vantage", "mission", "cancel"],
+        ),
+        cancel_mission,
+    ),
     (
         ToolSpec(
             name="get_mission_status",

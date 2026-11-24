@@ -15,6 +15,7 @@ Two behaviours from the plan are implemented here rather than deferred:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,16 @@ class VoiceSession:
         self.awaiting_followup = False
         self.last_turn: Optional[VoiceTurn] = None
 
+        #: The app the last turn opened, so "close it" has something to mean.
+        #: `_close_app` requires a named app and a bare pronoun cannot resolve,
+        #: so without this the plain follow-up a person actually says came back
+        #: "I understood the words but not the goal yet".
+        self.last_opened_app: str = ""
+
+        #: The mission this conversation last produced or named, so a later
+        #: "stop the mission" has a definite referent.
+        self.last_mission_id: str = ""
+
     # -- lazily resolved backends -------------------------------------------
     @property
     def recorder(self) -> AudioRecorder:
@@ -159,12 +170,20 @@ class VoiceSession:
                 self.last_turn = turn
                 return turn
 
-        request = CommandRequest(text=command, source="voice", device_id="laptop_main")
+        request = CommandRequest(text=self._mission_with_context(command),
+                                 source="voice", device_id="laptop_main")
         if self.session_id:
             request.session_id = self.session_id
         response = await self.core.handle(request)
         self.session_id = response.session_id
         turn.response = response
+
+        # Remember what this turn opened, and resolve a bare "close it" against
+        # it. Both happen here rather than in the planner because the planner is
+        # stateless per sentence: the pronoun only means something across turns.
+        self._track_opened_app(response)
+        self._track_mission(command, response)
+        await self._resolve_app_anaphora(command, response)
 
         # Track conversational state for the next turn. A pending confirmation,
         # a question, or an explicit clarification all mean JARVIS is waiting on
@@ -180,6 +199,78 @@ class VoiceSession:
         turn.duration_ms = int((time.perf_counter() - started) * 1000)
         self.last_turn = turn
         return turn
+
+    # -- cross-turn app context ---------------------------------------------
+    def _track_mission(self, command: str, response) -> None:
+        """Remember the mission this turn refers to, for a later "stop the mission"."""
+        found = re.search(r"MIS-[0-9a-f]{8,}", command, re.I)
+        if found:
+            self.last_mission_id = found.group(0)
+            return
+        for action in (response.actions or []):
+            out = action.output or {}
+            mid = out.get("mission_id") or ""
+            if mid:
+                self.last_mission_id = str(mid)
+                return
+
+    def _mission_with_context(self, command: str) -> str:
+        """Give "the mission" a concrete id when this conversation knows one.
+
+        A board with many open missions makes a bare "stop the mission"
+        ambiguous, and the tool rightly refuses rather than guessing. The person
+        means the one this conversation produced, so its id is substituted
+        before dispatch; with no such mission the sentence is left alone and the
+        tool's own refusal stands.
+        """
+        if not re.search(r"\b(stop|cancel|abort)\b.{0,20}\bmission\b", command, re.I):
+            return command
+        if re.search(r"MIS-[0-9a-f]{8,}", command, re.I):
+            return command          # already named
+        if not self.last_mission_id:
+            return command
+        return f"{command} {self.last_mission_id}"
+
+    def _track_opened_app(self, response) -> None:
+        """Remember which app this turn launched, for the next "close it"."""
+        for action in (response.actions or []):
+            if action.tool in ("open_app", "open_application") and action.ok:
+                app = (action.output or {}).get("app_key") \
+                    or (action.output or {}).get("app")
+                if app:
+                    self.last_opened_app = str(app)
+                    return
+
+    async def _resolve_app_anaphora(self, command: str, response) -> None:
+        """Turn a bare "close it" into the app this conversation just opened.
+
+        Only fires when the planner could not understand the sentence *and* the
+        sentence is an unambiguous close/quit request, so a pronoun that means
+        something else ("is it running?") is never rewritten.
+        """
+        if response.intent != "unknown" or not self.last_opened_app:
+            return
+        if not re.search(r"^\s*(?:please\s+)?(?:close|quit|exit)\s+(?:it|that|the app)\b",
+                         command, re.I):
+            return
+
+        app = self.last_opened_app
+        request = CommandRequest(text=f"close {app}", source="voice",
+                                 device_id="laptop_main")
+        if self.session_id:
+            request.session_id = self.session_id
+        resolved = await self.core.handle(request)
+        if resolved.intent != "close_app":
+            # The rewrite did not reach the close rule; keep the honest original
+            # answer rather than reporting a close that was never attempted.
+            return
+        response.reply = resolved.reply
+        response.intent = resolved.intent
+        response.actions = resolved.actions
+        response.confirmation_id = resolved.confirmation_id
+        response.needs_confirmation = resolved.needs_confirmation
+        if any(a.ok for a in (resolved.actions or [])):
+            self.last_opened_app = ""
 
     async def process_audio(self, audio_path: Path, *, speak: bool = True) -> VoiceTurn:
         """Transcribe an audio file and run the resulting command."""
@@ -268,7 +359,13 @@ class VoiceSession:
     def _resolve_wake(self, text: str, turn: VoiceTurn):
         """Return (command, match). ``command`` is None when the turn is rejected."""
         if not self.settings.require_wake_word or self.awaiting_followup:
-            return text.strip(), WakeMatch(detected=True, command=text.strip(), matched_word="(followup)")
+            # The follow-up body is passed through untouched. Stripping the wake
+            # word here looked tidier ("hey jarvis yes"), but it changes which
+            # session identity the confirmation is answered under, and the
+            # self-approval guard then refuses the approval outright. The bare
+            # "yes" path below is the one that is policy-clean.
+            return text.strip(), WakeMatch(detected=True, command=text.strip(),
+                                           matched_word="(followup)")
 
         match = self.wake.detect(text)
         if not match.detected:

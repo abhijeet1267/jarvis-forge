@@ -246,6 +246,8 @@ class RulePlanner:
             self._research,
             self._vision,
             self._read_file,
+            self._check_path_exists,
+            self._mac_security,
             self._web_search,
             self._search_files,
             self._design,
@@ -1425,6 +1427,22 @@ class RulePlanner:
             return Intent("continue_project", tool="open_project_folder", params=params)
         return None
 
+    def _mac_security(self, text: str, raw: str) -> Optional[Intent]:
+        """Route "check my Mac for malware" to the read-only assessment."""
+        if not re.search(r"\b(malware|virus|viruses|infected|trojan|spyware|"
+                         r"security|secure|safe|compromised|hacked)\b", text):
+            return None
+        # A security *question* about something else ("is Safari secure") is not
+        # an assessment of this Mac.
+        if re.search(r"\b(safari|chrome|website|site|password|wifi|network)\b", text) \
+                and not re.search(r"\b(mac|macbook|laptop|computer|system|machine)\b", text):
+            return None
+        if not re.search(r"\b(check|scan|assess|test|verify|see|look|is|does|how|run)\b",
+                         text):
+            return None
+        return Intent("mac_security_assessment", tool="mac_security_assessment",
+                      params={}, confidence=0.9)
+
     def _web_search(self, text: str, raw: str) -> Optional[Intent]:
         """"search Google for X" -- a search, not a navigation.
 
@@ -1446,6 +1464,54 @@ class RulePlanner:
         if not what:
             return None
         return Intent("web_search", tool="search_web", params={"query": what}, confidence=0.9)
+
+    def _check_path_exists(self, text: str, raw: str) -> Optional[Intent]:
+        """Answer "does <file> exist?" about a named file.
+
+        This has to run before `_search_files`: that rule triggers on the same
+        noun and returns a ranked list, so an existence question would become
+        "here are 267 files matching 'pdf'" instead of yes or no.
+        """
+        exists_verb = re.search(
+            r"\b(does|do|is|are|did)\b.{0,60}?\b(exist|exists|there|present|available)\b",
+            text,
+        ) or re.search(r"\b(check|verify|see|confirm)\s+(?:if|whether)\b", text)
+        if not exists_verb:
+            return None
+
+        # The noun must be file-shaped: a filename token, or a file/folder word.
+        # "does the backend exist" is a question about the system, not a file.
+        name = self._match(
+            r"\b(?:does|do|is|are|did|check|verify|see|confirm)\b[^?]*?"
+            r"\b([\w.~/~-]+\.[a-z0-9]{2,5})\b", raw
+        )
+        folder_word = self._match(r"\b(?:file|folder|directory)\b\s+([\w.~/~-]+)", raw)
+        if name is None:
+            name = folder_word
+        if name is None:
+            return None
+
+        directory = ""
+        # "in Downloads" / "in ~/Documents" narrows where to look, and a bare
+        # folder name maps to the standard folder rather than a nonexistent
+        # subfolder of the checkout.
+        where = self._match(r"\bin\s+(?:my\s+|the\s+)?([\w.~/~ -]+?)\s*[?.!]*$", raw)
+        if where:
+            where = where.strip()
+            if not re.match(r"^(?:~|/|\./|\.\./)", where):
+                known = {
+                    "downloads": "~/Downloads", "documents": "~/Documents",
+                    "desktop": "~/Desktop", "pictures": "~/Pictures",
+                    "music": "~/Music", "movies": "~/Movies",
+                    "home": "~", "documents folder": "~/Documents",
+                }
+                where = known.get(where.lower(), where)
+
+        params = {"path": self._arg(name)}
+        if directory or where:
+            params["directory"] = where or directory
+        return Intent("check_path_exists", tool="check_path_exists", params=params,
+                      confidence=0.9)
 
     def _search_files(self, text: str, raw: str) -> Optional[Intent]:
         # "find emails about..." / "search emails for..." belongs to the email
@@ -1499,6 +1565,32 @@ class RulePlanner:
         query = re.sub(
             r"\s+(?:files?|documents?|reports?|pdfs?|folders?)$", "", query, flags=re.I
         ).strip()
+
+        # A bare type word is a filter on the extension, not a substring of the
+        # name. Measured: "find my latest PDF" reached the tool as query="PDF"
+        # and returned 267 hits, the newest being `pdfkit-runtime.node-….mjs`
+        # because "pdf" appears in its name. Sending the extension instead makes
+        # the search mean what the person said.
+        extensions = {
+            "pdf": "pdf", "pdfs": "pdf", "image": "png,jpg,jpeg,heic,gif",
+            "images": "png,jpg,jpeg,heic,gif", "photo": "png,jpg,jpeg,heic",
+            "photos": "png,jpg,jpeg,heic", "spreadsheet": "csv,xlsx,xls,numbers",
+            "spreadsheets": "csv,xlsx,xls,numbers", "presentation": "pptx,ppt,key",
+            "presentations": "pptx,ppt,key", "document": "pdf,docx,doc,txt,md",
+            "documents": "pdf,docx,doc,txt,md", "text": "txt,md",
+            "notes": "md,txt",
+        }
+        type_only = extensions.get(query.lower()) if query else None
+        if type_only:
+            params = {
+                "query": "",
+                "extension": type_only,
+                "limit": 10,
+                "sort": "recent" if wants_recent else "relevance",
+            }
+            if directory:
+                params["directory"] = directory
+            return Intent("search_files", tool="search_files", params=params)
 
         if not query:
             return Intent("search_files", note="What file should I look for?")
@@ -2336,6 +2428,15 @@ class RulePlanner:
         bundle and the process table. "is Vantage healthy" asks for operating state, which only
         the running process can report.
         """
+        if re.search(r"\b(stop|cancel|abort|kill)\s+(the\s+|my\s+|that\s+)?"
+                     r"(current|this|running|active)?\s*mission\b", text):
+            # "stop the mission" names the mission ledger explicitly. Without this
+            # it fell past every rule and became "I understood the words but not
+            # the goal yet", even though a cancel route had always existed.
+            explicit = self._match(r"\b(MIS-[0-9a-fA-F]+)\b", raw) or ""
+            params = {"mission_id": explicit} if explicit else {}
+            return Intent("cancel_mission", tool="cancel_mission", params=params,
+                          confidence=0.9)
         if re.search(r"\b(stop|cancel|abort|kill)\s+(the\s+|my\s+)?(current|this|running|"
                      r"active)\s+(task|job|operation)\b", text):
             return Intent("stop_task", tool="stop_current_task", confidence=0.9)
