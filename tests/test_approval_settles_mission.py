@@ -89,3 +89,56 @@ def test_denying_leaves_the_file_unwritten_and_the_mission_unverified(core, tmp_
     assert not (tmp_path / "note.txt").exists()
     mission = core.missions.get(response.mission_id)
     assert mission.verdict() != "verified"
+
+# -- the approval must settle the step it was minted for -------------------
+
+def _two_write_steps(core, tmp_path):
+    """One mission, two steps, both `write_file` -- the shape that broke it."""
+    from jarvis.core.missions import MissionState, MissionService
+
+    service = core.missions
+    mission = service.create(
+        "write two notes",
+        conditions=[],
+        steps=[{"step_id": "S1", "title": "a", "tool": "write_file",
+                "params": {"path": str(tmp_path / "a.txt"), "content": "A"}},
+               {"step_id": "S2", "title": "b", "tool": "write_file",
+                "params": {"path": str(tmp_path / "b.txt"), "content": "B"}}])
+    service.transition(mission.mission_id, MissionState.PLANNED, actor="test")
+    service.transition(mission.mission_id, MissionState.RUNNING, actor="test")
+    service.mark_step(mission.mission_id, "S1", status="pending",
+                      detail="awaiting approval", actor="test")
+    service.mark_step(mission.mission_id, "S2", status="pending",
+                      detail="awaiting approval", actor="test")
+    return mission.mission_id
+
+def test_an_approval_settles_the_named_step_not_the_first_match(core, tmp_path):
+    """Measured 2026-11-24: an approval for S2 marked S1 done.
+
+    Both steps run `write_file`, so a settlement that matched on the tool name
+    picked whichever step came first and recorded work that never happened.
+    """
+    mission_id = _two_write_steps(core, tmp_path)
+
+    core._settle_confirmed_mission(mission_id, "write_file", True, "wrote b.txt",
+                                   mission_step="S2")
+
+    statuses = {s.step_id: s.status for s in core.missions.get(mission_id).steps}
+    assert statuses["S1"] == "pending", "the wrong step was settled"
+    assert statuses["S2"] == "done"
+
+def test_an_approval_that_names_no_step_settles_nothing(core, tmp_path):
+    """An unnamed step is visible and fixable; a wrongly marked one is not."""
+    mission_id = _two_write_steps(core, tmp_path)
+
+    core._settle_confirmed_mission(mission_id, "write_file", True, "ran",
+                                   mission_step="")
+
+    statuses = {s.step_id: s.status for s in core.missions.get(mission_id).steps}
+    assert statuses == {"S1": "pending", "S2": "pending"}
+
+def test_the_confirmation_records_the_step_it_belongs_to(core, tmp_path):
+    response = _parked(core, tmp_path)
+
+    record = core.policy.get_confirmation(response.confirmation_id)
+    assert record["mission_step"] == "S1"

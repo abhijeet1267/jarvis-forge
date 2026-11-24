@@ -235,7 +235,8 @@ class JarvisCore:
 
     def _settle_confirmed_mission(self, mission_id: str, tool: str,
                                   action_ok: bool, summary: str,
-                                  request_id: str = "") -> None:
+                                  request_id: str = "",
+                                  mission_step: str = "") -> None:
         """Finish the mission whose parked step an approval just executed.
 
         The approval arrives in a later request than the command that parked it,
@@ -269,17 +270,26 @@ class JarvisCore:
                                  "partially_completed"):
                 return
 
-            # The step this approval executed. The mission was built from the same
-            # plan as the confirmation, so the tool names it; the first step still
-            # pending on that tool is the one that just ran. A mission whose steps
-            # carry no tool (a record from before plans were stored) simply has no
-            # step to mark, and the conditions below are still checked.
+            # The step this approval executed. The confirmation records the exact
+            # step it was minted for, and that is the only answer used. Picking
+            # "the first pending step that runs this tool" was wrong the moment a
+            # mission had two steps with the same tool: measured 2026-11-24, an
+            # approval for S2 marked S1 done. When the confirmation names no step
+            # (one minted before this field existed), nothing is marked rather
+            # than guessing -- an unmarked step is visible and fixable, a wrongly
+            # marked one records work that never ran.
             step_id = ""
-            for step in mission.steps:
-                if step.status in ("pending", "running") and \
-                        (not step.tool or step.tool == tool):
-                    step_id = step.step_id
-                    break
+            if mission_step:
+                for step in mission.steps:
+                    if step.step_id == mission_step:
+                        step_id = mission_step
+                        break
+                if not step_id:
+                    log.info(
+                        "the confirmation names a mission step that no longer "
+                        "exists; leaving the steps alone",
+                        extra_fields={"mission_id": mission_id,
+                                      "mission_step": mission_step})
 
             if MissionState(mission.state) is MissionState.BLOCKED:
                 # BLOCKED -> RUNNING is a legal edge precisely so a precondition
@@ -1585,6 +1595,13 @@ class JarvisCore:
                     condition = _acceptance_for(action.tool, dict(action.params or {}))
                     step = {"step_id": f"S{index + 1}", "title": action.tool,
                             "tool": action.tool, "params": dict(action.params or {})}
+                    # Record which mission step this action is, so the
+                    # confirmation it may mint can name that exact step. Without
+                    # it the approval path had only the tool name to go on, and
+                    # a mission with two write_file steps settled whichever one
+                    # came first -- measured 2026-11-24: approving S2 marked S1
+                    # done.
+                    action.step_id = index + 1
                     if condition is not None:
                         condition_id = f"C{len(mission_conditions) + 1}"
                         mission_conditions.append({
@@ -1631,6 +1648,10 @@ class JarvisCore:
                 # that survives. Without it the action ran under /confirm while
                 # the mission went on saying it was waiting for that approval.
                 mission_id=mission_id or "",
+                # Which step of that mission this approval will settle. Two
+                # steps of one mission can run the same tool, so the tool name
+                # alone cannot say which was approved.
+                mission_step=f"S{index + 1}" if mission_id else "",
             )
             risk_label = self.classifier.risk_label(self.tools.get(action.tool).risk)  # type: ignore[union-attr]
 
@@ -2224,7 +2245,8 @@ class JarvisCore:
         self._settle_confirmed_mission(
             str(record.get("mission_id") or ""), action.tool,
             bool(result.ok), result.summary,
-            request_id=response.request_id)
+            request_id=response.request_id,
+            mission_step=str(record.get("mission_step") or ""))
         if unfinished:
             # One approval buys one action. The steps behind it were never
             # offered to the user, so continuing would be JARVIS granting itself

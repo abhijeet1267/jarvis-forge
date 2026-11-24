@@ -108,6 +108,10 @@ class PermissionEngine:
             # had approved and the file had genuinely been written, and its
             # condition stayed `pending` with no evidence. Measured 2026-11-24.
             ("mission_id", "TEXT DEFAULT ''"),
+            # Which step of that mission this confirmation answers. A mission
+            # may run the same tool twice, so the id alone does not say which
+            # step an approval settles.
+            ("mission_step", "TEXT DEFAULT ''"),
         ]:
             try:
                 self.db.query(f"SELECT {col_name} FROM confirmations LIMIT 1")
@@ -198,7 +202,8 @@ class PermissionEngine:
 
     # -- evaluation ----------------------------------------------------------
     def evaluate(self, action: PlannedAction, session_id: str = "", request_id: str = "",
-                requested_surface: str = "", mission_id: str = "") -> PolicyResult:
+                requested_surface: str = "", mission_id: str = "",
+                mission_step: str = "") -> PolicyResult:
         """Evaluate a single planned action.
 
         ``requested_surface`` is which surface raised the request. It is recorded
@@ -211,6 +216,11 @@ class PermissionEngine:
         path can find the mission again and settle it: without the link an
         approved action ran, but its mission went on saying it was waiting for
         an approval that had already been given.
+
+        ``mission_step`` names the exact step within that mission. It is stored
+        for the same reason and is not optional in spirit: a mission can contain
+        two steps that run the same tool, and an approval that identifies only
+        the tool settles whichever step happens to come first.
         """
         spec = self.tools.get(action.tool)
         if spec is None:
@@ -285,6 +295,7 @@ class PermissionEngine:
             confirmation_id = self._create_confirmation(
                 spec, action, session_id=session_id, request_id=request_id,
                 requested_surface=requested_surface, mission_id=mission_id,
+                mission_step=mission_step,
             )
             return PolicyResult(
                 decision,
@@ -435,6 +446,7 @@ class PermissionEngine:
         request_id: str,
         requested_surface: str = "",
         mission_id: str = "",
+        mission_step: str = "",
     ) -> str:
         confirmation_id = new_secret_id("CONF")
 
@@ -443,8 +455,8 @@ class PermissionEngine:
             INSERT INTO confirmations
                 (confirmation_id, request_id, session_id, tool, params, device,
                  risk, preview, state, created_at, requested_by_session, requested_surface,
-                 mission_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                 mission_id, mission_step)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
             """,
             (
                 confirmation_id,
@@ -466,6 +478,7 @@ class PermissionEngine:
                 # it was simply a fact that was wrong and unused.
                 requested_surface or "unknown",
                 str(mission_id or ""),
+                str(mission_step or ""),
             ),
         )
         log.info(
