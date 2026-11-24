@@ -247,6 +247,12 @@ final class CodingWorkflowViewModel: ObservableObject {
 
     var isBusy: Bool { activity != .idle }
 
+    /// Whether a workspace path has been named. Continuation is per project, so
+    /// asking before one is chosen would query "the" project when there is none.
+    var hasWorkspace: Bool {
+        !workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var canPropose: Bool {
         status?.available == true
             && activity == .idle
@@ -359,6 +365,12 @@ final class CodingWorkflowViewModel: ObservableObject {
 struct CodingWorkflowView: View {
     @ObservedObject var model: CodingWorkflowViewModel
     @State private var confirmingApply = false
+    /// Unfinished work in this project, and the state of reading/resuming it.
+    @State private var continuation: APIModels.ProjectContinuation?
+    @State private var continuationLoading = false
+    @State private var continuationError: String?
+    @State private var resuming: String?
+    @State private var resumeNote: String?
 
     var body: some View {
         ScrollView {
@@ -388,6 +400,7 @@ struct CodingWorkflowView: View {
                     }
                 }
                 requestCard
+                continuationCard
                 if model.activity == .proposing {
                     LoadingRow(text: "The coding backend is computing a proposal…")
                 }
@@ -421,6 +434,127 @@ struct CodingWorkflowView: View {
     }
 
     // MARK: Backend availability
+
+    /// What this project has left unfinished, and a way to resume one.
+    ///
+    /// `project_continuation` is read-only by contract: it reports, and
+    /// `POST /missions/{id}/resume` acts. The two are separate calls here for the
+    /// same reason -- a screen that could resume by *looking* would give a read
+    /// the power to change the world.
+    ///
+    /// The association is shown, not hidden. A mission linked by its scope is
+    /// this project's work; one that merely mentions the path is a text match,
+    /// and resuming on that would run work the project does not demonstrably
+    /// own. Those rows say so instead of offering the same button.
+    @ViewBuilder
+    private var continuationCard: some View {
+        if model.hasWorkspace {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                HStack {
+                    SectionHeader("Unfinished work in this project")
+                    Spacer()
+                    Button("Look") { Task { await loadContinuation() } }
+                        .buttonStyle(VQuietButtonStyle())
+                        .disabled(continuationLoading || model.isBusy)
+                }
+                if continuationLoading {
+                    LoadingRow(text: "Reading the project's missions…")
+                } else if let error = continuationError {
+                    Notice(kind: .error, message: error, actionTitle: "Dismiss") {
+                        continuationError = nil
+                    }
+                } else if let report = continuation {
+                    if report.unfinished_missions.isEmpty {
+                        Text("Nothing is left unfinished here.")
+                            .font(V.Font.caption)
+                            .foregroundColor(V.textSecondary)
+                    } else {
+                        ForEach(report.unfinished_missions) { mission in
+                            unfinishedRow(mission)
+                        }
+                    }
+                    if let next = report.next_step, !next.isEmpty {
+                        Text(next)
+                            .font(V.Font.caption)
+                            .foregroundColor(V.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("Press Look to ask the backend what this project left unfinished.")
+                        .font(V.Font.caption)
+                        .foregroundColor(V.textTertiary)
+                }
+                if let note = resumeNote {
+                    Text(note)
+                        .font(V.Font.caption)
+                        .foregroundColor(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func unfinishedRow(_ mission: APIModels.UnfinishedMission) -> some View {
+        HStack(alignment: .top, spacing: V.Space.s) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(mission.request.isEmpty ? mission.mission_id : mission.request)
+                    .font(V.Font.body)
+                    .foregroundColor(V.text)
+                    .lineLimit(2)
+                HStack(spacing: V.Space.xs) {
+                    Text(mission.state).font(V.Font.caption).foregroundColor(V.textSecondary)
+                    Text("·").foregroundColor(V.textTertiary)
+                    Text(mission.mission_id).font(V.Font.mono).foregroundColor(V.textTertiary)
+                    if !mission.isLinkedToProject {
+                        Text("·").foregroundColor(V.textTertiary)
+                        Text("matched by text, not linked")
+                            .font(V.Font.caption).foregroundColor(V.warning)
+                    }
+                }
+            }
+            Spacer()
+            if mission.isLinkedToProject {
+                Button("Resume") { Task { await resume(mission.mission_id) } }
+                    .buttonStyle(VSecondaryButtonStyle())
+                    .disabled(resuming == mission.mission_id || model.isBusy)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func loadContinuation() async {
+        continuationLoading = true
+        continuationError = nil
+        defer { continuationLoading = false }
+        do {
+            // The backend addresses workspaces by id; the screen holds a path.
+            let workspace = try await APIClient.shared.openWorkspace(
+                path: model.workspacePath.trimmingCharacters(in: .whitespacesAndNewlines))
+            let report: APIModels.ProjectContinuation = try await APIClient.shared.get(
+                "/missions/continuation?workspace_id=\(workspace.workspace_id)",
+                as: APIModels.ProjectContinuation.self)
+            continuation = report
+        } catch {
+            continuationError = error.localizedDescription
+        }
+    }
+
+    private func resume(_ missionID: String) async {
+        resuming = missionID
+        resumeNote = nil
+        defer { resuming = nil }
+        do {
+            let updated: APIModels.Mission = try await APIClient.shared.post(
+                "/missions/\(missionID)/resume", body: nil,
+                as: APIModels.Mission.self)
+            resumeNote = "Resumed \(missionID); now \(updated.state)."
+                + ((updated.reason ?? "").isEmpty ? "" : " \((updated.reason ?? ""))")
+            await loadContinuation()
+        } catch {
+            // A refusal is an answer: the backend says which it was.
+            resumeNote = error.localizedDescription
+        }
+    }
 
     private var statusCard: some View {
         Card {

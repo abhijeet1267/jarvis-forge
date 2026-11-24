@@ -482,6 +482,34 @@ def build_router(require_auth) -> APIRouter:
                           actor="user")
         return _dump(service.get(mission_id))
 
+    @router.get("/continuation")
+    async def project_continuation_report(workspace_id: str = "") -> Dict[str, Any]:
+        """What the open project has left unfinished -- read-only.
+
+        `project_continuation` is documented read-only and registered at
+        `RiskLevel.READ`, and it had no route: the native app could not discover
+        that a project had unfinished work, so the only way to continue was to
+        know a mission id already.
+
+        This exposes exactly the report and nothing more. It does not resume --
+        `POST /missions/{id}/resume` does that, behind the gate -- so the
+        contract that a read tool cannot change the world is preserved.
+        """
+        from ..tools import build_default_registry
+        from ..tools.base import ToolContext
+        from .app import get_core
+
+        handler = build_default_registry().handler("project_continuation")
+        if handler is None:
+            raise HTTPException(status_code=503,
+                                detail="project continuation is not available in this build")
+        result = await handler(
+            ToolContext(device_id="laptop_main", session_id="", core=get_core()),
+            project=workspace_id or "")
+        if not result.ok:
+            raise HTTPException(status_code=409, detail=result.error or "could not read the project")
+        return {"ok": True, "message": result.message, **(result.output or {})}
+
     @router.post("/{mission_id}/resume")
     async def resume_mission(mission_id: str,
                              body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:

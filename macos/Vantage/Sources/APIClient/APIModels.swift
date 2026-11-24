@@ -3316,3 +3316,46 @@ extension APIModels {
         let assets: [DesignAsset]
     }
 }
+
+extension APIModels {
+
+    /// One mission the project has left unfinished, as
+    /// `project_continuation` reports it.
+    ///
+    /// `association` is the difference that matters: `"workspace"` means the
+    /// mission carries this project's id in its scope, and `"mentioned"` means
+    /// it only mentions the path in its request text. Resuming on a text match
+    /// would run work the project does not demonstrably own, so the screen must
+    /// show which one it is rather than treating both as "resume this".
+    struct UnfinishedMission: Codable, Identifiable {
+        let mission_id: String
+        let state: String
+        let request: String
+        let reason: String?
+        let association: String
+        let open_steps: [UnfinishedStep]
+
+        var id: String { mission_id }
+
+        /// Whether this project authoritatively owns the work.
+        var isLinkedToProject: Bool { association == "workspace" }
+    }
+
+    struct UnfinishedStep: Codable {
+        let title: String
+        let tool: String
+        let status: String
+    }
+
+    /// `GET /missions/continuation` — the read-only project report.
+    struct ProjectContinuation: Codable {
+        let ok: Bool
+        let message: String?
+        let workspace_id: String?
+        let project: String?
+        let root: String?
+        let available: Bool?
+        let unfinished_missions: [UnfinishedMission]
+        let next_step: String?
+    }
+}
