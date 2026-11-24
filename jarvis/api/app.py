@@ -1480,6 +1480,28 @@ async def list_ai_providers(_: None = Protected) -> List[Dict[str, Any]]:
     return [_provider_card(spec.id) for spec in list_providers()]
 
 
+@app.get("/ai/local-runtimes")
+async def ai_local_runtimes(_: None = Protected) -> Dict[str, Any]:
+    """Which local model runtimes are installed, running, and have a model.
+
+    Three separate facts, because they lead to different actions: install it,
+    start it, or load a model. This performs no completion and downloads nothing,
+    so it is cheap and cannot install anything behind the person's back.
+
+    ``usable`` never means "inference works" -- only that a request could name a
+    model. Proving inference needs a real completion, which this route does not
+    make.
+    """
+    from ..gateway.local_runtimes import detect_all
+
+    runtimes = detect_all()
+    return {
+        "runtimes": runtimes,
+        "any_usable": any(r["usable"] for r in runtimes),
+        "note": ("usable means a request could name a model; it is not proof that "
+                 "inference works."),
+    }
+
 @app.get("/ai/providers/{provider_id}")
 async def get_provider_details(provider_id: str, _: None = Protected) -> Dict[str, Any]:
     """Get detailed information about a specific provider."""
