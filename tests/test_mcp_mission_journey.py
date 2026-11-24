@@ -49,10 +49,23 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture()
 def stub_server():
+    """A stub server, and the process-wide MCP config cleared afterwards.
+
+    `mcp_client.configure()` installs a connector for the whole process, so a
+    test that leaves one installed adds `mcp__stub__echo` to every registry built
+    afterwards -- the tool count in an unrelated test then reports 216 instead of
+    215, and the failure names the README rather than the leak. Clearing on the
+    way out is what keeps this test's stub a stub.
+    """
+    from jarvis.integrations import mcp_client
+
     _Stub.reset()
     server = HTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+
     yield f"http://127.0.0.1:{server.server_address[1]}"
+
+    mcp_client.configure(None)
     server.shutdown()
 
 def _configure(url: str, allowed=("echo",)):
