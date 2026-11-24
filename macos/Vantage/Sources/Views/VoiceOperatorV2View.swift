@@ -51,6 +51,21 @@ struct VoiceOperatorV2View: View {
     @State private var draftTranscript = ""
     /// A typed command, for the same path when no microphone is available.
     @State private var typedCommand = ""
+    /// Hands-free operator mode, persisted.
+    ///
+    /// Off by default, and it stays a deliberate choice: with it off the
+    /// transcript only fills the field for review, which is the safe assisted
+    /// dictation everyone gets. Turning it on lets a finished utterance be
+    /// submitted without a second click, which is what "Jarvis, open Safari"
+    /// has to mean if the product is hands-free at all.
+    ///
+    /// It does not weaken approval. This only decides whether the sentence is
+    /// *sent*; a consequential action it resolves to still comes back as a
+    /// confirmation to answer on a trusted surface.
+    @AppStorage(VoiceOperatorV2View.handsFreeKey)
+    private var handsFreeOperator = false
+
+    static let handsFreeKey = "VantageHandsFreeOperator"
     /// Set while a turn is in flight, so the Send button cannot double-submit.
     @State private var isSending = false
     /// Listening has stopped and the recogniser's final result has not landed.
@@ -61,6 +76,9 @@ struct VoiceOperatorV2View: View {
     /// this view asks to stop and cleared when the transcript (or a failure)
     /// arrives; it is the fact behind `.transcribing`.
     @State private var awaitingFinalTranscript = false
+    /// One hands-free submission per recording, so a repeated final callback
+    /// cannot run the same sentence twice.
+    @State private var handsFreeSubmitted = false
     /// Ends the transcribing phase if no final result ever arrives.
     ///
     /// Stopping with silence produces neither a transcript nor an error, so a
@@ -176,10 +194,26 @@ struct VoiceOperatorV2View: View {
             // becomes an action. It is never submitted on our initiative.
             voice.onFinalTranscript = { text in
                 draftTranscript = text
-                transcriptFocused = true
                 endTranscribing()
+                // Hands-free submits exactly once per finished utterance. The
+                // recogniser can deliver a final result more than once for one
+                // recording; `handsFreeSubmitted` is what makes a repeated call
+                // a no-op rather than a second action, and it is reset when a
+                // new recording starts.
+                if handsFreeOperator, !handsFreeSubmitted,
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    handsFreeSubmitted = true
+                    send()
+                } else {
+                    transcriptFocused = true
+                }
             }
             Task { await chat.refreshCapability() }
+            // The person may have just come back from System Settings after
+            // turning a permission on. Reading the status is free, so re-read
+            // it whenever this screen appears rather than showing a stale
+            // verdict from launch.
+            voice.refreshPermissionState()
         }
         .onChange(of: voice.liveTranscript) { live in
             // Mirror the in-progress transcript so a long sentence is visible
@@ -252,13 +286,42 @@ struct VoiceOperatorV2View: View {
                  + "before it runs.")
                 .font(.system(size: 12))
                 .foregroundStyle(V.textSecondary)
-            if !voice.microphoneGranted {
-                Text("The microphone is not available yet — typing works the same way.")
+            if let line = permissionLine {
+                Text(line)
                     .font(.system(size: 12))
                     .foregroundStyle(V.textSecondary)
             }
         }
         .padding(.vertical, 18)
+    }
+
+    /// Name the actual permission state.
+    ///
+    /// This used to be one sentence — "the microphone is not available yet" —
+    /// shown whenever `microphoneGranted` was false, which it always was until
+    /// the mic button had already been pressed. That told a person whose access
+    /// was already granted that the microphone did not work, and told a person
+    /// who had denied it nothing they could act on. Each state now says what is
+    /// true and what the next press will do.
+    private var permissionLine: String? {
+        switch (voice.microphoneStatus, voice.speechStatus) {
+        case (.authorized, .authorized):
+            return nil
+        case (.notDetermined, _), (_, .notDetermined):
+            return "Pressing the microphone will ask macOS for Microphone and "
+                + "Speech Recognition access. Typing works without either."
+        case (.restricted, _), (_, .restricted):
+            return "Microphone or Speech Recognition is restricted by a device "
+                + "policy on this Mac, so it cannot be enabled here. Typing still works."
+        case (.denied, _):
+            return "Microphone access is off for Vantage. Turn it on in System "
+                + "Settings → Privacy & Security → Microphone. Typing still works."
+        case (_, .denied):
+            return "Speech Recognition is off for Vantage. Turn it on in System "
+                + "Settings → Privacy & Security → Speech Recognition. Typing still works."
+        default:
+            return "Microphone access could not be read. Typing still works."
+        }
     }
 
     // MARK: - Messages
@@ -383,6 +446,7 @@ struct VoiceOperatorV2View: View {
 
             HStack(spacing: 10) {
                 micButton
+                handsFreeToggle
                 speakToggle
                 if voice.isSpeaking {
                     Button {
@@ -456,6 +520,21 @@ struct VoiceOperatorV2View: View {
         .help(voice.isRecording ? "Stop listening" : "Start listening")
     }
 
+    /// Hands-free is a visible choice next to the microphone, not a hidden
+    /// default. Its label states what it will do, so turning it on is informed.
+    private var handsFreeToggle: some View {
+        Toggle(isOn: $handsFreeOperator) {
+            Text("Hands-free")
+                .font(.system(size: 12))
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .foregroundStyle(V.textSecondary)
+        .help(handsFreeOperator
+              ? "A finished sentence is sent automatically. Risky actions still ask for approval."
+              : "Off: the transcript waits in the field for you to send it.")
+    }
+
     private var speakToggle: some View {
         Button {
             voice.speakReplies.toggle()
@@ -480,6 +559,7 @@ struct VoiceOperatorV2View: View {
         }
         guard await voice.requestPermissions() else { return }
         draftTranscript = ""
+        handsFreeSubmitted = false
         voice.startRecording()
         // A previous phase's guard must not cut the new recording short.
         transcribeGuard?.cancel()

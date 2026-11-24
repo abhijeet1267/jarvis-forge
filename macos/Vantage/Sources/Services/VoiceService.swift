@@ -2,6 +2,61 @@ import Foundation
 import AVFoundation
 import Speech
 
+/// One macOS privacy decision, kept as four distinguishable states.
+///
+/// Collapsing these into a `Bool` was the bug: `.notDetermined` (nobody has
+/// been asked yet — pressing the mic will prompt) and `.denied` (the person
+/// said no and only System Settings can undo it) both read as "not available",
+/// so the screen could not tell the person which one they were looking at.
+enum VoicePermission: String {
+    case authorized
+    case notDetermined
+    case denied
+    case restricted
+    case unknown
+
+    init(_ status: AVAuthorizationStatus) {
+        switch status {
+        case .authorized: self = .authorized
+        case .notDetermined: self = .notDetermined
+        case .denied: self = .denied
+        case .restricted: self = .restricted
+        @unknown default: self = .unknown
+        }
+    }
+
+    init(_ status: SFSpeechRecognizerAuthorizationStatus) {
+        switch status {
+        case .authorized: self = .authorized
+        case .notDetermined: self = .notDetermined
+        case .denied: self = .denied
+        case .restricted: self = .restricted
+        @unknown default: self = .unknown
+        }
+    }
+
+    /// What pressing the microphone button will do from here.
+    var canPrompt: Bool { self == .notDetermined }
+}
+
+/// Print this bundle's two privacy decisions and exit.
+///
+/// Boundary detail that makes this the only trustworthy way to ask: macOS
+/// attributes a privacy decision to the process's code signature and bundle
+/// identity, so a `swiftc`-compiled probe and this app are two different
+/// clients with two different answers. A probe reported "not determined" for a
+/// bundle the system had never seen, which says nothing about Vantage.
+enum VoicePermissionReporter {
+    static func run() -> Never {
+        let mic = VoicePermission(AVCaptureDevice.authorizationStatus(for: .audio))
+        let speech = VoicePermission(SFSpeechRecognizer.authorizationStatus())
+        print("microphone=\(mic.rawValue)")
+        print("speech=\(speech.rawValue)")
+        print("can_record_now=\(mic == .authorized && speech == .authorized)")
+        exit(0)
+    }
+}
+
 /// Native macOS voice: Speech framework for STT, AVSpeechSynthesizer for TTS.
 ///
 /// This lives in the *signed Vantage.app*, not the backend. macOS attributes
@@ -17,6 +72,18 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     @Published private(set) var liveTranscript = ""
     @Published private(set) var microphoneGranted = false
     @Published private(set) var speechGranted = false
+
+    /// The system's actual answer, read without prompting.
+    ///
+    /// `microphoneGranted` alone is not enough to describe the state: "off"
+    /// covers four different situations, and only one of them is the person's
+    /// choice to fix in System Settings. The screen showed "the microphone is
+    /// not available yet" on launch even when access was already granted,
+    /// because the flag started `false` and nothing read the system until the
+    /// mic button was pressed.
+    @Published private(set) var microphoneStatus: VoicePermission = .unknown
+    @Published private(set) var speechStatus: VoicePermission = .unknown
+
     @Published var errorMessage: String?
 
     /// True while the synthesizer is actually producing speech.
@@ -74,14 +141,39 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         // The synthesizer's own callbacks are what make `isSpeaking` true to
         // what is audible. No second synthesizer: one object owns one queue.
         synthesizer.delegate = self
+        refreshPermissionState()
     }
 
     // MARK: - Permissions
+
+    /// Read both authorization statuses and publish them.
+    ///
+    /// Reading is free: `AVCaptureDevice.authorizationStatus` and
+    /// `SFSpeechRecognizer.authorizationStatus` answer from cache without
+    /// prompting, without showing UI, and without touching the microphone. Safe
+    /// to call on launch and on every return from the background, which is what
+    /// makes the screen truthful again after the person fixes a setting in
+    /// System Settings.
+    func refreshPermissionState() {
+        microphoneStatus = VoicePermission(AVCaptureDevice.authorizationStatus(for: .audio))
+        speechStatus = VoicePermission(SFSpeechRecognizer.authorizationStatus())
+        microphoneGranted = microphoneStatus == .authorized
+        speechGranted = speechStatus == .authorized
+    }
+
+    /// Whether recording can start without asking the person anything.
+    var canRecordNow: Bool { microphoneGranted && speechGranted }
 
     @discardableResult
     func requestPermissions() async -> Bool {
         let mic = await requestMicrophone()
         let speech = await requestSpeech()
+        refreshPermissionState()
+        // Both prompts are answered, so the generic "denied" text is no longer
+        // the best explanation. Name only the one that is still off.
+        if !mic && !speech { errorMessage = "Microphone and Speech Recognition are both off." }
+        else if !mic { errorMessage = "Microphone access is off." }
+        else if !speech { errorMessage = "Speech Recognition is off." }
         return mic && speech
     }
 
@@ -134,6 +226,15 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     func startRecording() {
         errorMessage = nil
         liveTranscript = ""
+
+        // A reply being spoken out of the same speakers the microphone can hear
+        // is an input source. Starting to listen mid-reply meant Vantage could
+        // transcribe its own answer and treat it as a new command — the
+        // self-triggering case. Stopping the speech first is the honest
+        // resolution: the person pressed the mic, so they want to talk.
+        // Measured 2026-11-24 by reading the call sites: `isSpeaking` was
+        // published for the UI and never consulted here.
+        if isSpeaking { stopSpeaking() }
 
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable else {
@@ -215,6 +316,12 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        // Speaking while the microphone is open feeds Vantage's own voice back
+        // into the recogniser. Close the input before the first word rather than
+        // hoping the transcript looks wrong enough to discard.
+        if isRecording {
+            stopRecording()
+        }
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate

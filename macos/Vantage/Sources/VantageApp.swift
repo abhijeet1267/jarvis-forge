@@ -14,11 +14,19 @@ struct VantageApp: App {
     /// argument rather than a second build target that would need its own
     /// visibility changes. It exits before `AppDelegate` does anything, so it
     /// cannot disturb a running instance.
+    ///
+    /// `--print-voice-permissions` does the same for the two macOS privacy
+    /// decisions. Reading an authorization status does not prompt and does not
+    /// touch the microphone, but a bare `swiftc` probe has no bundle identity,
+    /// so only *this* bundle can answer what macOS thinks of *this* bundle.
     init() {
         let arguments = CommandLine.arguments
         if arguments.count >= 3, arguments[1] == "--render-approval-cards" {
             let status = ApprovalCardPreview.render(to: arguments[2])
             exit(status)
+        }
+        if arguments.contains("--print-voice-permissions") {
+            VoicePermissionReporter.run()
         }
     }
 
