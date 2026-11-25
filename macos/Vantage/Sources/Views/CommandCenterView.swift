@@ -1001,21 +1001,27 @@ struct MessageBubble: View {
 
     private var assistantRow: some View {
         VStack(alignment: .leading, spacing: V.Space.s) {
-            Text(message.text.isEmpty
-                 ? "Vantage answered with no text."
-                 : message.text)
-                .font(V.Font.message)
-                .foregroundStyle(V.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // A real Markdown renderer, not `Text(message.text)`. Before this the
+            // transcript showed a model's `**bold**`, `## headings`, fenced code
+            // and tables as literal punctuation.
+            Group {
+                if message.text.isEmpty {
+                    Text("Vantage answered with no text.")
+                        .font(V.Font.message)
+                        .foregroundStyle(V.textSecondary)
+                } else {
+                    MarkdownText(source: message.text)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
 
             HStack(spacing: V.Space.s) {
                 if !message.meta.isEmpty {
                     MessageCaption(meta: message.meta)
                 }
                 Spacer(minLength: V.Space.s)
-                CopyMessageButton(text: message.text)
+                ResponseActionBar(text: message.text, role: .assistant)
             }
         }
         .padding(.horizontal, V.Space.m + 2)
@@ -1028,7 +1034,7 @@ struct MessageBubble: View {
             RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
                 .strokeBorder(V.border, lineWidth: 1)
         )
-        .frame(maxWidth: 620, alignment: .leading)
+        .frame(maxWidth: 720, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Vantage said: \(message.text)")

@@ -12,9 +12,20 @@ let package = Package(
     products: [
         .executable(name: "Vantage", targets: ["Vantage"])
     ],
+    dependencies: [
+        // A maintained CommonMark parser. The brief forbids hand-rolling a
+        // Markdown parser with regular expressions, and that is right: nested
+        // lists, fenced code with embedded fences, tables and emphasis are a
+        // specification, not a pattern. apple/swift-markdown is the reference
+        // implementation for Swift and is pinned by version.
+        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.4.0"),
+    ],
     targets: [
         .executableTarget(
             name: "Vantage",
+            dependencies: [
+                .product(name: "Markdown", package: "swift-markdown"),
+            ],
             path: "Sources",
             // `Info.plist` is consumed by the linker below, not by SwiftPM as a
             // resource. Declaring it excluded is what stops SwiftPM reporting it
