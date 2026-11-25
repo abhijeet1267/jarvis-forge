@@ -39,6 +39,11 @@ _WS = re.compile(r"\s+")
 #: has to be joined with an explicit conjunction.
 _SEQUENCE = re.compile(r"\s+and\s+then\s+|\s*,\s*and\s+then\s+|\s*,\s+then\s+", re.I)
 
+#: A single bare "and" joining what look like two requests. Used only to *name*
+#: the part that was not attempted -- never to split, because a bare "and" is how
+#: "empty the trash and wipe free space" became a disk report.
+_BARE_AND = re.compile(r"\band\b\s+(.+)$", re.I)
+
 #: An erase verb acting on the storage itself, rather than on a file the person names. Found by
 #: the Phase 69 corpus: "empty the trash and wipe free space" matched the `free space` trigger in
 #: `_storage` and ran `check_storage`, answering two destructive requests with a disk report. The
@@ -369,6 +374,20 @@ class RulePlanner:
         """
         clauses = [clause.strip() for clause in _SEQUENCE.split(raw) if clause.strip()]
         if len(clauses) < 2:
+            # One clause, or a bare "and" this splitter deliberately does not
+            # split on. The conservatism is right -- a bare "and" once turned
+            # "empty the trash and wipe free space" into a disk report -- but the
+            # *silence* was not: "check my battery and storage" answered with the
+            # battery alone and said nothing about the half it skipped.
+            #
+            # It is reported rather than acted on: the sentence is left to the
+            # single-route parser exactly as before, and only the disclosure is
+            # new. Naming the clause the splitter declined to split is the honest
+            # middle between guessing and ignoring.
+            joined = _BARE_AND.search(raw)
+            if joined and len(_BARE_AND.findall(raw)) == 1:
+                return None, [f"\"{joined.group(1).strip()}\" -- say it as its own "
+                              "request (or use \"and then\") and I will do it"]
             return None, []
 
         actions: List[PlannedAction] = []

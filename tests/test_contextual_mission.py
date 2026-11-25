@@ -209,3 +209,39 @@ def test_asking_about_apps_does_not_open_one(planner):
     intent = planner._list_apps("which apps are running", "which apps are running")
 
     assert intent is not None and intent.tool != "open_application"
+
+def test_half_a_compound_request_is_named_not_silently_dropped():
+    """"check my battery and storage" answered with the battery alone.
+
+    The splitter deliberately does not split on a bare "and" -- it once turned
+    "empty the trash and wipe free space" into a disk report -- so the sentence
+    is still parsed as one route. What changed is that the part it did not
+    attempt is named.
+    """
+    import asyncio
+
+    from jarvis.core.models import CommandRequest
+    from jarvis.core.orchestrator import JarvisCore
+
+    core = JarvisCore()
+    response = asyncio.run(core.handle(CommandRequest(
+        text="Jarvis, check my battery and storage", source="native",
+        device_id="laptop_main", session_id="compound")))
+
+    assert [a.tool for a in response.actions] == ["get_battery_status"], (
+        "the bare-and sentence must still take one route")
+    assert "did not do that part" in response.reply
+    assert "storage" in response.reply
+
+def test_a_plain_sentence_gains_no_false_disclosure():
+    import asyncio
+
+    from jarvis.core.models import CommandRequest
+    from jarvis.core.orchestrator import JarvisCore
+
+    core = JarvisCore()
+    response = asyncio.run(core.handle(CommandRequest(
+        text="Jarvis, check my battery", source="native",
+        device_id="laptop_main", session_id="plain")))
+
+    assert "did not do that part" not in response.reply
