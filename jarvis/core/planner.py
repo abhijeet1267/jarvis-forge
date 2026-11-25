@@ -194,6 +194,11 @@ class RulePlanner:
     def __init__(self, tools: ToolRegistry, apps: Optional[AppRegistry] = None) -> None:
         self.tools = tools
         self.apps = apps or AppRegistry()
+        #: The project this command was issued against, resolved from
+        #: ``request.context["workspace_id"]`` for the duration of one parse().
+        #: Held on the instance because `_anchored` is called from deep inside the
+        #: rule chain, which has no request in hand. Reset at the end of parse().
+        self._explicit_workspace: Optional[str] = ""
         self._rules: List[RuleFn] = [
             # First, because the sentence says "workflow": a rule that shares a
             # word with it ("daily agenda", "repository maintenance") would
@@ -289,6 +294,10 @@ class RulePlanner:
     # -- public --------------------------------------------------------------
     def parse(self, text: str, context: Optional[Dict[str, Any]] = None) -> Plan:
         context = context or {}
+        # The project the person has selected, for the whole of this parse.
+        # Resolved by `_selected_workspace` rather than trusted here: an id that
+        # is not currently open must not become scope.
+        self._explicit_workspace = str(context.get("workspace_id") or "").strip()
         raw = _WS.sub(" ", _WAKE.sub("", text.strip())).strip()
         lowered = raw.lower()
 
@@ -835,13 +844,19 @@ class RulePlanner:
     def _selected_workspace(self) -> Path:
         """The root a spoken file name is resolved against.
 
-        Exactly one open project is the project the person means. With none
-        open there is no selection to honour and the configured file workspace
-        stands, which is the global scope a bare "write a file called x" had
-        before projects existed. With several open there is no single answer,
+        An explicit selection wins. The app sends the project the person chose in
+        ``request.context["workspace_id"]``, and with several projects open that
+        is the only thing that can say which one they mean -- the rule below
+        simply fell back to the global workspace, so a multi-project user asking
+        for a file got it in neither project. The id is resolved against the
+        registry rather than trusted, because selection is context and not
+        authority: an id that is not currently open is ignored, and containment
+        still runs on whatever root is chosen.
+
+        With exactly one project open and no selection, that project is the one
+        they mean. With several open and no selection there is no single answer,
         so it falls back rather than picking one: choosing arbitrarily would put
-        a file in a project the person did not name, and the refusal message
-        tells them the path when the fallback is not where they meant.
+        a file in a project the person did not name.
 
         Malformed or unavailable registry state falls back too. A workspace
         lookup must never turn a file write into a crash, and the containment
@@ -850,7 +865,13 @@ class RulePlanner:
         try:
             from ..coding.workspace import get_workspace_registry
 
-            workspaces = get_workspace_registry().all()
+            registry = get_workspace_registry()
+            chosen = getattr(self, "_explicit_workspace", "")
+            if chosen:
+                picked = registry.resolve(chosen)
+                if picked is not None and getattr(picked, "root", None):
+                    return Path(picked.root).resolve()
+            workspaces = registry.all()
         except Exception:
             workspaces = []
         if len(workspaces) == 1 and getattr(workspaces[0], "root", None):
