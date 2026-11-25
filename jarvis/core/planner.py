@@ -926,7 +926,12 @@ class RulePlanner:
         return None
 
     def _list_apps(self, text: str, raw: str) -> Optional[Intent]:
-        if re.search(r"\b(list|show|what)\b.*\bapps?\b", text) or "available apps" in text:
+        # "which" is the word people actually use -- "which apps are running",
+        # "which applications are open" -- and it was missing from this list, so
+        # the commonest phrasing of an answerable question reached nothing while
+        # its synonym "show apps" worked. Measured 2026-11-25.
+        if re.search(r"\b(list|show|what|which)\b.*\b(apps?|applications?)\b",
+                     text) or "available apps" in text:
             return Intent("list_apps", tool="get_running_applications")
         return None
 

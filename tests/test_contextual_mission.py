@@ -195,3 +195,17 @@ def test_a_failed_artifact_action_is_not_a_reference():
     session._track_artifact(types.SimpleNamespace(actions=[action]))
 
     assert session.last_artifact_id == ""
+
+def test_which_apps_are_running_asks_the_registry(planner):
+    """"which" is the commonest phrasing and was the one word missing."""
+    for phrase in ("which apps are running", "which applications are open",
+                   "show apps", "list apps"):
+        intent = planner._list_apps(phrase, phrase)
+        assert intent is not None, phrase
+        assert intent.tool == "get_running_applications"
+
+def test_asking_about_apps_does_not_open_one(planner):
+    """A listing question must not become a launch."""
+    intent = planner._list_apps("which apps are running", "which apps are running")
+
+    assert intent is not None and intent.tool != "open_application"
