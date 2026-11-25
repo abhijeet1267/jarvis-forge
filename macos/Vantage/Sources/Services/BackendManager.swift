@@ -283,7 +283,9 @@ final class BackendManager: ObservableObject {
 
     func connect() async {
         state = .checking
+        trace("CONNECT_BEGIN", "url=\(Self.backendBaseURL) profile=\(Self.resolvedHome()) explicit=\(Self.requestedProfileIsExplicit())")
         let owned = await checkBackend()
+        trace("CHECK_BACKEND_RESULT", "owned=\(owned)")
         if owned {
             // Something already owns the port. Never spawn a second backend
             // over it — `uv run` would fail on the bind or orphan the first
@@ -339,12 +341,15 @@ final class BackendManager: ObservableObject {
     func refreshHealth() async -> Bool {
         do {
             health = try await healthFetcher()
+            trace("HEALTH_FETCHED", "status=\(health?.status ?? "nil")")
             if health?.status == "ok" {
                 state = .running
                 return true
             }
+            trace("HEALTH_NOT_OK", "status=\(health?.status ?? "nil")")
             return false
         } catch let e as HealthFetchError {
+            trace("HEALTH_FETCH_ERROR", "\(e)")
             // A 401 means the backend ANSWERED — it is reachable, but the token was
             // rejected. Say so accurately (and point at the token file) instead of
             // mislabelling it as an outage. A non-401 HTTP error is a reachable
@@ -392,8 +397,12 @@ final class BackendManager: ObservableObject {
     /// `/health`. `/health/identity` needs no token, so Settings can still say
     /// which build is at the other end.
     private func fetchIdentityQuietly() async {
-        guard let response = try? await identityFetcher() else { return }
+        guard let response = try? await identityFetcher() else {
+            trace("IDENTITY_FETCH_FAILED", "url=\(Self.backendBaseURL)/health/identity")
+            return
+        }
         identity = response.identity
+        trace("IDENTITY_OK", "profile=\(response.identity?.profile ?? "nil")")
         stale = response.code?.stale ?? false
         // A 401 on /health is often a *symptom* of the real problem: the app was
         // launched for an explicit profile but the backend on the port serves a
@@ -416,7 +425,9 @@ final class BackendManager: ObservableObject {
     /// a stale build, an older build without the identity route, or another
     /// checkout entirely.
     func refresh() async {
+        trace("REFRESH_BEGIN", "url=\(Self.backendBaseURL)")
         let healthy = await refreshHealth()
+        trace("REFRESH_HEALTH_RESULT", "healthy=\(healthy) state=\(String(describing: state))")
         if healthy {
             await checkIdentity()
         }
