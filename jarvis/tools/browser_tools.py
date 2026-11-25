@@ -52,6 +52,37 @@ def _controller() -> Any:
     return BrowserController.get_instance()
 
 
+def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
+    """The session these tools may act on, and why not when they may not.
+
+    Returns ``(session_id, None)`` or ``(None, refusal)``.
+
+    A session id the caller *names* used to be used as given. That made every
+    tool reachable across conversations: the controller's `latest_session_for`
+    scoped the automatic choice correctly -- "another conversation's browser is
+    not this one's to read" -- but nothing checked an explicit one. A conversation
+    that knew or guessed another's id could read its page, click in it or close
+    it.
+
+    So an explicit id is verified against the caller, and an unknown id gets the
+    same answer as a foreign one: this conversation has no such page. Saying
+    "that is not yours" would confirm the id exists.
+    """
+    controller = _controller()
+    wanted = (browser_session or "").strip()
+    if wanted:
+        session = controller._sessions.get(wanted)
+        if session is None or getattr(session, "owner_session", None) != ctx.session_id:
+            return None, fail(
+                "browser", "There is no page by that name in this conversation. "
+                'Say "open <url>" first.', device=ctx.device_id)
+        return wanted, None
+    automatic = controller.latest_session_for(ctx.session_id)
+    if not automatic:
+        return None, fail("browser", "There is no page open in this conversation. "
+                         'Say "open <url>" first.', device=ctx.device_id)
+    return automatic, None
+
 def _not_available(tool: str, device: str) -> Any:
     from .browser_controller import PLAYWRIGHT_AVAILABLE, PLAYWRIGHT_MISSING
 
@@ -123,11 +154,9 @@ async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.read", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.read", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
 
     result = await _controller().read_page(session_id)
     if not result.ok:
@@ -156,12 +185,9 @@ async def browser_page_info(ctx: ToolContext, browser_session: str = "") -> Any:
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.page_info", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.page_info",
-                    "There is no page open in this conversation. Say \"open <url>\" first.",
-                    device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
 
     title = await _controller().page_title(session_id)
     url = await _controller().current_url(session_id)
@@ -193,11 +219,9 @@ async def browser_click(ctx: ToolContext, browser_session: str = "", selector: s
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.click", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.click", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
     if not (selector or "").strip():
         return fail("browser.click", "What should I click?", device=ctx.device_id)
 
@@ -215,11 +239,9 @@ async def browser_type(ctx: ToolContext, browser_session: str = "", selector: st
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.type", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.type", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
     if not (selector or "").strip():
         return fail("browser.type", "Which field should I type into?", device=ctx.device_id)
 
@@ -236,11 +258,9 @@ async def browser_close(ctx: ToolContext, browser_session: str = "") -> Any:
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.close", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.close", "There is no page open in this conversation to "
-                    "close.", device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
 
     result = await _controller().close_session(session_id)
     if not result.ok:
