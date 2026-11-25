@@ -703,7 +703,11 @@ async def copy_file(ctx: ToolContext, source: str = "", destination: str = "") -
     src, dst = _resolve(source), _resolve(destination)
     if not src.exists():
         return fail("copy_file", f"Source not found: {src}", device=ctx.device_id)
-    guard = _guard(src)
+    # Both ends are guarded. Only the source used to be checked, so a copy whose
+    # destination sat in a protected tree (~/.ssh, /etc) was written to anyway
+    # (measured 2026-11-25), contradicting this module's rule that protected
+    # locations are refused outright.
+    guard = _guard(src) or _guard(dst)
     if guard:
         return fail("copy_file", guard, device=ctx.device_id)
 
@@ -731,7 +735,9 @@ async def move_file(ctx: ToolContext, source: str = "", destination: str = "") -
     src, dst = _resolve(source), _resolve(destination)
     if not src.exists():
         return fail("move_file", f"Source not found: {src}", device=ctx.device_id)
-    guard = _guard(src)
+    # Both ends are guarded for the same reason as copy_file: a move whose
+    # destination is protected would otherwise place the file there.
+    guard = _guard(src) or _guard(dst)
     if guard:
         return fail("move_file", guard, device=ctx.device_id)
 
@@ -861,6 +867,11 @@ async def compress_path(ctx: ToolContext, path: str = "", destination: str = "")
         return fail("compress_path", f"Nothing to compress at {src}", device=ctx.device_id)
 
     archive = _resolve(destination) if destination else src.with_suffix(src.suffix + ".zip")
+    # The source and the archive it writes are guarded alike: without the
+    # destination check a zip could be created inside a protected tree.
+    guard = _guard(src) or _guard(archive)
+    if guard:
+        return fail("compress_path", guard, device=ctx.device_id)
     try:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
             if src.is_dir():
@@ -968,6 +979,10 @@ SPECS = [
             name="list_directory",
             description="List the contents of a directory.",
             risk=RiskLevel.READ,
+            # "list the files" is the request people make; the handler's own name
+            # is the mechanism. The alias keeps that spelling resolvable for a
+            # model-proposed call without a second implementation.
+            aliases=("list_files",),
             parameters={"path": "string"},
             required_parameters=["path"],
             tags=["files", "read"],
