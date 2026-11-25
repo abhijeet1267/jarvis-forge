@@ -558,7 +558,17 @@ def test_conversations_can_be_listed_most_recent_first(client: TestClient) -> No
     for entry in listed:
         assert {"id", "title", "created_at", "updated_at", "message_count"} <= set(entry), (
             "a listing entry is missing a field the history panel reads")
-        assert entry["message_count"] >= 1
+        # The count is a number, not necessarily at least one. A conversation
+        # exists from the moment it is created or registered; its first turn may
+        # not have been written yet. This assertion used to demand >= 1 for every
+        # entry, which held only while the suite's shared database happened to
+        # contain no empty conversation -- running test_r22_shared_conversation.py
+        # first leaves one (its register_session creates the title before any
+        # turn), and this test then failed for a reason that had nothing to do
+        # with most-recent-first ordering. The property under test is the order
+        # asserted above; the field check is about shape.
+        assert isinstance(entry["message_count"], int)
+        assert entry["message_count"] >= 0
 
 
 def test_listing_respects_the_limit(client: TestClient) -> None:
