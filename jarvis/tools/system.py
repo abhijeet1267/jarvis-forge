@@ -63,9 +63,24 @@ async def system_status(ctx: ToolContext) -> Any:
     if code == 0:
         info["disk"] = out
 
+    # Memory and disk belong in the sentence, not just in the payload.
+    #
+    # "Slow" is at least as often memory or disk as CPU, and this message said
+    # only "System looks healthy: 18 CPUs, load ..." -- so a person asking why
+    # their Mac was slow was told it was healthy on the one measure that had not
+    # been asked about. The figures were already collected (`vm_stat`, `disk`)
+    # and returned; only the sentence omitted them.
+    detail = ""
+    if info.get("memory_total"):
+        detail += f" Memory total: {info['memory_total']}."
+    _disk = str(info.get("disk") or "")
+    if _disk:
+        # df's summary line names the filesystem and the free space; the tail is
+        # what a person reads.
+        detail += f" Disk: {_disk.strip().splitlines()[-1].strip()}."
     return ok(
         "system_status",
-        f"System looks healthy: {info.get('cpu_count')} CPUs, load {info.get('uptime', 'n/a')}.",
+        f"{info.get('cpu_count')} CPUs, load {info.get('uptime', 'n/a')}.{detail}",
         device=ctx.device_id, verified=True,
         **info,
     )

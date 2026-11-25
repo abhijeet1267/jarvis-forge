@@ -442,13 +442,25 @@ async def laptop_processes(
         cap = 15
     cap = max(1, min(cap, 100))
     top = procs[:cap]
+    # The executable's own name, not its full path. `ps` reports
+    # "/System/Library/.../WebKit.WebContent" and the tail is what a person
+    # recognises -- the leading path pushed the CPU figure off the line.
+    def _short(name: str) -> str:
+        return (name or "").rstrip("/").rsplit("/", 1)[-1] or (name or "?")
+
     listing = "\n".join(
-        f"  {p['pid']:<7}{p['cpu']:>6.1f}%  {p['mem']:>6.1f}%  {p['name']}" for p in top
+        f"  {_short(p['name']):<34}{p['cpu']:>6.1f}% cpu  {p['mem']:>5.1f}% mem"
+        for p in top
     )
     scope = f" matching {name!r}" if name else ""
+    # The listing belongs in the message. It used to say "top 5 by cpu shown"
+    # and show nothing -- the structured `listing` was returned but the reply is
+    # composed from `message`, so a person asking "why is my Mac slow" got a
+    # sentence promising a list that never appeared. Measured 2026-11-25.
     return ok(
         "laptop_processes",
-        f"{len(procs)} process(es){scope}; top {len(top)} by {key} shown.",
+        f"{len(procs)} process(es){scope}; top {len(top)} by {key}:"
+        + (f"\n{listing}" if listing else " none."),
         device=ctx.device_id,
         processes=top,
         total=len(procs),
