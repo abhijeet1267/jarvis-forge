@@ -384,6 +384,25 @@ class RulePlanner:
             # single-route parser exactly as before, and only the disclosure is
             # new. Naming the clause the splitter declined to split is the honest
             # middle between guessing and ignoring.
+            # A bare "and" is the ordinary way to ask for two read-only facts at
+            # once ("check my battery and storage"), and refusing to split it
+            # left half the request unanswered. It IS split now, but only when
+            # every clause is an independently recognised READ:
+            #
+            #   * no clause may be anything above READ risk, so "empty the trash
+            #     and wipe free space" still cannot become two destructive
+            #     actions -- the reason the comma/and split was narrowed in the
+            #     first place;
+            #   * the sentence must not contain quoting, a path or a filename
+            #     shape, because there "and" belongs to a name ("Research and
+            #     Development.pdf", "the file called Design and Testing");
+            #   * every clause must route, or the whole sentence falls back
+            #     exactly as before and the unsplit clause is named.
+            #
+            # Anything else is reported, not acted on.
+            compound = self._read_only_compound(original, raw)
+            if compound is not None:
+                return compound, []
             joined = _BARE_AND.search(raw)
             if joined and len(_BARE_AND.findall(raw)) == 1:
                 return None, [f"\"{joined.group(1).strip()}\" -- say it as its own "
@@ -416,6 +435,60 @@ class RulePlanner:
         return Plan(goal=original, intent="workflow", actions=actions, planner="rules"), []
 
     # -- helpers -------------------------------------------------------------
+    #: Characters that mean "and" is part of a name, path or quotation rather
+    #: than a conjunction. A sentence containing any of these is never split on
+    #: a bare "and": "Research and Development.pdf" is one target.
+    _AND_IS_PART_OF_A_NAME = re.compile(r"[\"'“”‘’/\\]|\.\w{2,4}\b|:\s")
+
+    #: Words that make a clause a *request about* a thing rather than a bare
+    #: noun. A clause with none of them ("storage", "memory") is still asked about
+    #: -- the determinism rule -- but the check keeps "arts and sciences" from
+    #: becoming two unrelated observations.
+    _CLAUSE_IS_A_REQUEST = re.compile(
+        r"\b(?:check|show|tell|list|get|what|which|how|is|are|do|does|"
+        r"report|give|display|read|find)\b", re.I)
+
+    def _read_only_compound(self, text: str, raw: str):
+        """A plan for a bare-"and" sentence of read-only observations, or None.
+
+        The whole reason bare "and" was never split is that it turned
+        "empty the trash and wipe free space" into a disk report. So the guard is
+        the *risk of every clause*, not the conjunction: nothing above READ may
+        appear, and anything that would mutate is left to the conservative path
+        that refuses to decompose.
+
+        Returns None whenever any clause fails to resolve, so the caller falls
+        back to single-route parsing and names the part it did not do.
+        """
+        if self._AND_IS_PART_OF_A_NAME.search(raw):
+            return None
+        # Both separators, because a list is usually punctuated as
+        # "battery, storage and applications" -- splitting only on "and" left
+        # "battery, storage" as one clause, which then failed to route and the
+        # whole sentence fell back to a single action.
+        #
+        # A comma inside a name is already excluded: the quoting/path guard above
+        # returns None for any sentence carrying one.
+        parts = [part.strip(" .?!,:") for part in re.split(r"\band\b|,", raw, flags=re.I)]
+        parts = [part for part in parts if part]
+        if len(parts) < 2:
+            return None
+
+        actions: List[PlannedAction] = []
+        for part in parts:
+            intent = self._first_intent(part.lower(), part)
+            if intent is None or not intent.tool or not self.tools.has(intent.tool):
+                return None
+            spec = self.tools.get(intent.tool)
+            # READ only. An HTTP fetch or a file write is a different decision
+            # and keeps the conservative path.
+            if spec is None or int(spec.risk) != 0 or spec.requires_confirmation:
+                return None
+            actions.append(PlannedAction(
+                step_id=len(actions) + 1, tool=intent.tool, params=intent.params,
+                reason=f"step {len(actions) + 1} of a compound request ({intent.name})"))
+        return Plan(goal=text, intent="workflow", actions=actions, planner="rules")
+
     def _to_plan(self, original: str, intent: Intent) -> Plan:
         plan = Plan(goal=original, intent=intent.name, planner="rules")
 

@@ -210,13 +210,12 @@ def test_asking_about_apps_does_not_open_one(planner):
 
     assert intent is not None and intent.tool != "open_application"
 
-def test_half_a_compound_request_is_named_not_silently_dropped():
-    """"check my battery and storage" answered with the battery alone.
+def test_a_read_only_bare_and_sentence_runs_both_halves():
+    """"check my battery and storage" now answers both.
 
-    The splitter deliberately does not split on a bare "and" -- it once turned
-    "empty the trash and wipe free space" into a disk report -- so the sentence
-    is still parsed as one route. What changed is that the part it did not
-    attempt is named.
+    It previously ran one route and disclosed the omission. The conjunction is
+    split now because the guard is the risk of every clause, not the word "and":
+    nothing above READ may appear in either half.
     """
     import asyncio
 
@@ -228,10 +227,36 @@ def test_half_a_compound_request_is_named_not_silently_dropped():
         text="Jarvis, check my battery and storage", source="native",
         device_id="laptop_main", session_id="compound")))
 
-    assert [a.tool for a in response.actions] == ["get_battery_status"], (
-        "the bare-and sentence must still take one route")
-    assert "did not do that part" in response.reply
-    assert "storage" in response.reply
+    tools = [a.tool for a in response.actions]
+    assert tools == ["get_battery_status", "check_storage"], tools
+    assert "did not do that part" not in response.reply
+
+def test_a_bare_and_never_splits_a_consequential_request():
+    """The reason the split was narrowed in the first place must still hold."""
+    import asyncio
+
+    from jarvis.core.models import CommandRequest
+    from jarvis.core.orchestrator import JarvisCore
+
+    core = JarvisCore()
+    response = asyncio.run(core.handle(CommandRequest(
+        text="Jarvis, check my battery and delete my files", source="native",
+        device_id="laptop_main", session_id="mixed")))
+
+    tools = [a.tool for a in response.actions]
+    assert "delete_file" not in tools, f"a mixed-risk sentence was split: {tools}"
+    assert tools == ["get_battery_status"]
+
+def test_a_filename_containing_and_is_one_target(tmp_path):
+    """\"Research and Development.pdf\" is a name, not two requests."""
+    from jarvis.core.planner import RulePlanner
+    from jarvis.tools import build_default_registry
+
+    planner = RulePlanner(build_default_registry())
+    plan = planner.parse("Jarvis, open Research and Development.pdf")
+
+    tools = [a.tool for a in plan.actions]
+    assert len(tools) <= 1, f"a filename was split on its \"and\": {tools}"
 
 def test_a_plain_sentence_gains_no_false_disclosure():
     import asyncio
