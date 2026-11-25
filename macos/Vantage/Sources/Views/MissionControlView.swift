@@ -90,6 +90,7 @@ struct MissionControlView: View {
 
                 if let mission = selected {
                     controls(for: mission)
+                    stepPanel(mission)
                     ProofLensPanel(mission: mission, proof: proof, proofError: proofError,
                                    receipt: receipt, receiptError: receiptError,
                                    receiptLoading: receiptLoading,
@@ -486,6 +487,80 @@ struct MissionControlView: View {
             }
         }
         return nil
+    }
+
+    /// The plan as the backend holds it: what has run, what has not, and what
+    /// each waiting step is waiting for.
+    ///
+    /// The receipt shows this *after* the fact. While a mission is running the
+    /// same information is the only way to tell "working" from "stuck": a step
+    /// whose `depends_on` has not finished is waiting on purpose, and one with no
+    /// dependencies that sits `pending` is a different problem. The backend has
+    /// always sent `depends_on`; nothing decoded it, so the two looked identical.
+    @ViewBuilder
+    private func stepPanel(_ mission: APIModels.Mission) -> some View {
+        if let steps = mission.steps, !steps.isEmpty {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                SectionHeader("Plan")
+                Text("\(steps.filter { $0.status == "done" }.count) of \(steps.count) step(s) done.")
+                    .font(V.Font.caption)
+                    .foregroundColor(V.textSecondary)
+                ForEach(steps) { step in
+                    HStack(alignment: .top, spacing: V.Space.s) {
+                        Text(marker(for: step.status))
+                            .foregroundColor(colour(for: step.status))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(step.title.isEmpty ? step.step_id : step.title)
+                                .font(V.Font.body)
+                                .foregroundColor(V.text)
+                            HStack(spacing: V.Space.xs) {
+                                Text(step.status)
+                                    .font(V.Font.caption).foregroundColor(V.textTertiary)
+                                if let tool = step.tool, !tool.isEmpty {
+                                    Text("·").foregroundColor(V.textTertiary)
+                                    Text(tool).font(V.Font.mono)
+                                        .foregroundColor(V.textTertiary)
+                                }
+                                if !step.dependencies.isEmpty {
+                                    Text("·").foregroundColor(V.textTertiary)
+                                    // Named, not implied: this is the answer to
+                                    // "why has nothing happened yet".
+                                    Text("after " + step.dependencies.joined(separator: ", "))
+                                        .font(V.Font.caption).foregroundColor(V.textSecondary)
+                                }
+                            }
+                            if let detail = step.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(V.Font.caption)
+                                    .foregroundColor(V.textTertiary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func marker(for status: String) -> String {
+        switch status {
+        case "done": return "●"
+        case "failed": return "✕"
+        case "skipped": return "–"
+        case "running": return "◐"
+        default: return "○"
+        }
+    }
+
+    private func colour(for status: String) -> Color {
+        switch status {
+        case "done": return V.success
+        case "failed": return V.danger
+        case "running": return V.accent
+        default: return V.textTertiary
+        }
     }
 
     /// What this mission actually produced.

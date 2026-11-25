@@ -1706,8 +1706,20 @@ extension APIModels {
         /// The tool call this step makes, as the server recorded it. Optional so
         /// a step written by an older server still decodes.
         let params: ToolParams?
+        /// Steps that must finish before this one may start.
+        ///
+        /// The backend has always sent this (`MissionStep.to_dict` carries
+        /// `depends_on`); the app simply did not decode it, so a step waiting on
+        /// another looked identical to one that was free to run -- which is the
+        /// difference between "the mission is stuck" and "the mission is
+        /// working". Optional so a step from an older server still decodes.
+        let depends_on: [String]?
 
         var id: String { step_id }
+
+        /// Names of the steps this one waits on, empty when it is immediately
+        /// eligible.
+        var dependencies: [String] { depends_on ?? [] }
     }
 
     struct MissionList: Codable {
