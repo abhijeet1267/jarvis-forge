@@ -499,6 +499,33 @@ class MemoryStore:
             )
         return item
 
+    def touch_recalled(self, memory_ids: List[str], *, when: Any = None) -> int:
+        """Record that these memories were actually given to a model.
+
+        Called at the context-dispatch boundary -- ``jarvis/memory/context.py``
+        decides inclusion -- and never from a search. A search result is a
+        *candidate*; marking every candidate as recalled would make the field
+        mean "this matched a query once", which is not what a person reading
+        "last used" expects.
+
+        Batched into one statement because a turn can include a dozen memories
+        and a per-row write would put a dozen transactions on the reply path.
+        Returns how many rows the update matched. A failure is the caller's to
+        swallow: losing a timestamp must never lose a conversation.
+        """
+        ids = [str(m) for m in (memory_ids or []) if m]
+        if not ids:
+            return 0
+        stamp = when or utcnow().isoformat()
+        placeholders = ",".join("?" for _ in ids)
+        with self.db.cursor() as cur:
+            cur.execute(
+                f"UPDATE memories SET last_recalled_at = ? "
+                f"WHERE id IN ({placeholders})",
+                (stamp, *ids),
+            )
+            return int(cur.rowcount or 0)
+
     def pin(self, memory_id: str, pinned: bool = True) -> bool:
         """Pin or unpin a record. Returns whether a row was updated."""
         with self.db.cursor() as cur:

@@ -477,6 +477,18 @@ class JarvisCore:
             ]
             context.block = ""
 
+        # Recorded here because this is the boundary where inclusion is already
+        # decided: `context.used` is exactly what went into the system prompt
+        # below, so the timestamp means "a model was given this", not "a search
+        # once matched it". A failure is swallowed -- a lost timestamp must
+        # never cost a conversation.
+        try:
+            if context.used:
+                self.memory.touch_recalled([m.memory_id for m in context.used])
+        except Exception as exc:
+            log.info("could not record memory recall",
+                     extra_fields={"error": str(exc)[:120]})
+
         return {
             "system": compose_system(system, context),
             "context": context.as_dict(),
@@ -1363,7 +1375,19 @@ class JarvisCore:
         # made two 30s reads, so the wait a person faces was 60s and the number in the
         # code meant nothing. A confirmation held for this long is still an answer.
         with request_budget(SENTENCE_BUDGET):
-            return await self._handle(request)
+            response = await self._handle(request)
+        # Every turn passes through here, which is why extraction lives at this
+        # level: a conversational sentence that ran no tool still carries a
+        # preference or a decision worth keeping, and _handle has several early
+        # returns (guard refusal, model reply, clarification) that would each
+        # need their own call. It runs after the answer is composed, so a slow
+        # memory write can never delay the reply, and a failure here can never
+        # change it.
+        try:
+            self._extract_memories(request)
+        except Exception as exc:
+            log.info("memory extraction failed", extra_fields={"error": str(exc)[:160]})
+        return response
 
     async def _handle(self, request: CommandRequest) -> CommandResponse:
         """Process one inbound command end-to-end."""
@@ -2628,6 +2652,108 @@ class JarvisCore:
         except Exception as exc:  # memory must never break a command that worked
             log.info("voice operator v2: could not record an entity: %s", type(exc).__name__)
 
+    def _extract_memories(self, request: CommandRequest) -> None:
+        """Keep what the person said that is worth remembering.
+
+        Before this existed a memory was only ever written by an explicit
+        "remember ...", so a stated preference or a project decision vanished
+        with the conversation and every Memory Centre category stayed empty.
+
+        Nothing is stored that the person did not state, and a correction is
+        handled as a correction: it supersedes the fact it replaces rather than
+        sitting beside it, because two contradictory memories leave retrieval to
+        guess which is current.
+
+        The switch is the person's. With memory_extraction_enabled off nothing
+        is written, and a temporary conversation opts out entirely -- its turns
+        are not consolidated into durable memory.
+        """
+        from ..memory.extract import extract, is_correction
+
+        if not bool(getattr(self.settings, "memory_extraction_enabled", True)):
+            return
+        if bool(getattr(request, "context", {}).get("temporary")):
+            return
+        text = str(getattr(request, "text", "") or "")
+        if not text.strip():
+            return
+
+        candidates = extract(text)
+        if not candidates:
+            return
+
+        project_id = str((request.context or {}).get("workspace_id") or "")
+        try:
+            from ..memory.store import MemoryScope
+
+            for candidate in candidates:
+                try:
+                    remembered = self.memory.remember(
+                        candidate.content,
+                        scope=MemoryScope.LONG_TERM if candidate.category in
+                              ("personal", "procedural") else MemoryScope.PROJECT,
+                        source="orchestrator",
+                        source_type="USER_EXPLICIT" if candidate.stated_by_user
+                                    else "ASSISTANT_INFERENCE",
+                        category=candidate.category,
+                        conversation_id=request.session_id or "",
+                        summary=candidate.reason,
+                        project_id=project_id or None,
+                    )
+                    if is_correction(candidate.content):
+                        # Supersede the fact this one replaces, honouring the
+                        # new row's id -- supersession is directional and the
+                        # successor is what supersedes_id names.
+                        self._supersede_matching(
+                            candidate.content, new_id=getattr(remembered, "id", ""),
+                            project_id=project_id)
+                except Exception as exc:
+                    # One unstoreable candidate must not lose the others, and
+                    # must never fail the turn.
+                    log.info("could not remember a candidate",
+                             extra_fields={"error": str(exc)[:120]})
+        except Exception as exc:
+            log.info("memory extraction unavailable",
+                     extra_fields={"error": str(exc)[:160]})
+
+    def _supersede_matching(self, content: str, *, new_id: str = "",
+                            project_id: str = "") -> None:
+        """Mark the live memory this correction replaces as superseded.
+
+        Matching is deliberately narrow -- a high keyword overlap in the same
+        project -- because superseding the wrong fact removes something the
+        person still meant. Choosing not to supersede only leaves a duplicate;
+        choosing wrongly loses information.
+        """
+        if not new_id:
+            return
+        try:
+            words = {w for w in re.findall(r"[a-z0-9]{4,}", content.lower())}
+            if len(words) < 2:
+                return
+            from ..memory.store import MemoryStore
+
+            store = MemoryStore()
+            best = None
+            best_overlap = 0.0
+            for item in store.all(project_id=project_id or None):
+                if getattr(item, "id", "") == new_id:
+                    continue
+                other = {w for w in re.findall(r"[a-z0-9]{4,}",
+                                               (item.content or "").lower())}
+                if not other:
+                    continue
+                overlap = len(words & other) / len(words | other)
+                if overlap > best_overlap:
+                    best_overlap, best = overlap, item
+            # Two sentences about the same subject share most of their
+            # vocabulary; unrelated ones share almost none.
+            if best is not None and best_overlap >= 0.5:
+                store.supersede(best.id, new_id)
+        except Exception as exc:
+            log.info("could not supersede a corrected memory",
+                     extra_fields={"error": str(exc)[:120]})
+
     def _remember_outcome(self, request: CommandRequest, response: CommandResponse) -> None:
         """Record a session-scoped memory of what happened."""
         if not response.actions:
@@ -2639,6 +2765,11 @@ class JarvisCore:
             f"User asked: {request.text}. Result: {summary}",
             scope=MemoryScope.SESSION,
             source="orchestrator",
+            # An episodic record: something that happened, in this conversation.
+            # It is not a durable fact about the person, and categorising it
+            # keeps it out of the Memory Centre's "uncategorised" bucket, which
+            # is where a surface should show things the person actually stated.
+            category="episodic",
         )
 
     def _slow_mac_explanation(self, response: CommandResponse) -> str:
