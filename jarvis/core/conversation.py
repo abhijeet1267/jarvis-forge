@@ -32,6 +32,7 @@ half-conversations.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from ..logging_setup import get_logger
@@ -722,46 +723,98 @@ class ConversationService:
             return []
         limit = max(1, min(int(limit or 50), 200))
         pid = str(project_id or "").strip()
-        pattern = _like_pattern(needle)
 
-        sql = """
-            SELECT * FROM (
-                SELECT 'chat' AS store, id AS message_id,
-                       conversation_id, role, content, timestamp AS created_at
-                FROM ai_messages
-                WHERE role IN ('user', 'assistant')
-                  AND content LIKE ? ESCAPE '\\'
-                UNION ALL
-                SELECT 'pipeline' AS store, message_id,
-                       session_id AS conversation_id, role, content,
-                       created_at
-                FROM messages
-                WHERE role IN ('user', 'assistant')
-                  AND content LIKE ? ESCAPE '\\'
-            ) AS hits
-            WHERE NOT EXISTS (
-                SELECT 1 FROM ai_chats c
-                WHERE c.id = hits.conversation_id AND c.deleted_at IS NOT NULL
-            )
-        """
-        params: List[Any] = [pattern, pattern]
-        if pid:
-            sql += """
-              AND EXISTS (
-                SELECT 1 FROM ai_chats c2
-                WHERE c2.id = hits.conversation_id AND c2.project_id = ?
-              )
+        # A question is not a substring. The pattern used to be the whole query
+        # wrapped in %, so "brazed plate exchanger orifice" matched nothing even
+        # when a turn contained "brazed plate exchanger ... orifice" -- only a
+        # contiguous copy of the entire input could ever match. Measured: that
+        # query returned 0 hits against a stored turn that plainly contains
+        # every one of its words.
+        #
+        # Term matching is for *questions*. A query whose specificity lives in
+        # its punctuation -- "100%", "v2.1", "file.txt" -- must match exactly,
+        # because splitting it destroys the very thing being searched for:
+        # "100%" and "100x" both reduce to the token "100", so term matching
+        # would answer a question about a percentage with a turn about a
+        # multiplier. Those queries keep the original exact-substring path.
+        if _has_specific_characters(needle):
+            terms: List[str] = []
+        else:
+            terms = _search_terms(needle)
+        if not terms:
+            return _exact_search(self.db, needle, limit=limit, project_id=pid)
+
+        def _run(join: str, terms_for_clause: List[str]) -> List[Any]:
+            """One query with the terms joined by ``join``."""
+            clause = "".join(
+                (f" {join} " if i else "") + "content LIKE ? ESCAPE '\\'"
+                for i in range(len(terms_for_clause)))
+            score_parts = ["(CASE WHEN content LIKE ? ESCAPE '\\' THEN 100 ELSE 0 END)"]
+            score_args: List[Any] = [_like_pattern(needle)]
+            for term in terms_for_clause:
+                score_parts.append(
+                    "(CASE WHEN content LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END)")
+                score_args.append(_like_pattern(term))
+            score_sql = " + ".join(score_parts)
+            clause_args = [_like_pattern(t) for t in terms_for_clause]
+
+            statement = f"""
+                SELECT * FROM (
+                    SELECT 'chat' AS store, id AS message_id,
+                           conversation_id, role, content, timestamp AS created_at,
+                           ({score_sql}) AS score
+                    FROM ai_messages
+                    WHERE role IN ('user', 'assistant') AND ({clause})
+                    UNION ALL
+                    SELECT 'pipeline' AS store, message_id,
+                           session_id AS conversation_id, role, content,
+                           created_at,
+                           ({score_sql}) AS score
+                    FROM messages
+                    WHERE role IN ('user', 'assistant') AND ({clause})
+                ) AS hits
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM ai_chats c
+                    WHERE c.id = hits.conversation_id AND c.deleted_at IS NOT NULL
+                )
             """
-            params.append(pid)
-        sql += " ORDER BY datetime(created_at) DESC, created_at DESC LIMIT ?"
-        params.append(limit)
+            args: List[Any] = (list(score_args) + clause_args
+                               + list(score_args) + clause_args)
+            if pid:
+                statement += """
+                  AND EXISTS (
+                    SELECT 1 FROM ai_chats c2
+                    WHERE c2.id = hits.conversation_id AND c2.project_id = ?
+                  )
+                """
+                args.append(pid)
+            statement += (" ORDER BY score DESC, datetime(created_at) DESC,"
+                          " created_at DESC LIMIT ?")
+            args.append(limit)
+            try:
+                return self.db.query(statement, tuple(args))
+            except Exception as exc:
+                log.info("could not search conversations",
+                         extra_fields={"error": str(exc)[:120]})
+                return []
 
-        try:
-            rows = self.db.query(sql, tuple(params))
-        except Exception as exc:
-            log.info("could not search conversations",
-                     extra_fields={"error": str(exc)[:120]})
-            return []
+        # Strict first, then looser. A sidebar search for "legacy answer" must
+        # not also return the turn that shares only "legacy" -- it shows the
+        # same conversation twice for a phrase it does not contain. But a
+        # natural-language question rarely has all its words in one turn, so
+        # requiring every term would recover nothing either. All-terms-then-any
+        # answers both: precise when precision is available, useful when it is
+        # not, and never claims the looser result was an exact match.
+        rows = _run("AND", terms)
+        if not rows and len(terms) > 1:
+            rows = _run("OR", terms)
+        if not rows:
+            return self._rows_to_hits([], needle)
+        return self._rows_to_hits(rows, needle)
+
+    @staticmethod
+    def _rows_to_hits(rows: List[Any], needle: str) -> List[Dict[str, Any]]:
+        """The public hit shape, built in one place."""
         return [
             {
                 "conversation_id": str(r["conversation_id"]),
@@ -1119,11 +1172,116 @@ def _snippet(content: str, needle: str, radius: int = 40) -> str:
     return out
 
 
+def _has_specific_characters(needle: str) -> bool:
+    """Whether this query's meaning lives in punctuation rather than words.
+
+    "100%" and "v2.1" and "notes.txt" are all specific because of what is *not*
+    a letter: dropping it collapses the query onto a common token. Those must
+    match exactly. An ordinary question has nothing but letters, spaces and
+    question marks, and is better served by matching its terms.
+    """
+    return bool(re.search(r"[%._/\-+=@#$&*()\[\]{}:;\"'<>|\\~`^]", needle))
+
+
+def _exact_search(db: Any, needle: str, *, limit: int,
+                  project_id: str) -> List[Dict[str, Any]]:
+    """Turns containing ``needle`` as a literal substring.
+
+    The behaviour search had before term matching existed, kept for the queries
+    where it is the right answer -- see ``_has_specific_characters``. ``%``,
+    ``_`` and ``\\`` are escaped so a literal percent sign matches itself
+    rather than acting as a wildcard.
+    """
+    pattern = _like_pattern(needle)
+    sql = """
+        SELECT * FROM (
+            SELECT 'chat' AS store, id AS message_id,
+                   conversation_id, role, content, timestamp AS created_at
+            FROM ai_messages
+            WHERE role IN ('user', 'assistant')
+              AND content LIKE ? ESCAPE '\\'
+            UNION ALL
+            SELECT 'pipeline' AS store, message_id,
+                   session_id AS conversation_id, role, content,
+                   created_at
+            FROM messages
+            WHERE role IN ('user', 'assistant')
+              AND content LIKE ? ESCAPE '\\'
+        ) AS hits
+        WHERE NOT EXISTS (
+            SELECT 1 FROM ai_chats c
+            WHERE c.id = hits.conversation_id AND c.deleted_at IS NOT NULL
+        )
+    """
+    params: List[Any] = [pattern, pattern]
+    if project_id:
+        sql += """
+          AND EXISTS (
+            SELECT 1 FROM ai_chats c2
+            WHERE c2.id = hits.conversation_id AND c2.project_id = ?
+          )
+        """
+        params.append(project_id)
+    sql += " ORDER BY datetime(created_at) DESC, created_at DESC LIMIT ?"
+    params.append(limit)
+    try:
+        rows = db.query(sql, tuple(params))
+    except Exception as exc:
+        log.info("could not search conversations",
+                 extra_fields={"error": str(exc)[:120]})
+        return []
+    return [
+        {
+            "conversation_id": str(r["conversation_id"]),
+            "role": str(r["role"]),
+            "content": str(r["content"] or ""),
+            "created_at": str(r["created_at"] or ""),
+            "message_id": str(r["message_id"] or ""),
+            "store": str(r["store"]),
+            "snippet": _snippet(str(r["content"] or ""), needle),
+        }
+        for r in rows
+    ]
+
+
 def _like_pattern(needle: str) -> str:
     escaped = (needle.replace("\\", "\\\\")
                      .replace("%", "\\%")
                      .replace("_", "\\_"))
     return f"%{escaped}%"
+
+#: Words that carry no retrieval signal. Matching them would make every turn a
+#: hit for every question -- "what did I tell you about X" would match any turn
+#: containing "you" and "about", which is most of them.
+_STOPWORDS = frozenset("""
+a an the and or but if then than that this these those there here
+i me my we our you your he she it they them their
+is are was were be been being am do does did done doing
+what which who whom when where why how
+to of in on at by for with from about into over under
+can could should would will shall may might must
+tell told say said give gave get got have has had
+please just very really some any all more most much many
+""".split())
+
+def _search_terms(needle: str, minimum: int = 3) -> List[str]:
+    """The words in ``needle`` worth matching on, longest first.
+
+    A retrieval query is a question, not a substring, so the terms are what the
+    person actually asked about. Longer words first is a cheap proxy for
+    specificity: "exchanger" is a better key than "rig", and the LIMIT applies
+    to scored rows rather than to terms, so the order only affects which terms
+    survive a very long question.
+    """
+    found = re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]{%d,}" % max(1, minimum - 1), needle)
+    seen: List[str] = []
+    for word in found:
+        lowered = word.lower()
+        if lowered in _STOPWORDS or lowered in seen:
+            continue
+        seen.append(lowered)
+    seen.sort(key=len, reverse=True)
+    return seen[:8]
 
 
 def _latest_iso(a: str, b: str) -> str:

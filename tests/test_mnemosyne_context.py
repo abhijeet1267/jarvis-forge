@@ -161,3 +161,70 @@ def test_estimated_tokens_never_exceeds_the_characters_sent(store):
 
     if found.block:
         assert found.estimated_tokens <= found.chars
+
+
+# ---------------------------------------------------------------------------
+# Retrieval from the original conversation, not just memory records
+# ---------------------------------------------------------------------------
+
+def _seed_turn(text: str, session: str = "OLD-CONV") -> None:
+    from jarvis.core.conversation import ConversationService
+    from jarvis.db.database import get_db
+
+    ConversationService(get_db()).append("assistant", text, session_id=session)
+
+def test_a_specification_given_in_an_ordinary_turn_is_reachable(store):
+    """The gap the memory-record path leaves.
+
+    A person may state a specification months before it matters and never say
+    "remember this". Retrieval searched only the memories table, so that
+    sentence was invisible however important it turned out to be.
+
+    The assertion is about *where the evidence came from*, not about the memory
+    list being empty: this suite shares a database, so earlier tests' memories
+    are retrievable too and that is not what this is testing.
+    """
+    detail = "The brazed plate exchanger uses a twelve millimetre orifice " \
+             "and samples at two hundred hertz."
+    _seed_turn(detail)
+
+    found = ctx.retrieve("what sampling rate and exchanger did I specify "
+                         "for the thermal rig", store=store, session_id="NEW-CONV",
+                         limit=20)
+
+    assert not any("brazed plate" in m.content for m in found.used), (
+        "precondition: this turn was never saved as a memory, so no memory "
+        "row may be the source")
+    assert found.messages, "the transcript must supply what the memories cannot"
+    assert "brazed plate" in found.block
+    assert "transcript, not" in found.block.replace("\n", " "), (
+        "an excerpt must be distinguishable from a memory the person kept")
+
+def test_a_question_matches_a_turn_that_contains_its_terms(store):
+    """A question is not a substring.
+
+    The search pattern used to be the whole query wrapped in %, so it matched
+    only a contiguous copy of the entire input -- "brazed plate exchanger
+    orifice" returned nothing against a turn containing every one of those
+    words. Terms are matched and ranked instead, with the exact phrase scoring
+    highest.
+    """
+    from jarvis.core.conversation import ConversationService
+    from jarvis.db.database import get_db
+
+    service = ConversationService(get_db())
+    service.append("assistant", "The brazed plate exchanger uses a twelve mm orifice.",
+                   session_id="TERMS-1")
+
+    assert service.search("brazed plate exchanger orifice", limit=10)
+    assert service.search("what sampling rate and exchanger did I specify", limit=10)
+    assert not service.search("completely unrelated xylophone words", limit=10)
+
+def test_history_can_be_switched_off(store):
+    """A deterministic command must not drag the whole transcript in."""
+    _seed_turn("The brazed plate exchanger uses a twelve millimetre orifice.")
+
+    found = ctx.retrieve("brazed plate exchanger", store=store,
+                         session_id="NEW-CONV", include_history=False)
+
+    assert not found.messages

@@ -29,11 +29,32 @@ from jarvis.core.orchestrator import JarvisCore
 from jarvis.memory.extract import classify, extract, is_correction
 from jarvis.memory.store import MemoryStore
 
+@pytest.fixture(autouse=True)
+def _clean_conversations():
+    """Remove this module's sessions afterwards.
+
+    The database is shared with every other test in the run, and enough extra
+    conversations push a genuine one past a listing's LIMIT -- another module's
+    conversation then looks vanished when it is only out of the page. Measured:
+    test_r22's title test failed exactly that way once this module's rows
+    accumulated.
+    """
+    yield
+    from jarvis.db.database import get_db
+
+    with get_db().cursor() as cur:
+        cur.execute("DELETE FROM messages WHERE session_id LIKE 'EXTRACT-%'")
+        cur.execute("DELETE FROM ai_chats WHERE id LIKE 'EXTRACT-%'")
+
 @pytest.fixture()
 def core():
     return JarvisCore()
 
 def _run(core, text, session="S1", **context):
+    # Prefixed so this module cannot share a session id with another test file
+    # in the same process; the database is shared and `S1` is a name other
+    # suites also use, which made their history assertions see these turns.
+    session = f"EXTRACT-{session}"
     return asyncio.run(core.handle(
         CommandRequest(text=text, session_id=session, context=context)))
 

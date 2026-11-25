@@ -56,7 +56,16 @@ def seeded():
             "INSERT OR REPLACE INTO messages "
             "(message_id, session_id, role, content, created_at) VALUES (?,?,?,?,?)",
             rows)
-    return service, db
+    try:
+        yield service, db
+    finally:
+        # 800 conversations left behind push genuine ones past a listing's
+        # LIMIT, and another module's conversation then looks vanished when it is
+        # only out of the page. Measured: test_r22's title test failed with an
+        # empty list when this fixture ran first, and passed once it cleaned up.
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM messages WHERE session_id LIKE 'BENCH-%'")
+            cur.execute("DELETE FROM ai_chats WHERE id LIKE 'BENCH-%'")
 
 def test_the_list_returns_a_page_not_the_whole_store(seeded):
     """The failure this guards is 'load every conversation to draw the sidebar'."""
