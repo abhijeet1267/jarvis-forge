@@ -565,3 +565,45 @@ def test_an_ordinary_sentence_is_not_read_as_a_spaced_filename(planner, text):
     plan = planner.parse(text)
 
     assert first_tool(plan) not in ("read_file", "check_path_exists")
+
+
+# ---------------------------------------------------------------------------
+# A filename's "and" is not a second request
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "does sand and stone.txt exist",
+        "does Research and Development.pdf exist",
+        "read Design and Testing.pdf",
+    ],
+)
+def test_a_filename_does_not_produce_a_phantom_unhandled_clause(planner, text):
+    """"does sand and stone.txt exist" answered correctly and then said:
+
+        And I did not do that part: "stone.txt exist"
+
+    The filename rule had already declined to split the sentence on "and",
+    because the conjunction belongs to a name -- and then the disclosure path
+    reported the same "and" as an unhandled second request. That invented a
+    clause the person never spoke and asked them to repeat it. The disclosure
+    now consults the same name test the splitter uses, so the two agree.
+    """
+    plan = planner.parse(text)
+
+    assert getattr(plan, "unhandled", None) == []
+
+def test_a_genuine_conjunction_still_discloses_the_part_it_could_not_do(planner):
+    """The negative control: suppressing the filename case must not silence the
+    honest disclosure for a clause that really is a second request."""
+    plan = planner.parse("check the time and make a sandwich")
+
+    assert first_tool(plan) == "get_time"
+    assert any("sandwich" in clause for clause in getattr(plan, "unhandled", []))
+
+def test_a_read_only_compound_still_runs_both_halves(planner):
+    plan = planner.parse("check battery and storage")
+
+    assert [a.tool for a in plan.actions] == ["get_battery_status", "check_storage"]
+    assert getattr(plan, "unhandled", None) == []

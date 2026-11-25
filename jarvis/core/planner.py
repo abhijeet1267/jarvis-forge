@@ -404,10 +404,20 @@ class RulePlanner:
             compound = self._read_only_compound(original, raw)
             if compound is not None:
                 return compound, []
-            joined = _BARE_AND.search(raw)
-            if joined and len(_BARE_AND.findall(raw)) == 1:
-                return None, [f"\"{joined.group(1).strip()}\" -- say it as its own "
-                              "request (or use \"and then\") and I will do it"]
+            # Do not report a clause that was never a clause. When the "and"
+            # sits inside a filename ("does sand and stone.txt exist"), the
+            # sentence is one question and "stone.txt exist" is not a part of it
+            # the person asked for. Disclosing it invented a second request and
+            # told the user to ask again for something they never said.
+            #
+            # `_AND_IS_PART_OF_A_NAME` is the same test `_read_only_compound`
+            # uses to decline a split, so the two cannot disagree about what
+            # counts as a name.
+            if not self._AND_IS_PART_OF_A_NAME.search(raw):
+                joined = _BARE_AND.search(raw)
+                if joined and len(_BARE_AND.findall(raw)) == 1:
+                    return None, [f"\"{joined.group(1).strip()}\" -- say it as its own "
+                                  "request (or use \"and then\") and I will do it"]
             return None, []
 
         actions: List[PlannedAction] = []
