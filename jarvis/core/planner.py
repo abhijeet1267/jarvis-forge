@@ -227,6 +227,7 @@ class RulePlanner:
             # Before the file and app rules: "resume mission MIS-..." must not be
             # read as something else the sentence superficially resembles.
             self._resume_mission,
+            self._open_artifact,
             self._delete,
             self._begin_work,
             self._running_apps,
@@ -757,6 +758,25 @@ class RulePlanner:
                 "me the full path and I will ask before writing."
             )
         return str(resolved), None
+
+    def _open_artifact(self, text: str, raw: str) -> Optional[Intent]:
+        """`open that report` / `open artifact ASSET-...` -> read the stored one.
+
+        An asset id is opaque and no sentence can invent one, so this needs an id
+        the conversation already knows (supplied by `VoiceSession`) or one typed
+        outright. Without either it declines, and the artifact screens are the
+        right place to pick from -- guessing a filename would read a different
+        artifact than the person meant.
+        """
+        found = re.search(r"\b(ASSET-[A-Za-z0-9]+)\b", raw)
+        if found:
+            return Intent("read_design_asset", tool="read_design_asset",
+                          params={"asset_id": found.group(1)}, confidence=0.95)
+        if re.search(r"\b(?:open|show|read|view)\b.{0,16}\b(?:artifact|report|brief)\b",
+                     text, re.I):
+            return Intent("read_design_asset",
+                          note="Which artifact? Open the Artifacts screen to pick one.")
+        return None
 
     def _resume_mission(self, text: str, raw: str) -> Optional[Intent]:
         """`resume mission MIS-...` -> the gated resumer, by id.

@@ -149,3 +149,49 @@ def test_no_reference_means_no_rewrite():
     session = VoiceSession(JarvisCore(), tts=None)
 
     assert session._file_with_context("read that") == "read that"
+
+# -- an artifact pronoun resolves to the artifact this turn produced --------
+
+def test_a_named_asset_id_routes_to_the_stored_artifact(planner):
+    intent = planner._open_artifact("open artifact ASSET-abc123",
+                                    "open artifact ASSET-abc123")
+
+    assert intent is not None
+    assert intent.tool == "read_design_asset"
+    assert intent.params == {"asset_id": "ASSET-abc123"}
+
+def test_a_bare_artifact_pronoun_asks_instead_of_guessing(planner):
+    """Asset ids are opaque; a filename guess would read the wrong artifact."""
+    intent = planner._open_artifact("open that report", "open that report")
+
+    assert intent is not None
+    assert intent.tool == "" or not intent.params, "it must not invent an id"
+    assert "Which artifact" in (intent.note or "")
+
+def test_an_artifact_is_tracked_only_from_a_tool_result():
+    import types
+
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    action = types.SimpleNamespace(ok=True, tool="write_research_brief",
+                                   output={"asset_id": "ASSET-x1"})
+
+    session._track_artifact(types.SimpleNamespace(actions=[action]))
+
+    assert session.last_artifact_id == "ASSET-x1"
+
+def test_a_failed_artifact_action_is_not_a_reference():
+    import types
+
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    action = types.SimpleNamespace(ok=False, tool="write_research_brief",
+                                   output={"asset_id": "ASSET-x1"})
+
+    session._track_artifact(types.SimpleNamespace(actions=[action]))
+
+    assert session.last_artifact_id == ""

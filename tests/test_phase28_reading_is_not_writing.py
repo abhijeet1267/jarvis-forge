@@ -363,7 +363,7 @@ def test_the_sweep_is_measured_not_improvised(core):
         "add_project_node", "link_asset_to_project",
         "apply_code_change", "apply_code_fix",
         "propose_code_change", "preview_operation", "restore_from_trash",
-        "delete_design_asset", "read_design_asset",
+        "delete_design_asset",
         "search_events", "update_event", "cancel_event", "inspect_memory",
         "ping_device", "get_device_capabilities", "click_desktop", "type_desktop_text",
         # Resuming a specific mission takes a mission id, which a sentence cannot
@@ -371,12 +371,20 @@ def test_the_sweep_is_measured_not_improvised(core):
         # work on the machine. It is reachable through the API, the UI and the
         # project-continuation flow, which is where somebody who has just read
         # "resume mission MIS-…" actually acts.
-        "resume_project_mission",
         # Writes a file from the stored papers. There is no sentence that names
         # what should go in it -- which papers, which project, what title -- so a
         # routed sentence would have to invent all three. Reachable from the
         # Research screen and the API, where a person supplies them.
         "write_research_brief",
+        # `read_design_asset` left this ledger too: `_open_artifact` routes an
+        # explicit `ASSET-...` id, and asks which artifact when only a pronoun is
+        # given. It stays OUT of the routed set only in the sense that a bare
+        # "open that report" produces a question, not a read.
+        #
+        # `resume_project_mission` left this ledger: the planner now has a
+        # `_resume_mission` rule that routes "resume mission MIS-...". The id is
+        # still required, and a bare "continue that mission" is resolved by the
+        # conversation layer only when it knows one.
     }
     justified = browser_actuations | reached_via_sibling | needs_value
     non_desktop_unreachable = set(unreachable) - set(desktop_tools)
@@ -401,7 +409,7 @@ def test_the_sweep_is_measured_not_improvised(core):
     # sentence cannot know, and a sentence must not be able to resume arbitrary
     # unfinished work. It is justified under `needs_value` above, so this is the
     # on-purpose direction rather than a hole drifting in.
-    assert len(unreachable) == 49, sorted(unexplained)
+    assert len(unreachable) == 47, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

@@ -131,6 +131,12 @@ class VoiceSession:
         #: something different for a file that already exists here.
         self.last_file_written: bool = False
 
+        #: The artifact this conversation generated, so "open that report" has an
+        #: id. Asset ids are opaque (`ASSET-...`) and no sentence can name one, so
+        #: the only honest source is a tool result that created or listed one.
+        self.last_artifact_id: str = ""
+
+
     # -- lazily resolved backends -------------------------------------------
     @property
     def recorder(self) -> AudioRecorder:
@@ -202,6 +208,7 @@ class VoiceSession:
         # stateless per sentence: the pronoun only means something across turns.
         self._track_opened_app(response)
         self._track_file(response)
+        self._track_artifact(response)
         self._track_mission(command, response)
         await self._resolve_app_anaphora(command, response)
 
@@ -296,6 +303,19 @@ class VoiceSession:
                 self.last_file_path = str(path)
                 self.last_file_written = action.tool in (
                     "write_file", "copy_file", "move_file", "create_documentation")
+                return
+
+    def _track_artifact(self, response) -> None:
+        """Remember the artifact the last turn produced."""
+        for action in reversed(response.actions or []):
+            if not getattr(action, "ok", False):
+                continue
+            if action.tool not in ("write_research_brief", "create_design_asset",
+                                   "generate_diagram", "save_design_asset"):
+                continue
+            asset = (action.output or {}).get("asset_id") or ""
+            if asset:
+                self.last_artifact_id = str(asset)
                 return
 
     def _file_with_context(self, command: str) -> str:
