@@ -497,7 +497,33 @@ class OpenAIProvider(AIProvider):
         if not choices:
             return ProviderReply(False, self.name, model, error="provider returned no choices",
                                  notes={"category": "empty_response", **upstream})
-        text = str(((choices[0].get("message") or {}).get("content")) or "")
+        message = choices[0].get("message") or {}
+        text = str(message.get("content") or "")
+        # A whitespace-only `content` is not an answer. Some gateways emit a bare
+        # newline or spaces when the model spent its whole budget in the
+        # reasoning channel, and treating "  " as non-empty let that reach the
+        # transcript as a blank message.
+        if not text.strip():
+            # Reasoning models (gpt-oss, deepseek-r1, qwen-thinking and the
+            # compatible gateways in front of them) put their output in a
+            # sibling `reasoning` / `reasoning_content` field and leave `content`
+            # empty. Measured 2026-11-26 on the configured gateway: a 200 with
+            # `content: ""` and `reasoning: "The user says …"`. Treating that as
+            # "provider returned an empty answer" reported a working model as
+            # broken, and every such turn fell back to the rule router.
+            #
+            # The fallback is deliberate and narrow: `content` is always
+            # preferred, because it is the answer; reasoning text is a different
+            # thing and is only used when there is nothing else. The reply is
+            # flagged as reasoning-derived so a surface can label it instead of
+            # presenting private deliberation as a finished answer.
+            for key in ("reasoning", "reasoning_content"):
+                candidate = str(message.get(key) or "").strip()
+                if candidate:
+                    return ProviderReply(
+                        True, self.name, model, text=candidate,
+                        notes={"usage": data.get("usage") or {},
+                               "reasoning_only": True, **upstream})
         if not text:
             return ProviderReply(False, self.name, model, error="provider returned an empty answer",
                                  notes={"category": "empty_response", **upstream})
