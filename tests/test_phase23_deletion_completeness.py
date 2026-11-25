@@ -66,6 +66,18 @@ async def _speak_remember(core: JarvisCore, fact: str) -> Dict[str, Any]:
     return {"fact": fact, "token": token, "target": named[0], "all": rows}
 
 
+def _second_copy(fact: str) -> None:
+    """Store the same sentence again, the way a legacy profile carries it.
+
+    It must contain the *whole* fact: the completeness check compares against
+    the deleted row's content, so a copy quoting only the distinctive token is
+    not a copy of the same sentence and would not be found.
+    """
+    MemoryStore().remember(
+        f"User asked: remember that {fact}. Result: remembered.",
+        scope=MemoryScope.SESSION, source="orchestrator")
+
+
 @pytest.fixture()
 def api_client():
     """An authenticated client: the HTTP forget route is a second, separate path."""
@@ -99,6 +111,13 @@ def _supports(robot, action: str) -> bool:
 async def test_the_http_forget_route_reports_what_the_tool_reports(api_client, core):
     stored = await _speak_remember(core, _fact("HTTP-"))
     token = stored["token"]
+    # A second copy, as a legacy profile carries. The orchestrator used to write
+    # an echo of every memory command's outcome, and that echo is what survived
+    # a forget -- it no longer does, because storing each outcome as a memory
+    # flooded retrieval with restatements of what was already stored. The
+    # route's honesty must hold whether or not an echo exists, so the copy is
+    # made explicitly.
+    _second_copy(stored["fact"])
 
     response = api_client.post(f"/memory/{stored['target']['id']}/forget")
 
@@ -115,6 +134,9 @@ async def test_the_http_forget_route_reports_what_the_tool_reports(api_client, c
 async def test_the_http_forget_route_audits_what_it_actually_did(api_client, core):
     stored = await _speak_remember(core, _fact("AUDIT-"))
     memory_id = stored["target"]["id"]
+    # See the test above: a surviving copy is what makes the deletion partial,
+    # which is the case the ledger must not record as a clean success.
+    _second_copy(stored["fact"])
     before = get_db().query("SELECT COUNT(*) AS n FROM action_logs")[0]["n"]
 
     api_client.post(f"/memory/{memory_id}/forget")
