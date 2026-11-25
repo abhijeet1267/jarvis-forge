@@ -49,6 +49,26 @@ def test_the_block_says_it_is_context_and_not_instructions(store):
     assert "not instructions" in block
     assert "not something you have been asked to do now" in block.replace("\n", " ")
 
+def test_budget_holds_against_many_memories(store):
+    """The ceiling must be measured on what is rendered, not on raw contents.
+
+    Rendering adds a preamble and a per-line prefix and collapses whitespace, so
+    charging the sum of contents understates the block. With 400 stored memories
+    a "light" block measured 5529 characters against a 5250 ceiling -- a small
+    fixture hid it, because the overhead grows per item.
+    """
+    for index in range(200):
+        _save(store, (f"Record {index}: the database optimisation concluded a "
+                      "covering index on the hot path beat the previous approach, "
+                      f"measuring better query latency for case {index}. "))
+
+    for mode in ("light", "balanced"):
+        found = ctx.retrieve("database optimisation query latency",
+                             mode=mode, store=store, limit=50)
+        assert found.chars <= ctx.BUDGETS[mode], (
+            f"{mode}: rendered {found.chars} exceeds budget {ctx.BUDGETS[mode]}")
+        assert found.chars > 0, f"{mode} retrieved nothing at all"
+
 def test_budget_is_respected_and_the_overflow_is_counted(store):
     """A bounded context is the requirement; silently sending everything is not.
 

@@ -185,13 +185,7 @@ def retrieve(
 
     results = list(found.get("results") or [])
     retrieval = dict(found.get("retrieval") or {})
-    # The preamble is part of what the model receives, so it is part of the
-    # budget. Charging only for memory content let a "light" block exceed its
-    # own ceiling by the length of the wrapper -- measured 5369 chars against a
-    # 5250 budget.
-    reserve = len(_PREAMBLE) + 1
     used: List[RetrievedMemory] = []
-    spent = reserve
     dropped = 0
     for result in results:
         item = getattr(result, "item", None)
@@ -204,12 +198,18 @@ def retrieve(
         if (project_id and candidate.project_id
                 and candidate.project_id != project_id):
             continue
-        cost = len(candidate.content)
-        if spent + cost > budget:
+        # Measured on the *rendered* block, not on the concatenated contents.
+        # Rendering adds a preamble and a "- [category (SOURCE)] " prefix per
+        # line and collapses whitespace, so the sum of contents is not what the
+        # model receives. Charging the sum let a "light" block measure 5529
+        # characters against a 5250 ceiling with 400 memories stored -- a
+        # smaller unit-test fixture hid it, which is exactly the shape of bug a
+        # budget exists to prevent.
+        trial = used + [candidate]
+        if len(_render(trial)) > budget:
             dropped += 1
             continue
-        used.append(candidate)
-        spent += cost
+        used = trial
 
     block = _render(used)
     return MemoryContext(
