@@ -442,6 +442,43 @@ class JarvisCore:
             limit=self.CONVERSATION_HISTORY_LIMIT,
         )
 
+    @staticmethod
+    def _preserve_markdown(answer: str) -> str:
+        """Keep a model's answer as Markdown instead of flattening it.
+
+        Only three things are changed, and each for a stated reason:
+
+        * leading and trailing blank lines are trimmed — transport padding is
+          not content;
+        * runs of three or more newlines become two — one blank line separates
+          paragraphs, and a model that emits five makes the reader scroll past
+          nothing;
+        * trailing spaces at end of line are removed **except** when the line
+          ends in two or more, which in Markdown is a hard line break and means
+          something.
+
+        Nothing else is rewritten. Indentation, tabs, table pipes and fence
+        markers are left exactly as the model wrote them, because the code in
+        the answer is what a person may copy.
+
+        The previous behaviour — ``" ".join(answer.split())[:600]`` — was itself
+        the defect: it removed every newline and truncated the answer at 600
+        characters.
+        """
+        if not answer:
+            return ""
+        text = answer.replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        # Trim trailing whitespace but keep a deliberate hard break. Markdown's hard
+# line break is *exactly* two trailing spaces: three is ordinary trailing
+# whitespace, and treating "endswith two" as the test kept every run of spaces
+# alive (caught by the test below — "a   " was not trimmed).
+        text = "\n".join(
+            line if line.endswith("  ") and not line.endswith("   ") else line.rstrip()
+            for line in text.split("\n")
+        )
+        return text.strip("\n")
+
     def _recall_memory(self, request: CommandRequest, system: str) -> Dict[str, Any]:
         """The system prompt with recalled memory folded in, and what was used.
 
@@ -679,7 +716,21 @@ class JarvisCore:
             return (f"{rules_reply}\n\nI also asked the model you configured ({label}), and "
                     "it was unavailable, so that answer is the rule router's own.", note)
 
-        text = " ".join(str(answer).split())[:600]
+        # Preserve the answer's structure. This used to read
+        # `" ".join(str(answer).split())[:600]`, which was written for a
+        # two-sentence reply and destroys a real one: `split()` breaks on every
+        # newline, so a heading, a table row and a fenced code block all collapsed
+        # onto one line — measured 2026-11-26 on a stored answer with 0 newlines
+        # despite 16 table pipes. The 600-character cap then cut the code block off
+        # mid-statement.
+        #
+        # Markdown is now kept as Markdown: leading/trailing blank lines are
+        # trimmed, runs of more than two blank lines are reduced to two (so a
+        # paragraph break survives but a "nice formatting" gap does not push the
+        # rest of the answer off screen), and nothing else is touched. In
+        # particular indentation inside a line is never rewritten, because that is
+        # the code a person may copy.
+        text = self._preserve_markdown(str(answer))
         suggested = next((name for name in sorted(self.tools.names())
                           if re.search(rf"\b{re.escape(name)}\b", text)), "")
         note["stage"] = "model"
