@@ -5260,3 +5260,67 @@ an isolated backend on `127.0.0.1:18931` (disposable home) **13/13** HTTP checks
 The native pane itself was not driven in a GUI session — route contract and
 compile verified, button-by-button behaviour not. Production (`8765` PID 27854,
 `/Applications/Vantage.app`, `~/.jarvis-forge`) untouched.
+
+---
+
+## Lumina — response presentation and memory recall (2026-11-26)
+
+Branch `feat/v28`. Three defects found by running the real pipeline, not by
+reading it.
+
+**The transcript could not render Markdown.** Every assistant message was drawn
+with `Text(message.text)`, so `**bold**`, `## headings`, fenced code and pipe
+tables appeared as literal punctuation. Fixed with `apple/swift-markdown`
+(pinned in `Package.swift`) and a native renderer: headings, paragraphs,
+emphasis, nested and ordered lists, GFM task lists (state read from
+`ListItem.checkbox` — the extension strips `[x]` from the text), tables with
+source-driven alignment, and light syntax-highlighted code blocks with copy and
+collapse. Links are limited to http/https/mailto; raw HTML is shown, never
+interpreted; remote images are not fetched. `974561e`.
+
+**The reply handler destroyed the Markdown anyway.** `" ".join(answer.split())[:600]`
+flattened every answer onto one line and truncated it at 600 characters.
+Measured before the fix: a real gpt-oss-120b answer stored with 16 table pipes
+and **0 newlines**. After: 12 newlines, intact table and fence, and the stored
+conversation reloads with code indentation intact. `038612b`, tested in
+`tests/test_response_markdown_preservation.py`.
+
+**Reasoning models were reported as empty.** A 200 with `content: ""` and
+`reasoning: "…"` became "provider returned an empty answer". Both
+`reasoning`/`reasoning_content` are now read, but only when `content` is empty,
+and the reply is flagged `reasoning_only`. Whitespace-only content also falls
+through now. `5669d82`.
+
+Also: the conversational system prompt was five inline lines that said nothing
+about structure. It is now `jarvis/core/response_policy.py`, versioned, with four
+depth modes that produce genuinely different text, concatenated *before* recalled
+memory so a stored sentence cannot rewrite the rules. `3b7ad9f`. And a live
+recall no longer prints `(semantic search was unavailable: HTTP Error 400)` into
+the chat answer — the disclosure moved to `degraded_note` in the result. `3b7ad9f`.
+
+### Memory recall, verified with real inference
+
+Stored "my Project Aurora uses the Zephyr-47 ranking algorithm" via `/command`,
+then asked from a **different conversation**; the real model
+(`openai_compatible:groq/openai/gpt-oss-120b`) answered correctly from the
+durable record `MEM-49504224d108`.
+
+### Environment limits, not code defects
+
+- **Semantic retrieval is unavailable.** The configured gateway
+  (`127.0.0.1:20128`) answers embeddings with `400 No credentials for provider:
+  openai`, so hybrid search degrades to keyword-only. Chat inference on the same
+  gateway works (HTTP 200).
+- **XCTest cannot run here** (CommandLineTools only, no XCTest framework). Swift
+  tests are written; the equivalent checks were run as standalone harnesses —
+  20/20 Markdown parsing, 10/10 highlighter character-preservation, 22/22
+  navigation, 9/9 conversation restore.
+- **The screen was locked** during this session, so no visual acceptance was
+  possible. Back/Forward was verified through the menu's AX enabled state and a
+  temporary in-process trace.
+
+### Still open
+
+Memory consolidation, the `49/50 records with no category` observation, the
+Command Centre context inspector, model selector with capability metadata, and
+final packaging were not done in this pass.
