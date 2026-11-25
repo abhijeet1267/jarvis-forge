@@ -1104,10 +1104,18 @@ class RulePlanner:
         # "which applications are open" -- and it was missing from this list, so
         # the commonest phrasing of an answerable question reached nothing while
         # its synonym "show apps" worked. Measured 2026-11-25.
-        if re.search(r"\b(list|show|what|which)\b.*\b(apps?|applications?)\b",
-                     text) or "available apps" in text:
-            return Intent("list_apps", tool="get_running_applications")
-        return None
+        if not (re.search(r"\b(list|show|what|which)\b.*\b(apps?|applications?)\b", text)
+                or "available apps" in text):
+            return None
+        # "which are RUNNING" is a different question from "which do you know
+        # about". `list_apps` answers the latter -- "I know 16 applications" --
+        # so asking what is running got an inventory. `get_app_status` observes
+        # each app's process and names the ones actually running, which is what
+        # the sentence asked. Only the running/open wording takes this branch;
+        # "list my apps" still means the catalogue.
+        if re.search(r"\b(running|open|open right now|active|up)\b", text):
+            return Intent("app_status", tool="get_app_status")
+        return Intent("list_apps", tool="get_running_applications")
 
     def _screenshot(self, text: str, raw: str) -> Optional[Intent]:
         if re.search(r"\b(screenshot|screen shot|capture the screen|grab the screen)\b", text):
@@ -1814,7 +1822,44 @@ class RulePlanner:
         if name is None:
             name = folder_word
         if name is None:
+            # The verb was an existence question but no name came with it at
+            # all: "does that exist", "is it there". Nothing was named, so this
+            # asks rather than falling through to "I understood the words but
+            # not the goal" -- which reads like a capability limit when the
+            # request was simply incomplete. The referent, when there is one, is
+            # supplied by the voice session before the planner sees the
+            # sentence.
+            #
+            # This must stay narrow. A bare "check" also opens the rule (it is
+            # how "check <file> exists" is phrased without "whether"), so asking
+            # whenever no name was found stole "check my unread emails" from the
+            # email route -- caught by the collision matrix. The ask is gated on
+            # the sentence naming a file/folder at all, or being the
+            # demonstrative form ("does this/that exist") that has no noun.
+            if re.search(r"\b(this|that|it)\b", text):
+                names_a_file = True
+            else:
+                names_a_file = bool(re.search(r"\b(file|folder|directory)\b", text))
+            if names_a_file:
+                return Intent(
+                    "check_path_exists",
+                    note="Which file? Give me the name or its full path, and I will check.",
+                )
             return None
+        # A pronoun is not a name. "does this file exist" has no referent in the
+        # sentence, and the pattern's leading filler-word skip let "exist"
+        # itself be captured as the filename -- so the answer was "No — exist is
+        # not in <home>", which is a confident reply about a file nobody named.
+        # The honest answer is to ask which file; `_file_with_context` in the
+        # voice session rewrites a real follow-up ("does that file exist") to the
+        # path it tracked before the planner ever sees it.
+        if name.strip().lower() in {
+                "exist", "exists", "there", "present", "available", "available?",
+                "this", "that", "it", "the", "a", "file", "folder", "directory"}:
+            return Intent(
+                "check_path_exists",
+                note="Which file? Give me the name or its full path, and I will check.",
+            )
 
         directory = ""
         # "in Downloads" / "in ~/Documents" narrows where to look, and a bare

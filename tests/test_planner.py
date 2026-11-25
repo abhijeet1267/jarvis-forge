@@ -607,3 +607,54 @@ def test_a_read_only_compound_still_runs_both_halves(planner):
 
     assert [a.tool for a in plan.actions] == ["get_battery_status", "check_storage"]
     assert getattr(plan, "unhandled", None) == []
+
+
+# ---------------------------------------------------------------------------
+# "Which are running" is an observation, not an inventory
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text",
+    ["which applications are running?",
+     "which apps are open",
+     "what applications are running"],
+)
+def test_asking_what_is_running_observes_instead_of_listing(planner, text):
+    """"which applications are running" answered "I know 16 applications".
+
+    That is the catalogue -- what JARVIS could launch -- not what is running.
+    `get_app_status` observes each app's process; `list_apps` returns the
+    registry. The route sent every "which apps" question to the catalogue, so
+    the one thing the person asked for was the one thing not answered.
+    """
+    plan = planner.parse(text)
+
+    assert first_tool(plan) == "get_app_status"
+
+@pytest.mark.parametrize(
+    "text",
+    ["list my apps", "show apps", "what applications do you know", "available apps"],
+)
+def test_asking_what_is_available_still_lists_the_catalogue(planner, text):
+    """The negative control: the catalogue question must not become an observation."""
+    plan = planner.parse(text)
+
+    assert first_tool(plan) == "get_running_applications"
+
+@pytest.mark.parametrize(
+    "text",
+    ["does this file exist?", "does that exist", "is it there", "does the file exist"],
+)
+def test_an_existence_question_with_no_name_asks_which_file(planner, text):
+    """"does this file exist" answered "No — exist is not in <home>".
+
+    The pronoun has no referent in the sentence, and the filler-word skip let
+    the word "exist" itself be captured as the filename -- a confident answer
+    about a file nobody named. A tracked file from a previous turn is rewritten
+    to its path by the voice session before the planner sees it, so a bare
+    pronoun here really is unresolved.
+    """
+    plan = planner.parse(text)
+
+    assert plan.actions == []
+    assert "Which file" in (plan.direct_reply or "")
