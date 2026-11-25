@@ -241,7 +241,12 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     body = "\n".join(lines)
     asset = DesignAssetStore().save(
         heading, "documentation", body, format="markdown",
-        project_id=project_id or None, summary=f"{comparison['count']} stored paper(s)")
+        project_id=project_id or None,
+        # The mission that asked for this brief, when the command became one.
+        # The store already supports the link; without it the artifact had a
+        # project but no record of which piece of work produced it.
+        mission_id=str(getattr(ctx, "mission_id", "") or ""),
+        summary=f"{comparison['count']} stored paper(s)")
     # Ask the filesystem, not the save call. `save()` writes the file and the
     # row, but returning its id alone left the reply at "I could not verify it
     # happened" for a brief that was sitting on disk -- the same

@@ -37,6 +37,11 @@ class ToolContext:
     #: says which project they mean, not what they are allowed to touch, so it is
     #: still resolved against the workspace registry before use.
     workspace_id: str = ""
+    #: The mission this action is a step of, when it is one. Lets a tool record
+    #: what it produced against the mission that asked for it (an artifact, for
+    #: instance) instead of leaving the link to be guessed from a timestamp.
+    #: Empty for a one-off command that never became a mission.
+    mission_id: str = ""
     settings: Settings = field(default_factory=get_settings)
     apps: AppRegistry = field(default_factory=AppRegistry)
     devices: DeviceRegistry = field(default_factory=get_device_registry)

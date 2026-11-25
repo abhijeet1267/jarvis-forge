@@ -1746,9 +1746,14 @@ class JarvisCore:
                          f"{type(exc).__name__}: {str(exc)[:200]}")
         if mission_id:
             response.mission_id = mission_id
+        # The context was built before the mission existed; the actions run
+        # after it, so the id is attached here. Without it a tool that records
+        # what it produced (a research brief's artifact) had no mission to
+        # associate the artifact with.
+        if mission_id and ctx is not None:
+            ctx.mission_id = mission_id
 
         step_seqs = list(seqs) if seqs is not None else list(range(len(plan.actions)))
-
         for index, action in enumerate(plan.actions):
             # The surface that raised the request goes to the gate, so a
             # confirmation records who asked for it. The self-approval rule
@@ -2297,6 +2302,11 @@ class JarvisCore:
             memory=self.memory,
             graph=self.graph,
             core=self,
+            # The approval record carries the mission this action is a step of
+            # (it is stored for exactly this kind of later lookup). Passing it on
+            # lets an artifact this action produced be recorded against the
+            # mission that asked for it.
+            mission_id=str(record.get("mission_id") or ""),
         )
         agent = find_agent(self.agents, action.tool)
         if agent is None:

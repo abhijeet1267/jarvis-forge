@@ -318,3 +318,27 @@ def test_a_written_brief_reports_that_it_was_read_back(papers):
     assert "read it back" in result.message
     assert result.output.get("path"), "the reply needs a path it can be checked against"
     assert os.path.exists(result.output["path"])
+
+
+def test_a_brief_records_the_mission_that_asked_for_it(papers):
+    """The artifact store supports a mission link; the tool never passed one.
+
+    An artifact with a project but no mission is untraceable to the work that
+    produced it -- "which command made this?" has no answer. The mission id now
+    travels on the tool context and into the asset row.
+    """
+    from jarvis.tools.base import ToolContext as _Ctx
+
+    handler = build_default_registry().handler("write_research_brief")
+    result = asyncio.run(handler(_Ctx(device_id="laptop_main", mission_id="MIS-test123")))
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert getattr(asset, "mission_id", "") == "MIS-test123"
+
+def test_a_brief_outside_a_mission_records_no_mission(papers):
+    """A one-off command never became a mission, so nothing is claimed."""
+    result = _write()
+
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert not getattr(asset, "mission_id", "")
