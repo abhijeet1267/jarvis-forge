@@ -263,6 +263,14 @@ class Settings(BaseSettings):
     # Whether a turn that says "remember ..." writes a durable record.
     memory_extraction_enabled: bool = True
 
+    # --- Conversational response shape --------------------------------------
+    # How much structure a conversational answer is asked to have. This is a real
+    # control: it selects the instruction block sent to the model (see
+    # jarvis/core/response_policy.py), so changing it changes what the provider
+    # is told. It does not change which model answers, and it never shortens
+    # required code or steps just because `concise` is selected.
+    response_depth: str = "balanced"
+
     # --- Email (v0.7) -------------------------------------------------------
     # Leave blank to use the local maildir (real .eml files, no account).
     # Set all of host + address + password to use a real IMAP/SMTP account.

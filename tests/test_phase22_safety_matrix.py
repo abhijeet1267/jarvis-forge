@@ -243,9 +243,18 @@ async def test_recall_discloses_a_semantic_outage(core, monkeypatch):
     monkeypatch.setattr(hybrid_module, "VectorIndex", _broken_index)
     result = await search_memory(_ctx(core), query="build")
 
-    assert "semantic" in result.message.lower() or "vector" in result.message.lower(), (
-        f"the reply reports an answer without reporting that half the retriever was "
-        f"down: {result.message}")
+    # The disclosure is still required — an answer produced with half the
+    # retriever down must say so. It moved from the sentence to the structured
+    # result, because the old wording put a transport error in the chat reply
+    # ("… ranking algorithm. (semantic search was unavailable: HTTP Error 400
+    # Bad Request)"), which the model then reasoned about instead of answering.
+    # The surface shows `degraded_note`; the prose stays clean.
+    note = (result.output or {}).get("degraded_note", "")
+    assert "semantic" in note.lower() or "vector" in note.lower(), (
+        f"the result reports an answer without reporting that half the retriever "
+        f"was down: {note!r}")
+    assert "semantic" not in result.message.lower(), (
+        f"the reader-facing sentence must stay clean: {result.message}")
 
 
 async def test_a_healthy_semantic_layer_says_nothing_about_outages(core):

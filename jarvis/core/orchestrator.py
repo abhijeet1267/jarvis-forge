@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from ..agents.base import Agent, build_agents, find_agent
 from ..config import get_settings
+from . import response_policy
 from ..db.database import get_db
 from ..gateway.router import ModelRouter
 from ..gateway.providers import ProviderUnknown, select_provider
@@ -625,12 +626,13 @@ class JarvisCore:
             return (f"{rules_reply}\n\nI did not ask a model about that: {refusal}. So that "
                     "answer is the rule router's own.", note)
         system = (
-            "You are Vantage, an AI assistant running inside a macOS desktop app. "
-            "Answer naturally and conversationally. Keep responses concise but helpful. "
-            "You can discuss any topic — the user wants a ChatGPT-like conversational experience. "
-            "If the user asks you to perform an action (check files, run commands, control "
-            "devices), name the tool you would use and explain what you'd do — the app handles "
-            "execution. Be warm and direct, not robotic."
+            # The response policy is a versioned module rather than an inline
+            # string: it is shared by every conversational path, it is recorded
+            # with the turn, and it is deliberately kept out of the memory block
+            # so a retrieved sentence can never rewrite the assistant's rules.
+            response_policy.build(
+                str(getattr(self.settings, "response_depth", "balanced") or "balanced")
+            )
         ) if conversational else (
             "You are advising a local assistant on the user's own Mac. Its rule router did "
             "not recognise the sentence, so answer in at most two short sentences of plain "
