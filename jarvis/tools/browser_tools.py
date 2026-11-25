@@ -36,6 +36,7 @@ pretend to have browsed anything.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Dict, List, Optional
 
 from ..core.models import RiskLevel, ToolSpec
@@ -50,6 +51,32 @@ def _controller() -> Any:
     from .browser_controller import BrowserController
 
     return BrowserController.get_instance()
+
+
+def _owner_key(ctx: ToolContext) -> str:
+    """The identity a browser session is owned by -- distinct per context.
+
+    A context with a session id owns its pages under that id. A context *without*
+    one is not a shared person: it gets an opaque token minted here and kept on
+    the context, so two ownerless contexts (a CLI turn before its first reply, a
+    test's ``ToolContext()``) can never reach each other's pages.
+
+    Recording a shared ``None`` for every ownerless context was a latent leak.
+    Nothing in production reaches the browser tools with an empty session id
+    today, so it was not live -- but ``ToolContext.session_id`` is a plain
+    string, ``/ai/chat/send`` builds an empty one whenever it is given only a
+    conversation id, and the next surface to forget a session id would have
+    handed its pages to every other. The token costs one attribute and makes the
+    empty id unable to mean "everyone". It is random, so it cannot be guessed
+    across contexts.
+    """
+    if ctx.session_id:
+        return ctx.session_id
+    token = getattr(ctx, "_browser_owner", "")
+    if not token:
+        token = f"anonymous:{uuid.uuid4().hex[:16]}"
+        ctx._browser_owner = token
+    return token
 
 
 def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
@@ -67,14 +94,15 @@ def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
     So an explicit id is verified against the caller, and an unknown id gets the
     same answer as a foreign one: this conversation has no such page. Saying
     "that is not yours" would confirm the id exists.
+
+    Ownership is `_owner_key(ctx)` on both the storing side (`browser_open`) and
+    the checking side, so the two always agree. A context with no session id is
+    given a per-context token rather than a shared ``None``: an empty id is a
+    valid state (``ToolContext.session_id`` defaults to ``""``), and two such
+    contexts must not be one bucket.
     """
     controller = _controller()
-    # `browser_open` records `ctx.session_id or None`, so an ownerless context
-    # stores None rather than "". Compare on the same normalisation or a session
-    # this context legitimately owns looks foreign -- measured: four tests that
-    # open a page and then read it were refused by the first version of this
-    # check.
-    caller = ctx.session_id or None
+    caller = _owner_key(ctx)
     wanted = (browser_session or "").strip()
     if wanted:
         session = controller._sessions.get(wanted)
@@ -83,7 +111,7 @@ def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
                 "browser", "There is no page by that name in this conversation. "
                 'Say "open <url>" first.', device=ctx.device_id)
         return wanted, None
-    automatic = controller.latest_session_for(ctx.session_id)
+    automatic = controller.latest_session_for(caller)
     if not automatic:
         return None, fail("browser", "There is no page open in this conversation. "
                          'Say "open <url>" first.', device=ctx.device_id)
@@ -110,8 +138,11 @@ async def browser_open(ctx: ToolContext, url: str = "") -> Any:
 
     controller = _controller()
     try:
+        # Recorded under the same key `_session_for` checks against. A context
+        # with no session id gets its own token, so it is not aliased with every
+        # other ownerless context.
         session = await controller.create_session(
-            owner_session=ctx.session_id or None,
+            owner_session=_owner_key(ctx),
             device=ctx.device_id,
         )
     except Exception as exc:
