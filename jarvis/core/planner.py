@@ -205,6 +205,7 @@ class RulePlanner:
             self._help,
             self._vantage_self,
             self._mission_status,
+            self._slow_mac,
             self._list_apps,
             self._frontmost_app,
             self._screenshot,
@@ -490,6 +491,16 @@ class RulePlanner:
         return Plan(goal=text, intent="workflow", actions=actions, planner="rules")
 
     def _to_plan(self, original: str, intent: Intent) -> Plan:
+        if intent.name == "slow_mac":
+            # The diagnosis needs both observations; the rule names one tool (a
+            # rule is one intent), and the companion is added here.
+            return Plan(goal=original, intent="slow_mac", planner="rules", actions=[
+                PlannedAction(step_id=1, tool="system_status", params={},
+                              reason="load, memory and disk -- the machine's side"),
+                PlannedAction(step_id=2, tool="laptop_processes",
+                              params={"sort_by": "cpu", "limit": 5},
+                              reason="the top CPU consumers -- the work's side"),
+            ])
         plan = Plan(goal=original, intent=intent.name, planner="rules")
 
         if intent.note and not intent.tool:
@@ -1016,6 +1027,31 @@ class RulePlanner:
                 confidence=0.9,
             )
         return None
+
+    def _slow_mac(self, text: str, raw: str) -> Optional[Intent]:
+        """"Why is my Mac slow?" -- answered from observations, not from a model.
+
+        Two READ tools already collect what this needs: `system_status` reports
+        load averages, memory and disk, and `laptop_processes` lists what is using
+        CPU. Requiring an LLM to read them meant the commonest diagnostic question
+        in the product answered nothing whenever no provider was configured.
+
+        The tools observe; this route does not diagnose. The reply says what was
+        measured and, when the numbers do not establish a cause, says that too --
+        high CPU is not a defective process, and low free RAM alone is not memory
+        pressure.
+        """
+        if not re.search(r"\b(?:why|what(?:'s|\s+is)?)\b.{0,40}"
+                         r"\b(?:slow|sluggish|lagging|bogged)\b"
+                         r"|\b(?:mac|computer|machine|system)\b.{0,24}"
+                         r"\b(?:slow|sluggish|lagging)\b",
+                         text, re.I):
+            return None
+        # "Slow" is answered by the *pair*: load says the machine is busy, and
+        # the process list says what is making it busy. The second tool is
+        # attached as a plan in `_to_plan` (a rule returns an Intent; building a
+        # Plan here breaks the contract that every rule is one intent).
+        return Intent("slow_mac", tool="system_status", params={}, confidence=0.85)
 
     def _list_apps(self, text: str, raw: str) -> Optional[Intent]:
         # "which" is the word people actually use -- "which apps are running",

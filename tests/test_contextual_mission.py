@@ -270,3 +270,24 @@ def test_a_plain_sentence_gains_no_false_disclosure():
         device_id="laptop_main", session_id="plain")))
 
     assert "did not do that part" not in response.reply
+
+def test_why_is_my_mac_slow_answers_without_a_model(planner):
+    """"Why is my Mac slow" needed an LLM to read two READ tools."""
+    intent = planner._slow_mac("why is my mac slow", "why is my mac slow")
+
+    assert intent is not None
+    assert intent.tool == "system_status", (
+        "the rule names one tool; the process list is added as its companion")
+
+def test_slow_mac_gathers_both_sides_of_the_answer():
+    """Load says the machine is busy; the process list says what is busy."""
+    from jarvis.core.planner import RulePlanner
+    from jarvis.tools import build_default_registry
+
+    planner = RulePlanner(build_default_registry())
+    plan = planner.parse("Jarvis, why is my mac slow")
+
+    assert [a.tool for a in plan.actions] == ["system_status", "laptop_processes"]
+
+def test_an_unrelated_sentence_is_not_a_slow_mac_question(planner):
+    assert planner._slow_mac("open Safari", "open Safari") is None
