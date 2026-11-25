@@ -25,15 +25,22 @@ struct MemoryView: View {
             .padding(.horizontal, V.Space.gutter)
             .padding(.bottom, V.Space.s)
             .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: 460)
+            // Five segments need more room than two did; at 460 the labels
+            // truncate to initials.
+            .frame(maxWidth: 620)
 
             switch selectedTab {
             case .items: MemoryItemsList()
-            case .procedures: MemoryCategoryList(category: "procedural",
+            case .procedures: MemoryCategoryList(categories: ["procedural"],
                                                  emptyText: "No saved procedures yet. Ask me to remember a workflow and it will appear here.")
-            case .experiences: MemoryCategoryList(category: "mission",
-                                                  emptyText: "No mission outcomes recorded yet. Verified results are kept here once a mission completes.")
-            case .projects: ProjectsList()
+            // A mission outcome and an episodic record are both "something that
+            // happened", which is what this tab is for. They are stored under
+            // different categories, so both are shown rather than merging the
+            // vocabulary.
+            case .experiences: MemoryCategoryList(categories: ["mission", "episodic"],
+                                                  emptyText: "No experiences recorded yet. Mission outcomes and past events are kept here.")
+            case .projects: MemoryCategoryList(categories: ["project", "document"],
+                                               emptyText: "No project memories yet. Decisions and specifications recorded for a project appear here.")
             case .activity: MemoryActivityList()
             }
         }
@@ -292,7 +299,11 @@ struct ProjectsList: View {
 /// records through the same endpoint. Two stores would let the same fact live in
 /// both and drift.
 struct MemoryCategoryList: View {
-    let category: String
+    /// Which stored categories this tab shows. More than one where two
+    /// categories describe the same area to a person ("mission" outcomes and
+    /// "episodic" events are both experiences) -- the storage vocabulary stays
+    /// separate from the tab's name.
+    let categories: [String]
     let emptyText: String
 
     @State private var response: APIModels.MemoryResponse?
@@ -343,8 +354,8 @@ struct MemoryCategoryList: View {
     /// list this size.
     private var filtered: [APIModels.MemoryItem]? {
         guard let items = response?.items else { return nil }
-        let matching = items.filter { ($0.category ?? "") == category }
-        return matching
+        let wanted = Set(categories)
+        return items.filter { wanted.contains($0.category ?? "") }
     }
 
     private func load() async {
