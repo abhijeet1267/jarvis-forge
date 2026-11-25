@@ -15,6 +15,7 @@ Two behaviours from the plan are implemented here rather than deferred:
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -117,6 +118,19 @@ class VoiceSession:
         #: "stop the mission" has a definite referent.
         self.last_mission_id: str = ""
 
+        #: The file this conversation last touched, and whether the tool that
+        #: touched it wrote or merely read. "Open it" and "read that" both need
+        #: a target, and the only honest source for one is an actual path a tool
+        #: returned -- not a guess from the sentence.
+        #:
+        #: A path is a *reference*, never authority: a follow-up that resolves to
+        #: one still goes through the permission gate like any other command, so
+        #: nothing here can make an operation destructive by pointing at it.
+        self.last_file_path: str = ""
+        #: True when the last file touch wrote it. "Save it to my project" means
+        #: something different for a file that already exists here.
+        self.last_file_written: bool = False
+
     # -- lazily resolved backends -------------------------------------------
     @property
     def recorder(self) -> AudioRecorder:
@@ -170,7 +184,12 @@ class VoiceSession:
                 self.last_turn = turn
                 return turn
 
-        request = CommandRequest(text=self._mission_with_context(command),
+        # Mission first: "continue that mission" and "read that" both carry a
+        # pronoun, and the mission rule is the more specific of the two. Once a
+        # mission id is substituted the file rule sees a named target and leaves
+        # the sentence alone.
+        request = CommandRequest(text=self._file_with_context(
+                                     self._mission_with_context(command)),
                                  source="voice", device_id="laptop_main")
         if self.session_id:
             request.session_id = self.session_id
@@ -182,6 +201,7 @@ class VoiceSession:
         # it. Both happen here rather than in the planner because the planner is
         # stateless per sentence: the pronoun only means something across turns.
         self._track_opened_app(response)
+        self._track_file(response)
         self._track_mission(command, response)
         await self._resolve_app_anaphora(command, response)
 
@@ -248,6 +268,58 @@ class VoiceSession:
         if not self.last_mission_id:
             return command
         return f"{command} {self.last_mission_id}"
+
+    #: Tools whose result names a file the conversation can then refer to.
+    #: Deliberately not "every tool with a path parameter": the reference has to
+    #: come from a *result* -- something that really happened -- not from a
+    #: sentence that named a path it might not have reached.
+    _FILE_RESULT_TOOLS = frozenset({
+        "write_file", "read_file", "copy_file", "move_file",
+        "open_document", "create_documentation", "compress_path",
+    })
+
+    def _track_file(self, response) -> None:
+        """Remember the file the last turn actually touched.
+
+        Only a tool result names one. A sentence saying "the report" is not a
+        reference to a path, and treating it as one is how a follow-up reaches a
+        file nobody meant.
+        """
+        for action in reversed(response.actions or []):
+            if not getattr(action, "ok", False):
+                continue
+            if action.tool not in self._FILE_RESULT_TOOLS:
+                continue
+            out = action.output or {}
+            path = out.get("path") or out.get("destination") or ""
+            if path and os.path.isabs(str(path)):
+                self.last_file_path = str(path)
+                self.last_file_written = action.tool in (
+                    "write_file", "copy_file", "move_file", "create_documentation")
+                return
+
+    def _file_with_context(self, command: str) -> str:
+        """Give a bare file pronoun the path this conversation touched.
+
+        Only for verbs that plainly act on a file, and only when the sentence
+        names none of its own. Anything else is left alone: a pronoun that means
+        something else must not become a file operation.
+        """
+        if not self.last_file_path:
+            return command
+        if re.search(r"[~/][\w./~-]+\.[A-Za-z0-9]{2,5}|\bMIS-\S+", command):
+            return command           # already names its own target
+        # Replace the pronoun rather than appending after it. "read that
+        # /tmp/x.txt" is not a sentence the planner's read rule recognises -- its
+        # pattern expects the path right after the verb -- so appending produced
+        # a resolved reference nothing could act on. Rewriting to "read
+        # /tmp/x.txt" is the shape the rule already accepts.
+        rewritten, count = re.subn(
+            r"\b(open|read|show|view|cat)\s+(?:it|that|this)\b",
+            lambda m: m.group(1), command, count=1, flags=re.I)
+        if not count:
+            return command
+        return f"{rewritten.strip()} {self.last_file_path}"
 
     def _track_opened_app(self, response) -> None:
         """Remember which app this turn launched, for the next "close it"."""

@@ -72,3 +72,80 @@ def test_an_explicitly_named_mission_is_not_overwritten():
 
     assert "MIS-newsession1" in resolved
     assert "MIS-old" not in resolved
+
+# -- a file pronoun resolves to the file this conversation touched ----------
+
+def _response_with(tool: str, output: dict):
+    """A response carrying one successful action, as the turn would see it."""
+    import types
+
+    action = types.SimpleNamespace(ok=True, tool=tool, output=output)
+    return types.SimpleNamespace(actions=[action])
+
+def test_a_written_file_becomes_the_reference(tmp_path):
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    target = str(tmp_path / "note.txt")
+
+    session._track_file(_response_with("write_file", {"path": target}))
+
+    assert session.last_file_path == target
+    assert session.last_file_written is True
+
+def test_a_read_file_is_a_reference_but_not_a_write(tmp_path):
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    target = str(tmp_path / "note.txt")
+
+    session._track_file(_response_with("read_file", {"path": target}))
+
+    assert session.last_file_path == target
+    assert session.last_file_written is False
+
+def test_a_failed_action_does_not_become_a_reference(tmp_path):
+    """A path a tool *tried* and failed to reach is not something to act on."""
+    import types
+
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    action = types.SimpleNamespace(ok=False, tool="write_file",
+                                   output={"path": str(tmp_path / "x.txt")})
+
+    session._track_file(types.SimpleNamespace(actions=[action]))
+
+    assert session.last_file_path == ""
+
+def test_read_that_rewrites_to_the_shape_the_planner_accepts():
+    """"read that /tmp/x" is not a sentence the read rule recognises."""
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    session.last_file_path = "/tmp/x.txt"
+
+    assert session._file_with_context("read that") == "read /tmp/x.txt"
+    assert session._file_with_context("open it") == "open /tmp/x.txt"
+
+def test_a_sentence_naming_its_own_target_is_left_alone():
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+    session.last_file_path = "/tmp/x.txt"
+
+    assert session._file_with_context("read /tmp/other.txt") == "read /tmp/other.txt"
+
+def test_no_reference_means_no_rewrite():
+    """With nothing tracked, the sentence stands and its own refusal is honest."""
+    from jarvis.core.orchestrator import JarvisCore
+    from jarvis.voice.session import VoiceSession
+
+    session = VoiceSession(JarvisCore(), tts=None)
+
+    assert session._file_with_context("read that") == "read that"
