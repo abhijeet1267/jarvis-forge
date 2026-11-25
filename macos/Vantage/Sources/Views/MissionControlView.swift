@@ -37,6 +37,8 @@ struct MissionControlView: View {
     @State private var creating = false
     @State private var acting: String?
     @State private var runNote: String?
+    /// Cancelling is not undoable, so it asks first.
+    @State private var confirmingCancel = false
     /// Artifacts this mission produced, and which mission they were read for.
     @State private var missionArtifactsList: [APIModels.DesignAsset] = []
     @State private var missionArtifactsLoadedFor: String?
@@ -102,6 +104,18 @@ struct MissionControlView: View {
             await load()
             consumeFocus()
         }
+        .vConfirm(
+            "Cancel this mission?",
+            message: "The backend records it as cancelled and it will not run. "
+                + "Work that already happened is not undone, and a cancelled mission "
+                + "does not resume automatically.",
+            confirm: "Cancel mission",
+            isPresented: $confirmingCancel
+        ) {
+            if let mission = selected {
+                Task { await cancel(mission) }
+            }
+        }
         // Same reason as Artifacts: a handoff while this screen is already open
         // does not re-run `.task`, so the request has to be observed too.
         .onChange(of: AppNavigation.shared.request?.id) { _ in
@@ -136,6 +150,24 @@ struct MissionControlView: View {
             if selected?.mission_id == nil || selected?.mission_id == wanted {
                 select(fetched)
             }
+        }
+    }
+
+    /// Stop a mission. The backend decides whether that is legal from its
+    /// current state; a refusal is reported rather than retried.
+    private func cancel(_ mission: APIModels.Mission) async {
+        acting = "cancel:\(mission.mission_id)"
+        runNote = nil
+        defer { acting = nil }
+        do {
+            let updated: APIModels.Mission = try await api.post(
+                "/missions/\(mission.mission_id)/cancel", body: nil,
+                as: APIModels.Mission.self)
+            runNote = "Cancelled."
+            selected = updated
+            await load()
+        } catch {
+            runNote = error.localizedDescription
         }
     }
 
@@ -252,6 +284,15 @@ struct MissionControlView: View {
                 default:
                     Text("Nothing to do: this mission is \(mission.state).")
                         .font(V.Font.caption).foregroundColor(V.textTertiary)
+                }
+                // Cancelling is available whenever the backend would accept it.
+                // A terminal mission has nothing to cancel, and offering the
+                // button there would produce a 409 the person has to decode.
+                if !["completed", "failed", "cancelled", "partially_completed"]
+                    .contains(mission.state) {
+                    Button("Cancel mission") { confirmingCancel = true }
+                        .buttonStyle(VQuietButtonStyle(tint: V.danger))
+                        .disabled(acting != nil)
                 }
                 Spacer()
             }
