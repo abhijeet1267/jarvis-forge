@@ -14,6 +14,7 @@ Design rules:
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 from dataclasses import dataclass, field
@@ -28,6 +29,20 @@ from ..registry.tools import ToolRegistry
 from .models import Plan, PlannedAction, RiskLevel
 
 log = get_logger("core.planner")
+
+#: The project one command was issued against, resolved from
+#: ``request.context["workspace_id"]`` for the duration of that command's parse.
+#:
+#: It is a ContextVar, not an attribute on the planner. The orchestrator builds
+#: ONE planner and every request shares it, so instance state would be one
+#: request's selection visible to another: measured by interleaving two parses,
+#: a request that had selected project A wrote its file into project B because
+#: the other request's selection had overwritten the shared attribute. A
+#: ContextVar is per-task and per-thread, so each parse sees only its own
+#: request, and a value set in one cannot be read by another. It defaults to
+#: empty, so an unselected request never inherits a previous selection.
+_EXPLICIT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "vantage_explicit_workspace", default="")
 
 _WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
@@ -194,11 +209,6 @@ class RulePlanner:
     def __init__(self, tools: ToolRegistry, apps: Optional[AppRegistry] = None) -> None:
         self.tools = tools
         self.apps = apps or AppRegistry()
-        #: The project this command was issued against, resolved from
-        #: ``request.context["workspace_id"]`` for the duration of one parse().
-        #: Held on the instance because `_anchored` is called from deep inside the
-        #: rule chain, which has no request in hand. Reset at the end of parse().
-        self._explicit_workspace: Optional[str] = ""
         self._rules: List[RuleFn] = [
             # First, because the sentence says "workflow": a rule that shares a
             # word with it ("daily agenda", "repository maintenance") would
@@ -294,10 +304,20 @@ class RulePlanner:
     # -- public --------------------------------------------------------------
     def parse(self, text: str, context: Optional[Dict[str, Any]] = None) -> Plan:
         context = context or {}
-        # The project the person has selected, for the whole of this parse.
-        # Resolved by `_selected_workspace` rather than trusted here: an id that
-        # is not currently open must not become scope.
-        self._explicit_workspace = str(context.get("workspace_id") or "").strip()
+        # The project this command was issued against, for the whole of this
+        # parse and no part of any other. Set as a ContextVar token and reset in
+        # the `finally` below, so a request that raises cannot leave its
+        # selection behind for the next one. Resolved by `_selected_workspace`
+        # rather than trusted here: an id that is not currently open must not
+        # become scope.
+        selected = str(context.get("workspace_id") or "").strip()
+        token = _EXPLICIT_WORKSPACE.set(selected)
+        try:
+            return self._parse(text, selected)
+        finally:
+            _EXPLICIT_WORKSPACE.reset(token)
+
+    def _parse(self, text: str, selected: str) -> Plan:
         raw = _WS.sub(" ", _WAKE.sub("", text.strip())).strip()
         lowered = raw.lower()
 
@@ -866,7 +886,7 @@ class RulePlanner:
             from ..coding.workspace import get_workspace_registry
 
             registry = get_workspace_registry()
-            chosen = getattr(self, "_explicit_workspace", "")
+            chosen = _EXPLICIT_WORKSPACE.get()
             if chosen:
                 picked = registry.resolve(chosen)
                 if picked is not None and getattr(picked, "root", None):

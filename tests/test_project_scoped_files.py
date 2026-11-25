@@ -185,3 +185,106 @@ def test_a_selected_project_does_not_widen_containment(planner, registry, tmp_pa
                          {"workspace_id": wb.workspace_id})
 
     assert plan.actions == []
+
+
+# ---------------------------------------------------------------------------
+# The selection must be request-local, not planner-local
+# ---------------------------------------------------------------------------
+
+def test_concurrent_parses_do_not_share_a_project_selection(planner, registry, tmp_path):
+    """One planner is shared by every request; the selection must not be.
+
+    Measured before the fix, by interleaving two parses (a thread switch at an
+    arbitrary bytecode boundary is exactly what the GIL does): a request that
+    selected project A wrote its file into project B, because the other
+    request's selection had overwritten an attribute on the shared planner.
+    """
+    import threading
+
+    a, b = tmp_path / "projA", tmp_path / "projB"
+    a.mkdir()
+    b.mkdir()
+    wa = registry.open(str(a))
+    wb = registry.open(str(b))
+
+    results: dict = {}
+    original = type(planner)._selected_workspace
+    barrier = threading.Barrier(2)
+
+    def pause_then_resolve(self):
+        # Emulate a thread switch right before the selection is read -- the
+        # window that leaked. Both parses are inside parse() at this point.
+        try:
+            barrier.wait(timeout=2)
+        except Exception:
+            pass
+        return original(self)
+
+    type(planner)._selected_workspace = pause_then_resolve
+    try:
+        def worker(label, workspace_id):
+            plan = planner.parse(
+                f"write a file called {label}.txt containing x",
+                {"workspace_id": workspace_id})
+            results[label] = plan.actions[0].params["path"] if plan.actions else None
+
+        threads = [
+            threading.Thread(target=worker, args=("alpha", wa.workspace_id)),
+            threading.Thread(target=worker, args=("beta", wb.workspace_id)),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        type(planner)._selected_workspace = original
+
+    assert str(a) in (results.get("alpha") or ""), (
+        f"request A selected projA but resolved {results.get('alpha')!r}")
+    assert str(b) in (results.get("beta") or ""), (
+        f"request B selected projB but resolved {results.get('beta')!r}")
+
+def test_an_unselected_parse_does_not_inherit_the_previous_selection(
+        planner, registry, tmp_path):
+    """Context decays with the request, not with the planner's lifetime.
+
+    Two projects are open so there is no single-project fallback to explain the
+    answer: only a leaked selection could put the second write in projA.
+    """
+    a, b = tmp_path / "projA", tmp_path / "projB"
+    a.mkdir()
+    b.mkdir()
+    wa = registry.open(str(a))
+    registry.open(str(b))
+
+    planner.parse("write a file called one.txt containing x",
+                  {"workspace_id": wa.workspace_id})
+    plan = planner.parse("write a file called two.txt containing y", {})
+
+    expected = os.path.realpath(os.path.expanduser(get_settings().file_workspace))
+    assert plan.actions[0].params["path"] == os.path.join(expected, "two.txt")
+
+def test_a_parse_that_raises_leaves_no_selection_behind(planner, registry, tmp_path):
+    """An exception must not deposit its selection for the next request."""
+    a, b = tmp_path / "projA", tmp_path / "projB"
+    a.mkdir()
+    b.mkdir()
+    wa = registry.open(str(a))
+    registry.open(str(b))
+
+    original = type(planner)._first_intent
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("simulated planner failure")
+
+    type(planner)._first_intent = boom
+    try:
+        with pytest.raises(RuntimeError):
+            planner.parse("write a file called boom.txt containing z",
+                          {"workspace_id": wa.workspace_id})
+    finally:
+        type(planner)._first_intent = original
+
+    plan = planner.parse("write a file called after.txt containing ok", {})
+    expected = os.path.realpath(os.path.expanduser(get_settings().file_workspace))
+    assert plan.actions[0].params["path"] == os.path.join(expected, "after.txt")
