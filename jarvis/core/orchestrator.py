@@ -2496,7 +2496,13 @@ class JarvisCore:
     #: Tools whose only effect is reading memory back. Echoing them stores a new row
     #: quoting the row just read, so checking whether a deletion worked writes another
     #: copy of the fact that was just forgotten -- and the next check writes one more.
-    _MEMORY_READ_TOOLS = {"search_memory", "memory_overview"}
+    #: Tools whose own effect is memory, so echoing their outcome would store
+    #: the same thing twice. A read has nothing to record; a memory *write* has
+    #: already recorded it. Measured: "remember that my project is Aurora and
+    #: its algorithm is X" stored the fact AND a session row quoting the
+    #: request, so every recall returned the same content in two voices.
+    _MEMORY_TOOLS = {"search_memory", "memory_overview", "remember_fact",
+                     "forget_memory", "list_memories", "memory_stats"}
 
     def _is_observation(self, result) -> bool:
         """Whether the action *reported* state rather than changing it.
@@ -2626,7 +2632,7 @@ class JarvisCore:
         """Record a session-scoped memory of what happened."""
         if not response.actions:
             return
-        if all(a.tool in self._MEMORY_READ_TOOLS for a in response.actions):
+        if all(a.tool in self._MEMORY_TOOLS for a in response.actions):
             return
         summary = "; ".join(f"{a.tool}: {a.summary}" for a in response.actions)
         self.memory.remember(

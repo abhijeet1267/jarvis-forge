@@ -404,6 +404,16 @@ class RulePlanner:
         """
         clauses = [clause.strip() for clause in _SEQUENCE.split(raw) if clause.strip()]
         if len(clauses) < 2:
+            # A sentence that *is* a memory statement is never decomposed and
+            # never has a part reported missing: everything after "remember that"
+            # is the content, so "my project is Aurora and its algorithm is X" is
+            # one fact, not two requests. Measured: remembering that sentence
+            # answered "Got it. I will remember: ... | And I did not do that part:
+            # 'its primary algorithm is Algorithm X.'" -- the disclosure claimed a
+            # clause was skipped in what was, in fact, wholly stored.
+            if re.match(r"\s*(?:please\s+)?(?:remember|note|don't forget|dont forget)\b",
+                        raw, re.I):
+                return None, []
             # One clause, or a bare "and" this splitter deliberately does not
             # split on. The conservatism is right -- a bare "and" once turned
             # "empty the trash and wipe free space" into a disk report -- but the
