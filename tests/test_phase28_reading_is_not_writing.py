@@ -371,11 +371,9 @@ def test_the_sweep_is_measured_not_improvised(core):
         # work on the machine. It is reachable through the API, the UI and the
         # project-continuation flow, which is where somebody who has just read
         # "resume mission MIS-…" actually acts.
-        # Writes a file from the stored papers. There is no sentence that names
-        # what should go in it -- which papers, which project, what title -- so a
-        # routed sentence would have to invent all three. Reachable from the
-        # Research screen and the API, where a person supplies them.
-        "write_research_brief",
+        # `write_research_brief` left this ledger: "write a research brief" now
+        # routes to it. The project comes from the single open workspace, and with
+        # none or several it stays global rather than guessing.
         # `read_design_asset` left this ledger too: `_open_artifact` routes an
         # explicit `ASSET-...` id, and asks which artifact when only a pronoun is
         # given. It stays OUT of the routed set only in the sense that a bare
@@ -409,7 +407,7 @@ def test_the_sweep_is_measured_not_improvised(core):
     # sentence cannot know, and a sentence must not be able to resume arbitrary
     # unfinished work. It is justified under `needs_value` above, so this is the
     # on-purpose direction rather than a hole drifting in.
-    assert len(unreachable) == 47, sorted(unexplained)
+    assert len(unreachable) == 46, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

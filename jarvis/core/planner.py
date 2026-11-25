@@ -3347,6 +3347,23 @@ class RulePlanner:
                 params["project_id"] = project.strip()
             return Intent("link_paper_to_project", tool="link_paper_to_project", params=params)
 
+        # --- save a brief as an artifact ------------------------------------
+        # Two tools exist and they are not the same:
+        #
+        #   research_brief        composes text in memory and returns it
+        #   write_research_brief  writes a Markdown file, records an artifact row
+        #                         and can associate it with a project
+        #
+        # Only the *persistence* wording goes to the second. "Write a research
+        # brief" previously reached `search_web` and answered about DuckDuckGo --
+        # neither tool -- so this route exists to reach the artifact one; it must
+        # not take "create a research brief about X", which the existing topic
+        # route already answers from the paper library.
+        if re.search(r"\b(write|save|store|export)\b.*\b(?:research\s+)?brief\b",
+                     text, re.I) and not re.search(r"\babout\b|\bon\b\s+\w+", text, re.I):
+            return Intent("write_research_brief", tool="write_research_brief",
+                          params={}, confidence=0.9)
+
         if not paper_word and re.search(r"\b(research|look\s+up|find\s+out)\b", text):
             query = re.sub(r"^\s*(?:please\s+)?(?:research|look\s+up|find\s+out\s+about)\s+",
                            "", raw, flags=re.I).strip(" ?.!")

@@ -108,3 +108,57 @@ def test_the_destination_is_not_caller_controlled():
     for hostile in ("../../etc/passwd", "/etc/passwd", "a/b/c"):
         made = safe_filename(hostile, "md")
         assert "/" not in made and ".." not in made, made
+
+def test_write_a_research_brief_reaches_the_artifact_tool():
+    """"write a research brief" reached `search_web` and answered about DuckDuckGo.
+
+    The `_research` rule's web fallback matches the word "research" when no paper
+    word is present, and "research brief" contained it -- so the request became a
+    web search. The artifact route now runs before that fallback.
+    """
+    from jarvis.core.planner import RulePlanner
+    from jarvis.tools import build_default_registry
+
+    planner = RulePlanner(build_default_registry())
+
+    for sentence in ("Jarvis, write a research brief", "Jarvis, save a research brief"):
+        plan = planner.parse(sentence)
+        assert [a.tool for a in plan.actions] == ["write_research_brief"], sentence
+
+def test_researching_a_topic_still_goes_to_the_web():
+    """The fallback this route sits in front of must keep working."""
+    from jarvis.core.planner import RulePlanner
+    from jarvis.tools import build_default_registry
+
+    plan = RulePlanner(build_default_registry()).parse(
+        "Jarvis, research the latest transformers")
+
+    assert [a.tool for a in plan.actions] == ["search_web"]
+
+def test_a_brief_uses_the_single_open_project():
+    """With one project open, its papers are the brief's scope -- not every paper."""
+    import asyncio
+
+    from jarvis.coding.workspace import get_workspace_registry
+    from jarvis.design.assets import DesignAssetStore
+    from jarvis.research.papers import PaperStore
+    from jarvis.tools import build_default_registry
+    from jarvis.tools.base import ToolContext
+
+    reg = get_workspace_registry()
+    for w in reg.all():
+        reg.close(w.workspace_id)
+    import tempfile
+
+    root = tempfile.mkdtemp()
+    workspace = reg.open(root)
+    PaperStore().add(title="Project paper", authors=["A"], year=2024, venue="V",
+                     project_id=workspace.workspace_id)
+
+    result = asyncio.run(build_default_registry().handler("write_research_brief")(
+        ToolContext(device_id="laptop_main")))
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert asset.project_id == workspace.workspace_id
+    reg.close(workspace.workspace_id)

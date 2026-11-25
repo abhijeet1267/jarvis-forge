@@ -140,6 +140,23 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     from ..research.brief import compare_papers, identify_gaps
 
     store = _store()
+    # The project this brief belongs to.
+    #
+    # With no `project_id` the store searched *every* paper on the machine, so a
+    # brief made while a project was open quietly drew on other projects' papers
+    # and recorded no association. Exactly one open project is that project --
+    # the same rule the mission scope uses, and the same one `_anchored` uses for
+    # files. Several open is ambiguous and stays global rather than picking.
+    if not project_id:
+        try:
+            from ..coding.workspace import get_workspace_registry
+
+            open_workspaces = get_workspace_registry().all()
+            if len(open_workspaces) == 1:
+                project_id = open_workspaces[0].workspace_id
+        except Exception:
+            project_id = ""
+
     papers = store.all(project_id=project_id or None)
     if not papers:
         return fail(
