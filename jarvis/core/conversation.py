@@ -32,7 +32,6 @@ half-conversations.
 from __future__ import annotations
 
 import json
-from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from ..logging_setup import get_logger
@@ -415,7 +414,7 @@ class ConversationService:
                             ORDER BY m.timestamp DESC, m.rowid DESC LIMIT 1)
                             AS chat_last_at
                    FROM ai_chats c
-                   ORDER BY c.updated_at DESC LIMIT ?""",
+                   ORDER BY c.pinned DESC, c.updated_at DESC LIMIT ?""",
                 (limit * 4,),
             ):
                 item = dict(row)
@@ -528,9 +527,15 @@ class ConversationService:
 
         pinned = [c for c in merged if c.get("pinned")]
         unpinned = [c for c in merged if not c.get("pinned")]
+        # Compared as instants: the two stores write different timestamp
+        # shapes, and a string sort would rank "2026-11-25 10:00" against
+        # "2026-11-25T09:00Z" by character class rather than by time.
         for group in (pinned, unpinned):
-            group.sort(key=lambda c: (c.get("last_message_at") or "",
-                                      c.get("updated_at") or ""), reverse=True)
+            group.sort(
+                key=lambda c: (_iso_to_epoch(c.get("last_message_at") or ""),
+                               _iso_to_epoch(c.get("updated_at") or "")),
+                reverse=True,
+            )
         return (pinned + unpinned)[:limit]
 
     # -- managing -----------------------------------------------------------
