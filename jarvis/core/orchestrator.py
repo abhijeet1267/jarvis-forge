@@ -237,6 +237,10 @@ class JarvisCore:
             memory=self.memory,
             graph=self.graph,
             core=self,
+            # The project the person selected, carried so a tool can resolve
+            # *which* project it means. Not authority -- each tool still
+            # resolves it against the registry.
+            workspace_id=str((request.context or {}).get("workspace_id") or "").strip(),
         )
 
     def _settle_mission(self, mission_id: str, *, outcome: str,

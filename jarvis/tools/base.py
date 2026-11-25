@@ -31,6 +31,12 @@ class ToolContext:
     device_id: str = "laptop_main"
     session_id: str = ""
     request_id: str = ""
+    #: The project the person has selected for this request
+    #: (``request.context["workspace_id"]``), or "" when none was chosen. Tools
+    #: that resolve a project must treat this as *context*, never authority: it
+    #: says which project they mean, not what they are allowed to touch, so it is
+    #: still resolved against the workspace registry before use.
+    workspace_id: str = ""
     settings: Settings = field(default_factory=get_settings)
     apps: AppRegistry = field(default_factory=AppRegistry)
     devices: DeviceRegistry = field(default_factory=get_device_registry)

@@ -144,31 +144,46 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     #
     # With no `project_id` the store searched *every* paper on the machine, so a
     # brief made while a project was open quietly drew on other projects' papers
-    # and recorded no association. Exactly one open project is that project --
-    # the same rule the mission scope uses, and the same one `_anchored` uses for
-    # files. Several open is ambiguous: this tool is reached through the tool
-    # registry, which carries no project, so there is nothing to disambiguate
-    # with. Refuse and ask rather than guess -- a brief that silently mixes
-    # projects' papers is worse than one that asks which project it is for.
-    # With none open at all, a global brief over every paper is intentional.
+    # and recorded no association.
+    #
+    # Resolution order, with the same rule the mission scope and `_anchored` use:
+    #
+    #   1. an explicit `project_id` argument wins, if it resolves;
+    #   2. the project the person has SELECTED for this request wins next. This
+    #      is what makes "write a research brief for this project" work while
+    #      several are open -- the case selection exists for. The id is context,
+    #      not authority, so it is resolved against the registry and an id that
+    #      is no longer open is ignored rather than trusted;
+    #   3. exactly one open project is that project;
+    #   4. several open with nothing selected is genuinely ambiguous: refuse and
+    #      ask, because a brief that silently mixes projects' papers is worse
+    #      than one that asks;
+    #   5. none open at all: a global brief over every paper is intentional.
     if not project_id:
+        selected = str(getattr(ctx, "workspace_id", "") or "").strip()
         open_workspaces = []
         try:
             from ..coding.workspace import get_workspace_registry
 
-            open_workspaces = get_workspace_registry().all()
+            registry = get_workspace_registry()
+            open_workspaces = registry.all()
+            if selected:
+                picked = registry.resolve(selected)
+                if picked is not None:
+                    project_id = picked.workspace_id
         except Exception:
-            open_workspaces = []
-        if len(open_workspaces) == 1:
-            project_id = open_workspaces[0].workspace_id
-        elif len(open_workspaces) > 1:
-            names = ", ".join(w.display for w in open_workspaces)
-            return fail(
-                "write_research_brief",
-                f"More than one project is open ({names}). "
-                "Tell me which one this brief is for.",
-                device=ctx.device_id,
-            )
+            open_workspaces = open_workspaces or []
+        if not project_id:
+            if len(open_workspaces) == 1:
+                project_id = open_workspaces[0].workspace_id
+            elif len(open_workspaces) > 1:
+                names = ", ".join(w.display for w in open_workspaces)
+                return fail(
+                    "write_research_brief",
+                    f"More than one project is open ({names}) and none is selected. "
+                    "Tell me which one this brief is for.",
+                    device=ctx.device_id,
+                )
 
     papers = store.all(project_id=project_id or None)
     if not papers:
@@ -227,14 +242,46 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     asset = DesignAssetStore().save(
         heading, "documentation", body, format="markdown",
         project_id=project_id or None, summary=f"{comparison['count']} stored paper(s)")
+    # Ask the filesystem, not the save call. `save()` writes the file and the
+    # row, but returning its id alone left the reply at "I could not verify it
+    # happened" for a brief that was sitting on disk -- the same
+    # success-without-observation the rest of this codebase avoids. The path is
+    # reported too, so the sentence can be checked against something.
+    from pathlib import Path as _Path
+
+    on_disk = ""
+    try:
+        from ..design.assets import DesignAssetStore as _Store
+
+        candidate = _Store().directory / asset.filename
+        if candidate.exists() and candidate.stat().st_size > 0:
+            on_disk = str(candidate)
+    except Exception:
+        on_disk = ""
+
+    if on_disk:
+        return ok(
+            "write_research_brief",
+            f"Wrote a brief from {comparison['count']} stored paper(s): "
+            f"{asset.filename}, and read it back from disk.",
+            device=ctx.device_id,
+            asset_id=asset.asset_id,
+            filename=asset.filename,
+            path=on_disk,
+            papers=comparison["count"],
+            gaps=gaps["gap_count"],
+            verified=True,
+        )
     return ok(
         "write_research_brief",
-        f"Wrote a brief from {comparison['count']} stored paper(s): {asset.filename}",
+        f"I saved the brief record ({asset.filename}) but could not find the "
+        "file on disk afterwards, so I cannot report it as written.",
         device=ctx.device_id,
         asset_id=asset.asset_id,
         filename=asset.filename,
         papers=comparison["count"],
         gaps=gaps["gap_count"],
+        verified=False,
     )
 
 async def list_papers(ctx: ToolContext, project_id: str = "", query: str = "") -> Any:

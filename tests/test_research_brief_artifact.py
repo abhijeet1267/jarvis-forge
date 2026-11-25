@@ -249,3 +249,72 @@ def test_no_open_project_still_produces_a_global_brief(papers):
     assert "Project-shelved paper" in body, (
         "with nothing open the brief covers all papers, as it always has")
 
+
+
+# ---------------------------------------------------------------------------
+# The project the person selected, while several are open
+# ---------------------------------------------------------------------------
+
+def test_the_selected_project_is_used_when_several_are_open():
+    """"write a research brief for this project" must work on a selected project.
+
+    Selection is the whole point of having one: the tool previously refused
+    whenever more than one project was open, because it was reached through the
+    registry which carried no project. The selection now travels on the tool
+    context (``ctx.workspace_id``), resolved against the registry so a stale id
+    cannot become scope.
+    """
+    from jarvis.research.papers import PaperStore
+
+    opened = _open_named_workspaces(2)
+    alpha, beta = opened[0], opened[1]
+    PaperStore().add(title="Alpha only paper", authors=["A"], year=2024,
+                     venue="V", project_id=alpha.workspace_id)
+    PaperStore().add(title="Beta only paper", authors=["B"], year=2024,
+                     venue="V", project_id=beta.workspace_id)
+
+    handler = build_default_registry().handler("write_research_brief")
+    result = asyncio.run(handler(
+        ToolContext(device_id="laptop_main", workspace_id=beta.workspace_id)))
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert asset.project_id == beta.workspace_id
+
+    body = DesignAssetStore().path_of(asset).read_text()
+    assert "Beta only paper" in body
+    assert "Alpha only paper" not in body, (
+        "a brief for the selected project must not draw on the other project's papers")
+
+def test_a_stale_selected_project_is_not_scope():
+    """An id that is no longer open must not become the project.
+
+    With two open and no usable selection, the honest answer is still to ask --
+    falling back to "all papers" would mix projects, which is the failure this
+    rule exists to prevent.
+    """
+    from jarvis.research.papers import PaperStore
+
+    _open_named_workspaces(2)
+    PaperStore().add(title="Alpha paper", authors=["A"], year=2024, venue="V",
+                     project_id="PRJ-alpha")
+
+    handler = build_default_registry().handler("write_research_brief")
+    result = asyncio.run(handler(
+        ToolContext(device_id="laptop_main", workspace_id="WS-not-open")))
+
+    assert result.ok is False
+    assert "More than one project is open" in (result.error or "")
+
+def test_a_written_brief_reports_that_it_was_read_back(papers):
+    """The tool observed the file, so the reply must say so.
+
+    It returned the asset id and nothing about verification, so a brief sitting
+    on disk was reported as "I could not verify it happened".
+    """
+    result = _write()
+
+    assert result.ok
+    assert "read it back" in result.message
+    assert result.output.get("path"), "the reply needs a path it can be checked against"
+    assert os.path.exists(result.output["path"])
