@@ -118,6 +118,11 @@ final class ConversationService: ObservableObject {
     /// reuses it — see `CommandIdempotency.submission`.
     private var pendingSubmission: CommandSubmission?
 
+    /// The conversation currently being read from the backend, if any. Guards
+    /// against two identical reads when a sidebar click and a search handoff
+    /// name the same conversation in the same moment.
+    private var loadingConversationID: String?
+
     /// How long a turn may take before it is called a timeout.
     ///
     /// The server's own budget for a conversation turn is 30 seconds, and the
@@ -653,6 +658,58 @@ final class ConversationService: ObservableObject {
         // a fresh transcript would offer an approval with no visible plan above
         // it; the mission itself stays parked in Mission Control either way.
         pendingDesktopApproval = nil
+    }
+
+    // MARK: - Reopening a retained conversation
+
+    /// Load a conversation the backend already holds and continue it.
+    ///
+    /// This was the missing half of conversation history: the sidebar could
+    /// list retained conversations, but selecting one only set a variable
+    /// nothing read, so the transcript never changed and the next message
+    /// started a *new* conversation. The same session id is adopted here, which
+    /// is what makes the follow-up thread onto the old conversation.
+    ///
+    /// Failure is reported, not swallowed: if the conversation cannot be read,
+    /// the previous transcript is left alone and `lastError` says why. Clearing
+    /// it would look like the conversation was empty, which is a false
+    /// statement about retained history.
+    func openConversation(id: String) async {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // Already showing it. Two paths can ask for the same conversation (a
+        // sidebar selection and a search handoff), and a rapid double-click can
+        // fire twice; both would otherwise mean two identical reads and a
+        // transcript rebuilt under the reader.
+        guard conversation.sessionID != trimmed else { return }
+        // A read already in flight for this conversation is not started again.
+        guard loadingConversationID != trimmed else { return }
+        loadingConversationID = trimmed
+        isThinking = true
+        lastError = nil
+        defer {
+            isThinking = false
+            loadingConversationID = nil
+        }
+
+        do {
+            // The limit is generous because this is an explicit open, not a
+            // launch: the person asked for this conversation and expects to see
+            // it. The backend pages beyond this with `before`, which the
+            // transcript does not yet use.
+            let stored: Conversation.StoredConversation = try await api.get(
+                "/conversations/\(trimmed)?limit=500",
+                as: Conversation.StoredConversation.self)
+            conversation.restore(stored)
+            // A parked approval and an in-flight submission belong to whatever
+            // was open before, not to the conversation just opened.
+            pendingSubmission = nil
+            pendingDesktopApproval = nil
+            lastMissionVerdict = nil
+            lastMissionState = nil
+        } catch {
+            lastError = describe(error)
+        }
     }
 
     /// Add a turn that is not a chat reply — an attachment's result or an

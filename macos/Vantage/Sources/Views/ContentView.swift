@@ -19,6 +19,11 @@ struct ContentView: View {
     @ObservedObject private var engine = FlowRuntime.shared.engine
     @ObservedObject private var control = MacControlCoordinator.shared
     @State private var selection: NavItem = .home
+    /// Back/Forward over every destination change, however it arrived — a
+    /// sidebar click, a palette handoff, or a mission opened from a briefing.
+    /// `selection` stays the thing the detail pane switches on; the history is
+    /// what makes ⌘[ / ⌘] mean "the screen I was just looking at".
+    @StateObject private var history = NavigationHistory(initial: LastDestination.read() ?? .home)
     /// A request the global palette handed to the full window. Held here so the
     /// Command Center opens on the right text instead of the palette quietly
     /// answering something it should not.
@@ -32,17 +37,35 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VantageSidebar(selection: $selection, backend: backend)
-                .frame(width: 208)
+            VantageSidebar(selection: $selection, backend: backend) { item in
+                navigate(to: NavLocation(destination: item))
+            }
+            .frame(width: 208)
 
             Rectangle()
                 .fill(V.divider)
                 .frame(width: 1)
                 .ignoresSafeArea()
 
-            detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(V.background)
+            VStack(spacing: 0) {
+                VantageToolbar(
+                    title: selection.title,
+                    canGoBack: history.canGoBack,
+                    canGoForward: history.canGoForward,
+                    backend: backend,
+                    onBack: goBack,
+                    onForward: goForward,
+                    onSearch: { AnywhereController.shared.show() },
+                    onFocus: { destination in
+                        navigate(to: NavLocation(destination: destination))
+                    })
+
+                Rectangle().fill(V.divider).frame(height: 1)
+
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(V.background)
+            }
         }
         .background(V.background)
         .sheet(item: Binding(get: { control.pendingForPalette.map(PaletteApproval.init) },
@@ -51,20 +74,29 @@ struct ContentView: View {
                 Task { await control.confirmPalettePending() }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageGoBack)) { _ in
+            goBack()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageGoForward)) { _ in
+            goForward()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageOpenSearch)) { _ in
+            AnywhereController.shared.show()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .anywhereAskConversation)) { note in
             let text = (note.userInfo?["text"] as? String)
                 ?? (note.userInfo?["prefill"] as? String) ?? ""
             if !text.isEmpty {
                 handedOff = HandedOff(text: text)
-                selection = .command
+                navigate(to: NavLocation(destination: .command))
             } else {
-                selection = .command
+                navigate(to: NavLocation(destination: .command))
             }
         }
         .onChange(of: engine.pendingApproval) { pending in
             // A flow the palette started paused on a protected step: show the
             // person exactly that step in the screen that can approve it.
-            if pending != nil { selection = .flows }
+            if pending != nil { navigate(to: NavLocation(destination: .flows)) }
         }
         .onReceive(navigation.$request) { request in
             guard let request else { return }
@@ -76,11 +108,16 @@ struct ContentView: View {
             if let missionID = request.missionID { MissionControlView.pendingFocus = missionID }
             if let artifactID = request.artifactID { ArtifactsView.pendingFocus = artifactID }
             if let prefill = request.prefill { AnywhereController.shared.pendingPrefill = prefill }
-            V.animate { selection = request.destination }
+            navigate(to: NavLocation(destination: request.destination,
+                                     missionID: request.missionID,
+                                     artifactID: request.artifactID,
+                                     captureID: request.captureID,
+                                     flowID: request.flowID,
+                                     prefill: request.prefill))
             navigation.consume()
         }
         .task {
-            FlowRuntime.shared.attach { selection = .flows }
+            FlowRuntime.shared.attach { navigate(to: NavLocation(destination: .flows)) }
             await backend.connect()
             // The footer can only say "Older backend — upgrade available" if
             // the script's verdict has been read. Status is a read-only
@@ -103,10 +140,52 @@ struct ContentView: View {
         // Teardown happens once, on quit, in VantageApp.applicationWillTerminate.
     }
 
+    // MARK: - Navigation history
+
+    /// The single place a navigation is recorded. Every path that changes the
+    /// screen calls this instead of assigning `selection` directly, so Back
+    /// reaches it.
+    private func navigate(to location: NavLocation) {
+        guard history.navigate(to: location) else { return }
+        V.animate { selection = location.destination }
+        LastDestination.write(location.destination)
+    }
+
+    private func goBack() {
+        guard let location = history.goBack() else { return }
+        apply(location)
+    }
+
+    private func goForward() {
+        guard let location = history.goForward() else { return }
+        apply(location)
+    }
+
+    /// Show a location that came from the stack. It is deliberately NOT pushed
+    /// again — that is what would turn Back into a loop between two screens.
+    private func apply(_ location: NavLocation) {
+        // Re-issue only the payloads the destination screens consume as
+        // one-shot focus requests. A mission id is applied through the same
+        // typed request the forward path uses, so returning to a mission and
+        // opening it fresh behave identically.
+        if location.destination == .missions, let id = location.missionID {
+            MissionControlView.pendingFocus = id
+        }
+        if location.destination == .artifacts, let id = location.artifactID {
+            ArtifactsView.pendingFocus = id
+        }
+        if location.destination == .capture, let id = location.captureID {
+            CaptureInboxView.pendingFocus = id
+        }
+        if location.destination == .flows, let id = location.flowID {
+            FlowsView.pendingFocus = id
+        }
+        V.animate { selection = location.destination }
+        LastDestination.write(location.destination)
+    }
+
     @ViewBuilder
     private var detailPane: some View {
-        // `.id` restarts a screen's own `.task` when you navigate back to it, so a
-        // screen holding a stale error refreshes instead of keeping it.
         Group {
             switch selection {
             case .today:        TodayView()
@@ -244,6 +323,9 @@ struct ContentView: View {
 private struct VantageSidebar: View {
     @Binding var selection: NavItem
     @ObservedObject var backend: BackendManager
+    /// Called for a click on a row. The shell records history; the sidebar does
+    /// not own navigation state.
+    let onNavigate: (NavItem) -> Void
     /// The project every screen follows. Shown at the top so the answer to
     /// "which project am I working in" is never a guess.
     @ObservedObject private var navigation = AppNavigation.shared
@@ -399,9 +481,7 @@ private struct VantageSidebar: View {
                 .padding(.bottom, V.Space.xs)
             ForEach(items, id: \.self) { item in
                 SidebarRow(item: item, isSelected: selection == item) {
-                    if selection != item {
-                        V.animate { selection = item }
-                    }
+                    onNavigate(item)
                 }
             }
         }
@@ -449,6 +529,163 @@ private struct SidebarRow: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .animation(V.motionAllowed ? V.quick : nil, value: hovering)
         .animation(V.motionAllowed ? V.quick : nil, value: isSelected)
+    }
+}
+
+// MARK: - Toolbar
+
+/// The strip above every screen: history controls, where you are, and the two
+/// things you should never have to hunt for — search and connection state.
+///
+/// It stays thin on purpose. A toolbar that grows a control per feature becomes
+/// a second navigation; anything secondary belongs in the screen's own header
+/// or in the palette.
+private struct VantageToolbar: View {
+    let title: String
+    let canGoBack: Bool
+    let canGoForward: Bool
+    @ObservedObject var backend: BackendManager
+    let onBack: () -> Void
+    let onForward: () -> Void
+    let onSearch: () -> Void
+    let onFocus: (NavItem) -> Void
+
+    var body: some View {
+        HStack(spacing: V.Space.s) {
+            historyButton("chevron.backward", help: "Back (⌘[)",
+                          enabled: canGoBack, action: onBack)
+            historyButton("chevron.forward", help: "Forward (⌘])",
+                          enabled: canGoForward, action: onForward)
+
+            Rectangle().fill(V.border).frame(width: 1, height: 16)
+                .padding(.horizontal, V.Space.xs)
+
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(V.text)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: V.Space.m)
+
+            Button(action: onSearch) {
+                HStack(spacing: V.Space.xs) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("Search")
+                        .font(V.Font.caption)
+                    Text("⌘K")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(V.textTertiary)
+                }
+                .foregroundStyle(V.textSecondary)
+                .padding(.horizontal, V.Space.s + 2)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .fill(V.surfaceAlt)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .strokeBorder(V.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Search screens and commands (⌘K)")
+            .accessibilityLabel("Search")
+
+            connectionState
+        }
+        .padding(.horizontal, V.Space.l)
+        .frame(height: 44)
+        .background(V.surface)
+    }
+
+    /// Back/Forward keep their space when disabled so the title does not jump
+    /// sideways as you move through history.
+    private func historyButton(_ symbol: String, help: String,
+                               enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(enabled ? V.textSecondary : V.textDisabled)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    /// The state says what the backend actually proved. "Listening on a port"
+    /// is not "connected": the app only claims a live link once an
+    /// authenticated request has succeeded, and it distinguishes a rejected
+    /// token from an absent server because those need different fixes.
+    @ViewBuilder
+    private var connectionState: some View {
+        let presentation = ConnectionPresentation(state: backend.state,
+                                                  stale: backend.stale)
+        HStack(spacing: V.Space.xs) {
+            Circle()
+                .fill(presentation.colour)
+                .frame(width: 6, height: 6)
+            Text(presentation.label)
+                .font(V.Font.caption)
+                .foregroundStyle(V.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.leading, V.Space.s)
+        .help(presentation.help)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Backend \(presentation.label). \(presentation.help)")
+    }
+}
+
+/// Maps the backend state to the one sentence the toolbar shows.
+///
+/// Kept as a value type so it is testable without a running backend, and so a
+/// future state addition fails to compile here rather than silently rendering a
+/// blank chip.
+struct ConnectionPresentation {
+    let label: String
+    let help: String
+    let colour: Color
+
+    init(state: BackendManager.State, stale: Bool) {
+        if stale {
+            // Stale is a warning, not an outage: the app stays usable.
+            label = "Restart needed"
+            help = "The running backend is older than the code on disk."
+            colour = V.warning
+            return
+        }
+        switch state {
+        case .running:
+            label = "Connected"
+            help = "Authenticated against the local backend."
+            colour = V.jade
+        case .checking:
+            label = "Checking…"
+            help = "Looking for a running backend."
+            colour = V.azure
+        case .starting:
+            label = "Starting…"
+            help = "The backend process is coming up."
+            colour = V.azure
+        case .unknown:
+            label = "Not checked"
+            help = "Connection state has not been established yet."
+            colour = V.textTertiary
+        case .stopped(let reason):
+            label = "Offline"
+            help = reason.isEmpty ? "The backend is not running." : reason
+            colour = V.textTertiary
+        case .error(let message):
+            label = "Error"
+            help = message
+            colour = V.danger
+        }
     }
 }
 

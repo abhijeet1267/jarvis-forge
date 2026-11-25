@@ -22,6 +22,11 @@ struct CommandCenterView: View {
     /// The retained conversation shown in the sidebar, or nil for a new one.
     @State private var selectedConversationId: String?
 
+    /// A conversation the palette's search asked this screen to open. Held
+    /// statically because the handoff arrives before the view exists; cleared
+    /// once the sidebar selection has taken it.
+    static var pendingConversationID: String?
+
     init(handoff: Binding<HandedOff?> = .constant(nil)) {
         _handoff = handoff
     }
@@ -137,7 +142,6 @@ struct CommandCenterView: View {
                 ConversationSidebar(selectedId: $selectedConversationId)
                 Divider()
             }
-
             VStack(spacing: 0) {
             header
 
@@ -190,7 +194,23 @@ struct CommandCenterView: View {
                 await refreshConfirmations()
                 // A request the palette handed over is answered here, once.
                 await consumeHandoffIfNeeded()
+                // A conversation named by a search result opens here too.
+                consumePendingConversation()
             }
+        }
+        // Selecting a retained conversation in the sidebar loads it. Before this
+        // existed the selection changed a `@State` nothing read: the transcript
+        // never changed and the next message started a NEW conversation, which
+        // is exactly the "continue an old conversation" failure the brief names.
+        .onChange(of: selectedConversationId) { id in
+            guard let id, !id.isEmpty else {
+                // "New conversation" clears the selection; the transcript is
+                // cleared by startNewConversation() at the call site, not here,
+                // so pressing Back into this screen does not wipe an unsaved
+                // draft transcript.
+                return
+            }
+            Task { await chat.openConversation(id: id) }
         }
         .onChange(of: handoff?.id) { _ in
             Task { await consumeHandoffIfNeeded() }
@@ -662,6 +682,22 @@ struct CommandCenterView: View {
         inputText = pending.text
         handoff = nil
         await sendCommand()
+    }
+
+    /// Open a conversation named by a search result.
+    ///
+    /// A search hit names both a conversation and a specific message, but the
+    /// transcript renders a conversation as one scroll, so opening the
+    /// conversation is what the person can act on. The message id is not
+    /// discarded silently — the selection is shown under the conversation that
+    /// contains it, which is where the person can find it.
+    private func consumePendingConversation() {
+        guard let id = Self.pendingConversationID else { return }
+        Self.pendingConversationID = nil
+        selectedConversationId = id
+        // `.onChange` will not fire when this view is brand new and the value
+        // went from nil to `id` inside the same `.onAppear` task, so load here.
+        Task { await chat.openConversation(id: id) }
     }
 
     private func sendCommand() async {

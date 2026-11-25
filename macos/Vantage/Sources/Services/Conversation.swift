@@ -131,4 +131,55 @@ struct Conversation {
         messages.removeAll()
         sessionID = nil
     }
+
+    // MARK: - Restoring a retained conversation
+
+    /// One stored turn, as `/conversations/{id}` returns it.
+    ///
+    /// The field names are from a live response: `created_at`, not `timestamp`,
+    /// and there is no `provider_meta`, so a restored assistant turn cannot
+    /// claim which model produced it. That is deliberate — inventing a model
+    /// badge for an old answer would be a small lie shown on every reopened
+    /// conversation.
+    struct StoredMessage: Decodable {
+        let id: String
+        let role: String
+        let content: String
+        let createdAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, role, content
+            case createdAt = "created_at"
+        }
+    }
+
+    struct StoredConversation: Decodable {
+        let id: String
+        let title: String
+        let messages: [StoredMessage]
+    }
+
+    /// Reopen a conversation that the backend already holds.
+    ///
+    /// This is the whole of "continue a previous conversation": the same session
+    /// id is adopted, so the next message threads onto *this* conversation
+    /// instead of minting a new one — and the stored turns are shown in their
+    /// original order so the person can see what was already said.
+    ///
+    /// Roles the transcript renders as person/assistant are mapped; a stored
+    /// `tool` or `error` turn keeps its own role rather than being relabelled as
+    /// an assistant answer, because a tool result shown as model prose is the
+    /// one confusion this transcript exists to prevent.
+    mutating func restore(_ stored: StoredConversation) {
+        messages = stored.messages.compactMap { m in
+            guard let role = ChatMessage.Role(rawValue: m.role) else {
+                // An unknown role is not silently relabelled: it is shown as a
+                // tool result, which is the neutral presentation.
+                return ChatMessage(text: m.content, role: .tool, meta: .init())
+            }
+            return ChatMessage(text: m.content, role: role,
+                               meta: .init(sessionID: stored.id))
+        }
+        sessionID = stored.id
+    }
 }

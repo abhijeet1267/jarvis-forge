@@ -5,6 +5,11 @@ struct MemoryView: View {
 
     @State private var selectedTab: MemoryTab = .items
 
+    /// A memory the palette's search asked this screen to open. Held statically
+    /// because the handoff arrives before the view exists; cleared once the list
+    /// has shown it, so coming back later does not re-open an old hit.
+    static var pendingFocus: String?
+
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Memory", subtitle: "What Vantage remembers, and the projects it knows.")
@@ -358,6 +363,18 @@ struct MemoryCategoryList: View {
         return items.filter { wanted.contains($0.category ?? "") }
     }
 
+    /// Open the memory a search result named, once it is present in this list.
+    ///
+    /// The sheet is shown from the item the *list* holds, not from an id
+    /// carried in the handoff: a row that no longer exists should show nothing
+    /// rather than an empty sheet.
+    private func consumeFocus() {
+        guard let wanted = MemoryView.pendingFocus else { return }
+        guard let items = response?.items else { return }
+        MemoryView.pendingFocus = nil
+        selected = items.first { $0.id == wanted }
+    }
+
     private func load() async {
         isLoading = true
         errorMessage = nil
@@ -367,6 +384,7 @@ struct MemoryCategoryList: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+        consumeFocus()
     }
 }
 

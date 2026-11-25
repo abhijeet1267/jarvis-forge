@@ -44,6 +44,28 @@ struct VantageApp: App {
                     NSApp.orderFrontStandardAboutPanel(nil)
                 }
             }
+            // Back/Forward mirror the toolbar buttons. They live in a command
+            // menu rather than as hidden `.keyboardShortcut` modifiers on the
+            // buttons so the shortcut works from any screen — including when
+            // focus is inside a text field that would otherwise swallow ⌘[.
+            // `NavigationCommands` posts notifications that ContentView
+            // observes, because a SwiftUI command closure cannot reach a view's
+            // private history object directly.
+            CommandGroup(after: .sidebar) {
+                Button("Back") {
+                    NotificationCenter.default.post(name: .vantageGoBack, object: nil)
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+                Button("Forward") {
+                    NotificationCenter.default.post(name: .vantageGoForward, object: nil)
+                }
+                .keyboardShortcut("]", modifiers: [.command])
+                Divider()
+                Button("Search") {
+                    NotificationCenter.default.post(name: .vantageOpenSearch, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command])
+            }
             CommandMenu("Backend") {
                 Button("Connect") {
                     Task { await backend.connect() }
