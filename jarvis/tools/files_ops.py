@@ -84,19 +84,32 @@ def _inside(path: Path, root: Path) -> bool:
 def _contained_reason(raw: str, workspace: Path) -> Optional[str]:
     """Why ``raw`` may not be touched, or None when it is safely inside.
 
-    Both the *lexical* path (symlinks not dereferenced) and the *resolved* path
-    are checked. A symlink inside the workspace that points elsewhere is
-    lexically inside but resolves out, and that is exactly the escape the
-    requirement names: we refuse it and say so, rather than following the link
-    and operating on its target.
+    Two checks, and they must be made in the *same* normalised form as
+    ``workspace`` or a correct path is refused for the wrong reason:
+
+    * the lexical path -- a symlink inside the workspace that points elsewhere
+      is lexically inside but resolves out, and following it would touch a file
+      the workspace does not contain;
+    * the resolved path -- catches the same escape after every link is followed.
+
+    ``_workspace`` returns a *resolved* root. Comparing an unresolved lexical
+    path against it fails for every workspace reached through a symlinked
+    prefix: macOS maps ``/var`` to ``/private/var`` and ``/tmp`` to
+    ``/private/tmp``, so a workspace under either refused its own files
+    ("…/projectB/note.txt is outside the file workspace (…/projectB)"). Only the
+    default ``~/JARVIS_REAL_TEST`` root, which has no aliased prefix, hid it.
+    The lexical form is therefore anchored to the resolved parent of its own
+    directory, which keeps the escape check meaningful while making the alias
+    invisible to the comparison.
     """
     lexical = Path(os.path.abspath(os.path.expanduser(raw)))
     resolved = lexical.resolve()
-    if not _inside(lexical, workspace):
-        return f"{lexical} is outside the file workspace ({workspace})."
+    anchored = lexical.parent.resolve() / lexical.name
+    if not _inside(anchored, workspace):
+        return f"{resolved} is outside the file workspace ({workspace})."
     if not _inside(resolved, workspace):
         return (
-            f"{lexical} resolves outside the file workspace ({workspace}); "
+            f"{resolved} resolves outside the file workspace ({workspace}); "
             "refused a symlink escape."
         )
     return None
