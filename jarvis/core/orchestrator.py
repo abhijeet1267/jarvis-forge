@@ -441,6 +441,47 @@ class JarvisCore:
             limit=self.CONVERSATION_HISTORY_LIMIT,
         )
 
+    def _recall_memory(self, request: CommandRequest, system: str) -> Dict[str, Any]:
+        """The system prompt with recalled memory folded in, and what was used.
+
+        Returns ``{"system": ..., "context": {...}}``. The ``context`` block is
+        what a surface shows behind "memory used" -- and it is built from what
+        was actually sent, so an empty retrieval produces an empty block and the
+        interface stays silent rather than claiming recall that did not happen.
+
+        Retrieval failures are reported, never raised: a memory store that is
+        slow or damaged must not take the conversation with it.
+        """
+        from ..memory.context import compose_system, retrieve
+
+        settings = self.settings
+        mode = str(getattr(settings, "memory_recall_mode", "balanced") or "balanced")
+        try:
+            context = retrieve(
+                request.text,
+                mode=mode,
+                project_id=str((request.context or {}).get("workspace_id") or ""),
+                session_id=request.session_id,
+            )
+        except Exception as exc:
+            log.info("memory recall unavailable", extra_fields={"error": str(exc)[:160]})
+            return {"system": system, "context": {"mode": mode, "error": str(exc)[:160]}}
+
+        if not bool(getattr(settings, "memory_cross_conversation", True)):
+            # Cross-conversation recall is off, so only memories recorded in this
+            # very conversation may be used. Filtering after retrieval keeps the
+            # decision visible rather than silently narrowing the query.
+            context.used = [
+                item for item in context.used
+                if item.conversation_id and item.conversation_id == request.session_id
+            ]
+            context.block = ""
+
+        return {
+            "system": compose_system(system, context),
+            "context": context.as_dict(),
+        }
+
     def _plan_with_entity_resolution(self, request: CommandRequest) -> Plan:
         """Plan ``request``, resolving a pronoun ONLY as a fallback.
 
@@ -601,9 +642,17 @@ class JarvisCore:
             # to the last few messages and scoped to this session, so a different
             # session or user never leaks another's conversation.
             history = self._recent_history(request.session_id, request.text)
-            answer = await self.router.complete(system, request.text,
-                                                task_type="conversation", timeout=30.0,
-                                                history=history)
+            # Long-term memory, retrieved for this turn and folded into the
+            # system prompt. `_recent_history` above is the *current session*;
+            # this is everything recorded before it -- another conversation's
+            # decision, a stated preference, a verified outcome. Without this the
+            # memory store could search and rank and still never reach a model,
+            # which is the gap the whole feature exists to close.
+            memory = self._recall_memory(request, system)
+            answer = await self.router.complete(
+                memory["system"], request.text,
+                task_type="conversation", timeout=30.0,
+                history=history)
         except Exception as exc:  # a transport failure is itself an answer about transport
             answer = None
             note["error"] = str(exc)[:120]

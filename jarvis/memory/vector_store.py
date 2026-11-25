@@ -21,6 +21,13 @@ from .embeddings import Embedder, cosine, get_embedder
 
 log = get_logger("memory.vector")
 
+#: The smallest cosine similarity that counts as a semantic match. Measured on
+#: this Mac's configured embedder: related queries scored 0.3733 and 0.4028,
+#: unrelated ones 0.1508 and 0.1566. 0.25 sits in that gap. Below this a hit is
+#: noise, and returning noise is worse than returning nothing -- fusion cannot
+#: tell the two apart once they are in the candidate pool.
+MIN_SIMILARITY = 0.25
+
 #: Only re-embed when the text actually changed, tracked by this column.
 _STALE_MARKER = ""
 
@@ -113,8 +120,27 @@ class VectorIndex:
                 loaded.append((row["id"], [float(v) for v in vector]))
         return loaded
 
-    def search(self, query: str, limit: int = 10, min_score: float = 0.0) -> List[VectorHit]:
-        """Rank memories by cosine similarity to the query."""
+    def search(self, query: str, limit: int = 10,
+               min_score: float = MIN_SIMILARITY) -> List[VectorHit]:
+        """Rank memories by cosine similarity to the query.
+
+        ``min_score`` is a floor, not a formality. At 0.0 every memory whose
+        cosine was merely positive counted as a hit, so the vector side returned
+        its full ``limit`` for any query at all -- measured: 25 candidates for
+        "zzz completely unrelated words zzz" -- and fusion then ranked noise
+        alongside real matches. A semantic retriever that never says "nothing
+        matched" is not retrieving, it is shuffling.
+
+        The default comes from measurement on this Mac's configured embedder:
+
+            related   0.3733, 0.4028   (algorithm/cluster questions)
+            unrelated 0.1508, 0.1566   (nonsense, arithmetic)
+
+        0.25 sits in the gap with room on both sides. It is deliberately a
+        lower bound rather than a tuned knee: recall matters more than
+        precision here, because keyword retrieval still contributes and a
+        marginal memory that is genuinely related is better than a miss.
+        """
         if not query.strip():
             return []
 

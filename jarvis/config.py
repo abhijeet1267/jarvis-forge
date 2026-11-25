@@ -250,6 +250,19 @@ class Settings(BaseSettings):
     )
     powerful_commands: List[str] = Field(default_factory=list)
 
+    # --- Long-term memory (Mnemosyne) ---------------------------------------
+    # How much retrieved memory is offered to a model on a normal turn. `off`
+    # disables recall entirely without deleting anything; the other names map to
+    # character budgets in jarvis/memory/context.py. Turning recall off stops
+    # new retrieval -- it never removes a stored record.
+    memory_recall_mode: str = "balanced"
+    # Cross-conversation recall lets a memory recorded in one conversation reach
+    # another. Off leaves conversation history intact and still searchable; it
+    # only stops memories crossing conversation boundaries automatically.
+    memory_cross_conversation: bool = True
+    # Whether a turn that says "remember ..." writes a durable record.
+    memory_extraction_enabled: bool = True
+
     # --- Email (v0.7) -------------------------------------------------------
     # Leave blank to use the local maildir (real .eml files, no account).
     # Set all of host + address + password to use a real IMAP/SMTP account.
