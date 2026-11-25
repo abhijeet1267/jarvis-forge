@@ -46,6 +46,17 @@ struct NavLocation: Equatable {
 @MainActor
 final class NavigationHistory: ObservableObject {
 
+    /// The app-wide stack. The menu bar's Back/Forward items are built by the
+    /// scene, which cannot reach a view's `@StateObject`; they observe this
+    /// instead so their enabled state follows the real history.
+    ///
+    /// Measured before this existed: the View menu's Back item stayed enabled
+    /// after fifteen presses at the start of history. The command still fired
+    /// and `goBack()` correctly refused, but a control that looks live and does
+    /// nothing is the exact defect the brief names. `ContentView` drives this
+    /// instance rather than one of its own, so there is a single stack.
+    static let shared = NavigationHistory(initial: LastDestination.read() ?? .home)
+
     @Published private(set) var back: [NavLocation] = []
     @Published private(set) var forward: [NavLocation] = []
     @Published private(set) var current: NavLocation

@@ -138,7 +138,7 @@ struct CommandCenterView: View {
             // Retained conversation history. Selecting one switches the
             // transcript to it; "New conversation" clears the selection so the
             // next message starts fresh.
-            if showsSavedConversations {
+            if historySidebarVisible {
                 ConversationSidebar(selectedId: $selectedConversationId)
                 Divider()
             }
@@ -228,9 +228,13 @@ struct CommandCenterView: View {
             }   // inner VStack
         }
 
-    /// Whether the history sidebar is shown. Off by default on a narrow window:    /// 232 points of sidebar on a small screen would squeeze the transcript into
-    /// an unusable column, and history is not what a person opens JARVIS for.
-    private var showsSavedConversations: Bool { true }
+    /// Whether the history sidebar is shown.
+    ///
+    /// It used to be a constant `true` with a comment claiming it was "off by
+    /// default on a narrow window" — the comment described behaviour the code
+    /// did not have. It is a control the person can turn off here, and the
+    /// minimum window width keeps the transcript column usable regardless.
+    @State private var historySidebarVisible = true
 
     // MARK: - Header
 
@@ -238,6 +242,19 @@ struct CommandCenterView: View {
         PageHeader(title: "Command Center", subtitle: providerSubtitle) {
             HStack(spacing: V.Space.s) {
                 StatusPill(kind: providerPill.kind, text: providerPill.text)
+                Button {
+                    V.animate { historySidebarVisible.toggle() }
+                } label: {
+                    Image(systemName: historySidebarVisible
+                          ? "sidebar.left" : "sidebar.leading")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(historySidebarVisible ? V.accent : V.textSecondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
+                .accessibilityLabel(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
                 Button {
                     chat.startNewConversation()
                     attachmentConversationId = nil

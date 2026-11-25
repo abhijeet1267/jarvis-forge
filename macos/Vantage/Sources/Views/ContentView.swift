@@ -23,7 +23,7 @@ struct ContentView: View {
     /// sidebar click, a palette handoff, or a mission opened from a briefing.
     /// `selection` stays the thing the detail pane switches on; the history is
     /// what makes ⌘[ / ⌘] mean "the screen I was just looking at".
-    @StateObject private var history = NavigationHistory(initial: LastDestination.read() ?? .home)
+    @StateObject private var history = NavigationHistory.shared
     /// A request the global palette handed to the full window. Held here so the
     /// Command Center opens on the right text instead of the palette quietly
     /// answering something it should not.
@@ -346,18 +346,27 @@ private struct VantageSidebar: View {
                     // into their own group rather than being removed -- a
                     // working screen a person relies on is not clutter, and
                     // hiding it would be a regression dressed as tidying.
-                    group("Now", [.today, .home, .briefing])
-                    group("JARVIS", [.command, .voiceOperator, .planner])
-                    group("Projects & Coding", [.codingWorkflow, .workspaces, .doctor])
-                    group("Mission Control", [.missions, .approvals, .attentionCenter, .steer])
-                    group("Mac & Security", [.control, .desktop, .desktopOperator, .reality,
-                                             .safety, .autonomy])
-                    group("Files & Browser", [.smartfiles, .parallelworld, .tower])
-                    group("Research & Artifacts", [.research, .artifacts, .capture, .documents])
-                    group("Automation", [.automation, .flows, .studio, .skills, .goals])
-                    group("Productivity", [.work, .people, .memory, .activity])
-                    group("Settings", [.providers, .capabilities, .devices, .connections,
-                                       .google, .mcp, .preferences, .settings])
+                    // Aurora grouping: what is happening (WORKSPACE), what Vantage knows and
+                    // produces (INTELLIGENCE), working in code (DEVELOPMENT), the
+                    // machine and its safety (MAC OPERATOR), personal tools
+                    // (PRODUCTIVITY), then SYSTEM. Every screen that was here is
+                    // still here — this is a re-grouping, not a cull. Screens a
+                    // person opens only when auditing stay in Diagnostics rather
+                    // than being removed.
+                    group("Workspace", [.today, .home, .briefing])
+                    group("Command Centre", [.command, .voiceOperator, .planner])
+                    group("Projects & Missions", [.codingWorkflow, .workspaces, .doctor,
+                                                  .missions, .approvals, .attentionCenter,
+                                                  .steer])
+                    group("Intelligence", [.memory, .research, .artifacts, .capture,
+                                           .documents])
+                    group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
+                                           .smartfiles, .parallelworld, .tower,
+                                           .safety, .autonomy])
+                    group("Productivity", [.work, .people, .activity, .automation,
+                                           .flows, .studio, .skills, .goals])
+                    group("System", [.providers, .capabilities, .devices, .connections,
+                                     .google, .mcp, .preferences, .settings])
 
                     // Not part of the daily workflow: internals a person opens
                     // when something is wrong or when they want to audit.

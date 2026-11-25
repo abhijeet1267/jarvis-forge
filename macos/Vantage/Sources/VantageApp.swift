@@ -5,6 +5,10 @@ struct VantageApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var backend = BackendManager.shared
+    /// Observed so the View menu's Back/Forward items are built against the real
+    /// history. Without this the scene never re-evaluates and the items stay
+    /// enabled after the stack is empty.
+    @StateObject private var history = NavigationHistory.shared
 
     /// `--render-approval-cards <dir>` writes PNGs of the approval card and
     /// exits without starting a backend or a window.
@@ -56,10 +60,12 @@ struct VantageApp: App {
                     NotificationCenter.default.post(name: .vantageGoBack, object: nil)
                 }
                 .keyboardShortcut("[", modifiers: [.command])
+                .disabled(!history.canGoBack)
                 Button("Forward") {
                     NotificationCenter.default.post(name: .vantageGoForward, object: nil)
                 }
                 .keyboardShortcut("]", modifiers: [.command])
+                .disabled(!history.canGoForward)
                 Divider()
                 Button("Search") {
                     NotificationCenter.default.post(name: .vantageOpenSearch, object: nil)
