@@ -10,6 +10,14 @@ finding, and an unverified reference must not be presented as fact.
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
+
+# Must happen before any ``jarvis`` import so the brief, the papers and the
+# workspace registry all live under a temporary profile. ``tests/conftest.py``
+# already sets this for a pytest run; ``setdefault`` keeps that shared value and
+# still isolates the module if it is imported some other way.
+os.environ.setdefault("JARVIS_HOME", tempfile.mkdtemp(prefix="jarvis-test-"))
 
 import pytest
 
@@ -17,6 +25,20 @@ from jarvis.design.assets import DesignAssetStore
 from jarvis.research.papers import PaperStore
 from jarvis.tools import build_default_registry
 from jarvis.tools.base import ToolContext
+
+@pytest.fixture(autouse=True)
+def _no_open_workspaces():
+    """The registry is process-wide; leave it empty for every test here."""
+    from jarvis.coding.workspace import get_workspace_registry
+
+    def _close_all():
+        reg = get_workspace_registry()
+        for workspace in reg.all():
+            reg.close(workspace.workspace_id)
+
+    _close_all()
+    yield
+    _close_all()
 
 @pytest.fixture()
 def papers():
@@ -162,3 +184,68 @@ def test_a_brief_uses_the_single_open_project():
     asset = DesignAssetStore().get(result.output["asset_id"])
     assert asset.project_id == workspace.workspace_id
     reg.close(workspace.workspace_id)
+
+def _open_named_workspaces(count):
+    import tempfile
+
+    from jarvis.coding.workspace import get_workspace_registry
+
+    reg = get_workspace_registry()
+    opened = []
+    for name in ("alpha", "beta", "gamma")[:count]:
+        workspace = reg.open(tempfile.mkdtemp(), name=name)
+        assert workspace is not None, "temp dir should be an openable workspace"
+        opened.append(workspace)
+    return opened
+
+def test_an_explicit_project_wins_over_several_open_ones():
+    """Naming the project resolves the ambiguity; the brief must not refuse."""
+    from jarvis.research.papers import PaperStore
+
+    _open_named_workspaces(2)
+    PaperStore().add(title="Chosen paper", authors=["A"], year=2024, venue="V",
+                     project_id="PRJ-chosen")
+
+    result = _write(project_id="PRJ-chosen")
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert asset.project_id == "PRJ-chosen"
+
+def test_several_open_projects_refuse_and_ask_which_one():
+    """Guessing pulls other projects' papers; asking is the honest answer."""
+    from jarvis.research.papers import PaperStore
+
+    _open_named_workspaces(2)
+    PaperStore().add(title="Alpha paper", authors=["A"], year=2024, venue="V",
+                     project_id="PRJ-alpha")
+    before = {a.asset_id for a in DesignAssetStore().all()}
+
+    result = _write()
+
+    assert result.ok is False
+    message = result.error or ""
+    assert "More than one project is open" in message
+    assert "alpha" in message and "beta" in message, (
+        "the refusal must name the open projects so the person can answer")
+    assert "Tell me which one this brief is for" in message
+    after = {a.asset_id for a in DesignAssetStore().all()}
+    assert after == before, "a refused brief must not write an artifact"
+
+def test_no_open_project_still_produces_a_global_brief(papers):
+    """Zero open is not ambiguous: a global brief over every paper is intended."""
+    from jarvis.research.papers import PaperStore
+
+    PaperStore().add(title="Project-shelved paper", authors=["C"], year=2022,
+                     venue="V", project_id="PRJ-elsewhere")
+
+    result = _write()
+
+    assert result.ok, result.error
+    asset = DesignAssetStore().get(result.output["asset_id"])
+    assert asset.project_id is None, "a global brief belongs to no project"
+    body = DesignAssetStore().path_of(asset).read_text()
+    assert "Dense Retrieval Revisited" in body
+    assert "Project-shelved paper" in body, (
+        "with nothing open the brief covers all papers, as it always has")
+

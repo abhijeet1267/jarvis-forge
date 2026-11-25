@@ -146,16 +146,29 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     # brief made while a project was open quietly drew on other projects' papers
     # and recorded no association. Exactly one open project is that project --
     # the same rule the mission scope uses, and the same one `_anchored` uses for
-    # files. Several open is ambiguous and stays global rather than picking.
+    # files. Several open is ambiguous: this tool is reached through the tool
+    # registry, which carries no project, so there is nothing to disambiguate
+    # with. Refuse and ask rather than guess -- a brief that silently mixes
+    # projects' papers is worse than one that asks which project it is for.
+    # With none open at all, a global brief over every paper is intentional.
     if not project_id:
+        open_workspaces = []
         try:
             from ..coding.workspace import get_workspace_registry
 
             open_workspaces = get_workspace_registry().all()
-            if len(open_workspaces) == 1:
-                project_id = open_workspaces[0].workspace_id
         except Exception:
-            project_id = ""
+            open_workspaces = []
+        if len(open_workspaces) == 1:
+            project_id = open_workspaces[0].workspace_id
+        elif len(open_workspaces) > 1:
+            names = ", ".join(w.display for w in open_workspaces)
+            return fail(
+                "write_research_brief",
+                f"More than one project is open ({names}). "
+                "Tell me which one this brief is for.",
+                device=ctx.device_id,
+            )
 
     papers = store.all(project_id=project_id or None)
     if not papers:
