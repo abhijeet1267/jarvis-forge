@@ -247,8 +247,15 @@ struct CommandCenterView: View {
                         + "Answers will come from a Wikipedia lookup until this is sorted — "
                         + "it may return an article about a different subject than the one "
                         + "you asked about. Tool actions still run normally.",
-                    actionTitle: "Check again",
-                    action: { Task { await chat.refreshCapability() } }
+                    // The action used to be "Check again", which re-reads the
+                    // same state that had just said the provider was missing.
+                    // "Until this is sorted" with no way to sort it is a dead
+                    // end, so the button goes where sorting happens.
+                    actionTitle: "Open providers",
+                    action: {
+                        AppNavigation.shared.go(.providers)
+                        Task { await chat.refreshCapability() }
+                    }
                 )
             }
 
