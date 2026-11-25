@@ -146,12 +146,14 @@ def test_the_selected_project_is_where_a_bare_name_lands(planner, registry, tmp_
                           {"workspace_id": wa.workspace_id})
     assert other.actions[0].params["path"] == str((a / "other.txt").resolve())
 
-def test_a_stale_selection_does_not_become_scope(planner, registry, tmp_path):
-    """An id that is not open is context the registry cannot confirm.
+def test_a_stale_selection_is_refused_rather_than_redirected(planner, registry, tmp_path):
+    """A project named but not open must not become a different project.
 
-    Selection is context, not authority: a closed or invented id must not put a
-    file in a project, and must not reach an unrelated project either. It falls
-    back exactly as "no selection" does.
+    This previously fell back to the global workspace, and with an id that had
+    been closed *after* being selected it landed in an unrelated open project.
+    Either way the person asked for "this project" and got somewhere they never
+    named. Selection is a statement of intent; when it cannot be honoured the
+    operation is refused, not quietly re-homed.
     """
     for name in ("projA", "projB"):
         (tmp_path / name).mkdir()
@@ -160,8 +162,28 @@ def test_a_stale_selection_does_not_become_scope(planner, registry, tmp_path):
     plan = planner.parse("write a file called stale.txt containing y",
                          {"workspace_id": "WS-does-not-exist"})
 
-    expected = os.path.realpath(os.path.expanduser(get_settings().file_workspace))
-    assert plan.actions[0].params["path"] == os.path.join(expected, "stale.txt")
+    assert plan.actions == [], "a stale selection must not produce a write"
+    assert "not open any more" in (plan.direct_reply or "")
+
+def test_a_closed_selection_is_refused_at_anchoring(planner, registry, tmp_path):
+    """The refusal comes from the resolver, so containment never even runs.
+
+    Driven through parse() because the selection is request-scoped -- a bare
+    _anchored() call outside a parse has no selection to refuse, which is itself
+    the correct behaviour.
+    """
+    a, b = tmp_path / "projA", tmp_path / "projB"
+    a.mkdir()
+    b.mkdir()
+    registry.open(str(a))
+    wb = registry.open(str(b))
+    registry.close(wb.workspace_id)          # selected, then closed
+
+    plan = planner.parse("write a file called closed.txt containing x",
+                         {"workspace_id": wb.workspace_id})
+
+    assert plan.actions == []
+    assert "not open any more" in (plan.direct_reply or "")
 
 def test_two_open_projects_with_no_selection_still_do_not_pick_one(
         planner, registry, tmp_path):

@@ -862,25 +862,32 @@ class RulePlanner:
         return author.start() <= consume.start()
 
     def _selected_workspace(self) -> Path:
-        """The root a spoken file name is resolved against.
+        """The root a spoken file name is resolved against (no refusal form)."""
+        return self._resolve_workspace()[0]
+
+    def _resolve_workspace(self) -> Tuple[Path, Optional[str]]:
+        """The root a spoken file name resolves against, or why the request fails.
+
+        Returns ``(root, None)`` or ``(global_root, refusal)``. The refusal is
+        what stops an unusable selection from becoming a silent redirect.
 
         An explicit selection wins. The app sends the project the person chose in
         ``request.context["workspace_id"]``, and with several projects open that
-        is the only thing that can say which one they mean -- the rule below
-        simply fell back to the global workspace, so a multi-project user asking
-        for a file got it in neither project. The id is resolved against the
-        registry rather than trusted, because selection is context and not
-        authority: an id that is not currently open is ignored, and containment
-        still runs on whatever root is chosen.
+        is the only thing that can say which one they mean.
 
-        With exactly one project open and no selection, that project is the one
-        they mean. With several open and no selection there is no single answer,
-        so it falls back rather than picking one: choosing arbitrarily would put
-        a file in a project the person did not name.
+        **An explicit selection that does not resolve is refused.** Falling back
+        was measured doing real damage: with a stale id the write went to the
+        global workspace, and with an id that had been closed *after* being
+        selected the write landed in an unrelated open project. A person who
+        says "this project" and gets a different directory has been told
+        something false about where their data went. An id present but
+        unresolvable is therefore a refusal, not an absence.
 
-        Malformed or unavailable registry state falls back too. A workspace
-        lookup must never turn a file write into a crash, and the containment
-        check downstream still applies whatever root is chosen here.
+        Absence is different from an unusable id: with exactly one project open
+        and nothing selected, that project is the one they mean; with several
+        open and nothing selected there is no single answer, so it falls back
+        rather than picking one. Malformed registry state falls back too --
+        a registry lookup must never turn a file write into a crash.
         """
         try:
             from ..coding.workspace import get_workspace_registry
@@ -890,13 +897,20 @@ class RulePlanner:
             if chosen:
                 picked = registry.resolve(chosen)
                 if picked is not None and getattr(picked, "root", None):
-                    return Path(picked.root).resolve()
+                    return Path(picked.root).resolve(), None
+                global_root = Path(
+                    os.path.expanduser(get_settings().file_workspace)).resolve()
+                return global_root, (
+                    f"The project you selected ({chosen}) is not open any more, so I "
+                    "will not guess which project you mean. Reopen it, or pick another "
+                    "project, and ask again."
+                )
             workspaces = registry.all()
         except Exception:
             workspaces = []
         if len(workspaces) == 1 and getattr(workspaces[0], "root", None):
-            return Path(workspaces[0].root).resolve()
-        return Path(os.path.expanduser(get_settings().file_workspace)).resolve()
+            return Path(workspaces[0].root).resolve(), None
+        return Path(os.path.expanduser(get_settings().file_workspace)).resolve(), None
 
     def _anchored(self, name: str) -> tuple[Optional[str], Optional[str]]:
         """Resolve a user-typed filename inside the file workspace.
@@ -914,7 +928,12 @@ class RulePlanner:
         requires the direct tool call a non-speaking client makes with an
         explicit path.
         """
-        workspace = self._selected_workspace()
+        workspace, selection_refusal = self._resolve_workspace()
+        if selection_refusal:
+            # The person named a project that no longer resolves. Refuse the
+            # project-specific operation rather than writing it somewhere they
+            # did not choose.
+            return None, selection_refusal
         candidate = Path(os.path.expanduser(name.strip()))
         if not candidate.is_absolute():
             candidate = workspace / candidate

@@ -162,6 +162,7 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
     if not project_id:
         selected = str(getattr(ctx, "workspace_id", "") or "").strip()
         open_workspaces = []
+        selection_refusal = ""
         try:
             from ..coding.workspace import get_workspace_registry
 
@@ -171,8 +172,20 @@ async def write_research_brief(ctx: ToolContext, project_id: str = "",
                 picked = registry.resolve(selected)
                 if picked is not None:
                     project_id = picked.workspace_id
+                else:
+                    # Same rule as the file route: a project named but no longer
+                    # open is a refusal, not a reason to write a brief for every
+                    # project. Silently broadening a stale selection would put
+                    # other projects' papers into a brief nobody asked for.
+                    selection_refusal = (
+                        f"The project you selected ({selected}) is not open any more, "
+                        "so I will not guess which project this brief is for. Reopen "
+                        "it, or pick another project, and ask again."
+                    )
         except Exception:
             open_workspaces = open_workspaces or []
+        if selection_refusal:
+            return fail("write_research_brief", selection_refusal, device=ctx.device_id)
         if not project_id:
             if len(open_workspaces) == 1:
                 project_id = open_workspaces[0].workspace_id

@@ -286,25 +286,32 @@ def test_the_selected_project_is_used_when_several_are_open():
     assert "Alpha only paper" not in body, (
         "a brief for the selected project must not draw on the other project's papers")
 
-def test_a_stale_selected_project_is_not_scope():
-    """An id that is no longer open must not become the project.
+def test_a_stale_selected_project_is_refused_not_broadened():
+    """A named-but-closed project must not become "all projects".
 
-    With two open and no usable selection, the honest answer is still to ask --
-    falling back to "all papers" would mix projects, which is the failure this
-    rule exists to prevent.
+    The tool used to fall back to the ask-which-project refusal, which is at
+    least not wrong, but it did not say the selected project was gone -- so the
+    person was asked a question they had already answered. With a stale id the
+    tool now refuses and names the id.
     """
     from jarvis.research.papers import PaperStore
 
     _open_named_workspaces(2)
     PaperStore().add(title="Alpha paper", authors=["A"], year=2024, venue="V",
                      project_id="PRJ-alpha")
+    before = {a.asset_id for a in DesignAssetStore().all()}
 
     handler = build_default_registry().handler("write_research_brief")
     result = asyncio.run(handler(
         ToolContext(device_id="laptop_main", workspace_id="WS-not-open")))
 
     assert result.ok is False
-    assert "More than one project is open" in (result.error or "")
+    message = result.error or ""
+    assert "not open any more" in message, (
+        "the refusal must name the stale selection, not ask an already-answered "
+        f"question; got: {message!r}")
+    assert {a.asset_id for a in DesignAssetStore().all()} == before, (
+        "a refused brief must not write an artifact")
 
 def test_a_written_brief_reports_that_it_was_read_back(papers):
     """The tool observed the file, so the reply must say so.
