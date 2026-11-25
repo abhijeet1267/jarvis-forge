@@ -111,16 +111,38 @@ struct MissionControlView: View {
 
     /// Open the mission a handoff named, once.
     ///
-    /// The list is the authority on what exists: a stale id is simply not found,
-    /// and the screen stays on the list rather than inventing a mission.
+    /// Searching the loaded list alone is not enough. "Open mission" fires right
+    /// after JARVIS created one, and the list on screen was read before it
+    /// existed -- so the id is not in `missions` yet and the handoff would do
+    /// nothing at all. That is the common case, not an edge: the link exists
+    /// precisely for the mission just made.
+    ///
+    /// So the id is fetched when it is not already known, which also means the
+    /// screen shows the mission's *current* state rather than a stale row. A
+    /// genuinely unknown id still selects nothing: the fetch fails and the list
+    /// stays as it is, which is the honest outcome rather than an invented row.
     private func consumeFocus() {
         guard let wanted = Self.pendingFocus else { return }
         Self.pendingFocus = nil
         if let match = missions.first(where: { $0.mission_id == wanted }) {
-            selected = match
-            Task { await loadProof(match.mission_id) }
-            Task { await loadMissionArtifacts(match.mission_id) }
+            select(match)
+            return
         }
+        Task { @MainActor in
+            guard let fetched: APIModels.Mission =
+                    try? await api.get("/missions/\(wanted)") else { return }
+            // The person may have picked a different mission while it loaded;
+            // in that case their choice wins.
+            if selected?.mission_id == nil || selected?.mission_id == wanted {
+                select(fetched)
+            }
+        }
+    }
+
+    private func select(_ mission: APIModels.Mission) {
+        selected = mission
+        Task { await loadProof(mission.mission_id) }
+        Task { await loadMissionArtifacts(mission.mission_id) }
     }
 
     private func load() async {

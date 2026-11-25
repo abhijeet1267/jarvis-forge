@@ -405,9 +405,16 @@ struct WorkView: View {
 
     private func runCommand(_ text: String) async {
         do {
-            _ = try await api.post("/command",
-                                   body: APIModels.CommandRequest(text: text),
-                                   as: APIModels.CommandResponse.self)
+            // The selected project travels with the command, as it does for
+            // voice and chat. A command issued from this screen is the same
+            // request as any other, and a mission it creates should belong to
+            // the project the person has chosen rather than to none.
+            _ = try await api.post(
+                "/command",
+                body: APIModels.CommandRequest(
+                    text: text,
+                    workspaceId: AppNavigation.shared.selectedProjectID),
+                as: APIModels.CommandResponse.self)
         } catch { errorMessage = error.localizedDescription }
     }
 }

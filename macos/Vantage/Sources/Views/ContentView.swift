@@ -343,9 +343,22 @@ private struct VantageSidebar: View {
             let reply: APIModels.OpenWorkspaceList =
                 try await APIClient.shared.get("/workspaces")
             projects = reply.workspaces
+            // A selection that is no longer open is stale, and must be dropped
+            // rather than kept. The backend already ignores an id that is not
+            // open when it scopes a mission, so keeping it would not corrupt
+            // anything -- but the sidebar would go on saying "projB" while every
+            // request was scoped to nothing, which is a lie the person cannot
+            // see through.
+            if let selected = navigation.selectedProject,
+               !projects.contains(where: { $0.workspace_id == selected.workspace_id }) {
+                navigation.selectProject(nil)
+            }
         } catch {
-            // A failed read leaves the selector saying "None selected", which is
-            // true: no project can be followed if none could be listed.
+            // A failed read is not evidence the project closed. Clearing the
+            // selection here would drop a valid choice because the network
+            // hiccuped, so the list is emptied and the selection is left alone:
+            // the selector shows what is known, and the next successful read
+            // decides.
             projects = []
         }
     }
