@@ -44,3 +44,34 @@ def test_the_resume_route_is_a_post_and_cannot_be_shadowed():
               if getattr(r, "path", "") == "/missions/{mission_id}/resume"]
     assert resume, "the resume route is missing"
     assert "POST" in getattr(resume[0], "methods", set())
+
+
+# ---------------------------------------------------------------------------
+# The same shadowing, in the memory routes
+# ---------------------------------------------------------------------------
+
+def _memory_get_paths() -> list:
+    from jarvis.api.app import app
+
+    return [route.path for route in app.routes
+            if "GET" in getattr(route, "methods", set())
+            and str(getattr(route, "path", "")).startswith("/memory")]
+
+def test_the_memory_context_preview_is_not_shadowed_by_the_memory_lookup():
+    """`GET /memory/{memory_id}` captures "context" the same way.
+
+    Measured 2026-11-25 on a disposable backend: the endpoint was declared
+    after the parameterised lookup and answered 404, so the "memory used"
+    affordance had no backend to call. This is the third time this class of
+    ordering error has appeared, so it is pinned rather than remembered.
+    """
+    paths = _memory_get_paths()
+
+    assert "/memory/context" in paths, "the context preview is not registered"
+    assert "/memory/{memory_id}" in paths
+
+    literal = paths.index("/memory/context")
+    parameterised = paths.index("/memory/{memory_id}")
+    assert literal < parameterised, (
+        "GET /memory/{memory_id} is registered before /memory/context, so it "
+        "captures the literal path and the preview answers 404")

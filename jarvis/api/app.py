@@ -5374,6 +5374,32 @@ async def memory_export(
     return {"count": len(payload), "withheld": withheld, "memories": payload}
 
 
+@app.get("/memory/context")
+async def memory_context_preview(
+    q: str = Query(...),
+    mode: str = Query("balanced"),
+    project_id: str = Query(""),
+    _: None = Protected,
+) -> Dict[str, Any]:
+    """What memory *would* be sent to a model for this request, and what it costs.
+
+    This exists so a "memory used" affordance can be truthful. The interface
+    must not claim a memory influenced an answer unless that memory was in the
+    context -- and the only way to know is to ask the same code the chat path
+    asks. `retrieved` is therefore exactly the set that would be composed, not a
+    fresh search that might differ.
+
+    It performs no retrieval side effects beyond the read itself: nothing is
+    marked recalled, nothing is written, and no model is called.
+    """
+    from ..memory.context import BUDGETS, retrieve
+
+    context = retrieve(q, mode=mode, project_id=project_id)
+    payload = context.as_dict()
+    payload["budgets"] = BUDGETS
+    payload["system_block"] = context.block
+    return payload
+
 @app.get("/memory/{memory_id}")
 async def memory_detail(memory_id: str, _: None = Protected) -> Dict[str, Any]:
     from ..memory.store import MemoryStore
