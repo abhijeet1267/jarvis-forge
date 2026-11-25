@@ -464,6 +464,20 @@ enum APIModels {
 
     // MARK: - Memory
 
+    /// One row of the conversation sidebar. Metadata only -- opening a
+    /// conversation fetches its messages, so the list stays cheap however long
+    /// the retained history grows.
+    struct ConversationSummary: Codable, Identifiable {
+        let id: String
+        let title: String?
+        let last_activity: String?
+        let preview: String?
+        let project_id: String?
+        let pinned: Bool?
+        let archived: Bool?
+        let message_count: Int?
+    }
+
     struct MemoryItem: Codable, Identifiable {
         let id: String?
         let content: String?

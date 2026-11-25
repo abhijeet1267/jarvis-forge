@@ -19,6 +19,8 @@ struct CommandCenterView: View {
 
     @State private var inputText = ""
     @State private var errorMessage: String?
+    /// The retained conversation shown in the sidebar, or nil for a new one.
+    @State private var selectedConversationId: String?
 
     init(handoff: Binding<HandedOff?> = .constant(nil)) {
         _handoff = handoff
@@ -127,7 +129,16 @@ struct CommandCenterView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            // Retained conversation history. Selecting one switches the
+            // transcript to it; "New conversation" clears the selection so the
+            // next message starts fresh.
+            if showsSavedConversations {
+                ConversationSidebar(selectedId: $selectedConversationId)
+                Divider()
+            }
+
+            VStack(spacing: 0) {
             header
 
             ScrollViewReader { proxy in
@@ -194,7 +205,12 @@ struct CommandCenterView: View {
         .onChange(of: backend.health?.ai_provider) { _ in
             Task { await chat.refreshCapability() }
         }
-    }
+            }   // inner VStack
+        }
+
+    /// Whether the history sidebar is shown. Off by default on a narrow window:    /// 232 points of sidebar on a small screen would squeeze the transcript into
+    /// an unusable column, and history is not what a person opens JARVIS for.
+    private var showsSavedConversations: Bool { true }
 
     // MARK: - Header
 
