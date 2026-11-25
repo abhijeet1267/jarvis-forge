@@ -791,6 +791,21 @@ class RulePlanner:
         re.I,
     )
 
+    #: A readable name that contains spaces, matched only when it ends in a real
+    #: extension. `_READ_FILE` above requires the name to touch the verb, so
+    #: "read Design and Testing.pdf" matched nothing and the sentence fell all
+    #: the way through to "I understood the words but not the goal". Spaces
+    #: cannot simply be allowed there: "read that and tell me" would become a
+    #: filename. The extension is what keeps this honest -- a phrase ending in
+    #: ".pdf" is a name, a phrase ending in "me" is not.
+    _READ_FILE_SPACED = re.compile(
+        r"\b(?:read|open|show|print|display|cat)\b"
+        r"(?:\s+(?:me|the|my|a|an|file|files|contents?|of|to|called|named))*\s+"
+        r"[\"'“]?(?P<path>[\w~+-]+(?:\s+[\w.~+-]+)*\.(?:txt|text|pdf|docx?|md|markdown"
+        r"|py|json|ya?ml|csv|xlsx?|png|jpe?g|gif|swift|sh|zip|html?|log|cfg|ini|toml))\b",
+        re.I,
+    )
+
     def _authoring_request(self, text: str) -> bool:
         """True when the sentence asks for something to be created.
 
@@ -962,7 +977,7 @@ class RulePlanner:
         Reads are not workspace-only the way creation is: refusing ``/etc/hosts``
         here with a write-shaped message would be its own untruth.
         """
-        found = self._READ_FILE.search(raw)
+        found = self._READ_FILE.search(raw) or self._READ_FILE_SPACED.search(raw)
         if not found:
             return None
         name = (found.group("path") or "").strip().strip("\"'”“")
@@ -1719,9 +1734,24 @@ class RulePlanner:
         # pattern started the match at `tmp/...` and silently dropped the root
         # slash. That turned an absolute path into a relative one and reported
         # a file that exists as missing (measured 2026-11-24).
+        #
+        # The stem allows spaces, because a real filename does: "does sand and
+        # stone.txt exist" asked about `stone.txt`, and "check whether notes and
+        # drafts.txt exists" asked about `drafts.txt` — the words before the last
+        # space were dropped. It stays anchored to the verb so the match begins at
+        # the first noun word, and the trailing extension keeps it from running on
+        # into an unrelated sentence.
+        #
+        # The filler between the verb and the name is skipped explicitly rather
+        # than absorbed by a leading `[^?]*?`, which had `^` capture the word
+        # "whether" as part of the filename. A file may legitimately start with
+        # any of these words ("whether.txt"), so the skip is anchored to the verb
+        # and the extension still has to be there.
         name = self._match(
-            r"\b(?:does|do|is|are|did|check|verify|see|confirm)\b[^?]*?"
-            r"(/?[\w.~/~-]+\.[a-z0-9]{2,5})\b", raw
+            r"\b(?:does|do|is|are|did|check|verify|see|confirm)\b"
+            r"(?:\s+(?:the|a|an|my|that|if|whether|weather|for|file|called|named"
+            r"|folder|directory|of|about|there|is|are|exists?))*"
+            r"\s+(/?[\w.~/~-]+(?:\s+[\w.~/-]+)*\.[a-z0-9]{2,5})\b", raw
         )
         folder_word = self._match(
             r"\b(?:file|folder|directory)\b\s+(/?[\w.~/~-]+)", raw
@@ -3255,6 +3285,16 @@ class RulePlanner:
             text,
         )
         if not researchy:
+            return None
+
+        # A research word inside a file-shaped name is not a research request.
+        # "does Research and Development.pdf exist" reached the web-search
+        # fallback below and answered about DuckDuckGo, because "research"
+        # matched before the file rule ever saw the sentence. The extension is
+        # what makes it a file, so the exemption requires one -- "research
+        # vector databases" still researches.
+        if re.search(r"[\w.-]+\.[a-z0-9]{2,5}\b", raw) and not re.search(
+                r"\b(?:about|on|into|regarding|papers?\s+(?:on|about))\b", text):
             return None
 
         # "research vector databases" is the plain verb, and it was landing on

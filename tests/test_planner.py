@@ -490,3 +490,78 @@ def test_a_persistence_word_does_not_steal_a_memory_store(planner: RulePlanner) 
     # The genuine host-persistence question still routes to the status read.
     plan = planner.parse("does vantage keep running when I close the window?")
     assert first_tool(plan) == "get_host_persistence_status", first_tool(plan)
+
+
+# ---------------------------------------------------------------------------
+# A name containing "and" is one target, not two requests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text,expected_path",
+    [
+        ("does sand and stone.txt exist", "sand and stone.txt"),
+        ("does Research and Development.pdf exist", "Research and Development.pdf"),
+        ("check whether notes and drafts.txt exists", "notes and drafts.txt"),
+    ],
+)
+def test_an_existence_question_about_a_two_word_name_asks_about_the_whole_name(
+        planner, text, expected_path):
+    """The filename regex stopped at the last space-separated token.
+
+    "does sand and stone.txt exist" asked about ``stone.txt``: the words before
+    the last space were dropped, so the answer was about a file the person never
+    named. The stem now allows spaces while staying anchored to the verb, so the
+    first noun word begins the match and the extension ends it.
+    """
+    plan = planner.parse(text)
+
+    assert first_tool(plan) == "check_path_exists"
+    assert plan.actions[0].params["path"] == expected_path
+
+def test_a_research_word_inside_a_filename_is_not_a_research_request(planner):
+    """"does Research and Development.pdf exist" answered about DuckDuckGo.
+
+    ``_research`` runs before the file rules and matches the bare word
+    "research", so a filename containing it was routed to a web search. A name
+    with a real extension is a file question; the exemption requires both the
+    extension and the absence of an "about/on" topic phrase, so "research
+    vector databases" still researches.
+    """
+    plan = planner.parse("does Research and Development.pdf exist")
+
+    assert first_tool(plan) == "check_path_exists"
+    assert plan.actions[0].params["path"] == "Research and Development.pdf"
+
+    # ...and genuine research is untouched.
+    assert first_tool(planner.parse("research vector databases")) == "search_web"
+    assert first_tool(planner.parse("find papers about diffusion models")) == "search_papers"
+
+@pytest.mark.parametrize(
+    "text,expected_name",
+    [
+        ("read Design and Testing.pdf", "Design and Testing.pdf"),
+        ("read the file called Design and Testing.pdf", "Design and Testing.pdf"),
+    ],
+)
+def test_reading_a_file_whose_name_contains_spaces(planner, text, expected_name):
+    """`_READ_FILE` needed the name to touch the verb, so a spaced name matched
+    nothing and the sentence fell through to "I understood the words but not the
+    goal". The spaced form is accepted only when the name ends in a real
+    extension -- otherwise "read that and tell me" would become a filename.
+    """
+    plan = planner.parse(text)
+
+    assert first_tool(plan) == "read_file"
+    assert plan.actions[0].params["path"].endswith(expected_name)
+    # The filler word is not part of the name.
+    assert "called" not in plan.actions[0].params["path"]
+
+@pytest.mark.parametrize(
+    "text",
+    ["read that and tell me", "open the door and close it", "what does that mean"],
+)
+def test_an_ordinary_sentence_is_not_read_as_a_spaced_filename(planner, text):
+    """The negative control for the spaced-name rule."""
+    plan = planner.parse(text)
+
+    assert first_tool(plan) not in ("read_file", "check_path_exists")
