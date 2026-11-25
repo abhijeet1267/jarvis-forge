@@ -16,24 +16,32 @@ struct MemoryView: View {
 
             Picker("View", selection: $selectedTab) {
                 Text("Memory").tag(MemoryTab.items)
+                Text("Procedures").tag(MemoryTab.procedures)
+                Text("Experiences").tag(MemoryTab.experiences)
                 Text("Projects").tag(MemoryTab.projects)
+                Text("Activity").tag(MemoryTab.activity)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, V.Space.gutter)
             .padding(.bottom, V.Space.s)
             .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: 300)
+            .frame(maxWidth: 460)
 
             switch selectedTab {
             case .items: MemoryItemsList()
+            case .procedures: MemoryCategoryList(category: "procedural",
+                                                 emptyText: "No saved procedures yet. Ask me to remember a workflow and it will appear here.")
+            case .experiences: MemoryCategoryList(category: "mission",
+                                                  emptyText: "No mission outcomes recorded yet. Verified results are kept here once a mission completes.")
             case .projects: ProjectsList()
+            case .activity: MemoryActivityList()
             }
         }
         .navigationTitle("Memory")
     }
 }
 
-enum MemoryTab { case items, projects }
+enum MemoryTab { case items, procedures, experiences, projects, activity }
 
 // MARK: - Memory items
 
@@ -269,6 +277,295 @@ struct ProjectsList: View {
         errorMessage = nil
         do {
             projects = try await api.get("/projects", as: [APIModels.ProjectInfo].self)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+// MARK: - Category lists (procedures, experiences)
+
+/// Memories of one category, with provenance shown on each row.
+///
+/// The category is a filter, not a separate store: a procedure is a memory whose
+/// `category` is `procedural`, so this view and the main list read the same
+/// records through the same endpoint. Two stores would let the same fact live in
+/// both and drift.
+struct MemoryCategoryList: View {
+    let category: String
+    let emptyText: String
+
+    @State private var response: APIModels.MemoryResponse?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var selected: APIModels.MemoryItem?
+
+    private let api = APIClient.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                if let error = errorMessage {
+                    ErrorBanner(message: error, retry: { Task { await load() } })
+                }
+
+                if isLoading && response == nil {
+                    ProgressView().padding(.top, V.Space.l)
+                } else if let items = filtered, items.isEmpty {
+                    Text(emptyText)
+                        .font(.callout)
+                        .foregroundStyle(V.textSecondary)
+                        .padding(.top, V.Space.m)
+                } else if let items = filtered {
+                    ForEach(items) { item in
+                        Button { selected = item } label: {
+                            MemoryRowWithProvenance(item: item)
+                        }
+                        .buttonStyle(.plain)
+                        Divider().opacity(0.3)
+                    }
+                }
+            }
+            .padding(.horizontal, V.Space.gutter)
+            .padding(.vertical, V.Space.s)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(item: $selected) { item in
+            MemoryDetailSheet(item: item)
+        }
+    }
+
+    /// Category filtering happens here because `/memory` returns every record;
+    /// a server-side filter would be a second contract to keep in step for a
+    /// list this size.
+    private var filtered: [APIModels.MemoryItem]? {
+        guard let items = response?.items else { return nil }
+        let matching = items.filter { ($0.category ?? "") == category }
+        return matching
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            response = try await api.get("/memory", as: APIModels.MemoryResponse.self)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+/// A row that says where the memory came from, not just what it says.
+struct MemoryRowWithProvenance: View {
+    let item: APIModels.MemoryItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let summary = item.summary, !summary.isEmpty {
+                Text(summary).font(.callout)
+                if let content = item.content, !content.isEmpty, content != summary {
+                    Text(content)
+                        .font(.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .lineLimit(2)
+                }
+            } else {
+                Text(item.content ?? "(empty)").font(.callout)
+            }
+
+            HStack(spacing: 8) {
+                if let source = item.source_type {
+                    // The distinction the plan insists on: a fact the person
+                    // stated is not the same as one the assistant inferred, and
+                    // a badge is where that becomes visible.
+                    Text(Self.humanised(source))
+                        .font(.caption2)
+                        .foregroundStyle(Self.isInferred(source) ? V.textSecondary : V.accent)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(
+                            (Self.isInferred(source) ? V.textSecondary : V.accent).opacity(0.1)))
+                }
+                if item.pinned == true {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(V.accent)
+                }
+                if let status = item.status, status != "active" {
+                    Text(Self.humanised(status))
+                        .font(.caption2)
+                        .foregroundStyle(V.textSecondary)
+                }
+                if let created = item.created_at {
+                    Text(Self.shortDate(created))
+                        .font(.caption2)
+                        .foregroundStyle(V.textSecondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    static func isInferred(_ source: String) -> Bool {
+        source.uppercased().contains("INFERENCE") || source.uppercased().contains("SUMMARY")
+    }
+
+    static func humanised(_ key: String) -> String {
+        let words = key.replacingOccurrences(of: "_", with: " ").lowercased()
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// "2026-11-25T14:34:11.588258Z" -> "25 Nov 2026". The raw ISO stamp is a
+    /// database value; a date is what a person reads.
+    static func shortDate(_ iso: String) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        else { return iso }
+        let out = DateFormatter()
+        out.dateFormat = "d MMM yyyy"
+        return out.string(from: date)
+    }
+}
+
+// MARK: - Memory detail
+
+/// Everything known about one memory, including what it came from.
+///
+/// The plan's transparency requirement: recalled information must support a
+/// source inspection. A record with no conversation behind it says so rather
+/// than showing an empty row that reads like a broken link.
+struct MemoryDetailSheet: View {
+    let item: APIModels.MemoryItem
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.m) {
+            HStack {
+                Text("Memory").font(.title3.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: V.Space.s) {
+                    labelled("Remembered", item.content ?? "—")
+                    if let summary = item.summary, !summary.isEmpty {
+                        labelled("Summary", summary)
+                    }
+                    labelled("Category", item.category.map(MemoryRowWithProvenance.humanised) ?? "—")
+                    labelled("Scope", item.scope.map(MemoryRow.humanised) ?? "—")
+                    if let source = item.source_type {
+                        labelled("Source", MemoryRowWithProvenance.humanised(source))
+                    }
+                    if let status = item.status {
+                        labelled("Status", MemoryRowWithProvenance.humanised(status))
+                    }
+                    if let confidence = item.confidence {
+                        labelled("Confidence", String(format: "%.2f", confidence))
+                    }
+                    if let created = item.created_at {
+                        labelled("Created", MemoryRowWithProvenance.shortDate(created))
+                    }
+                    if let recalled = item.last_recalled_at, !recalled.isEmpty {
+                        labelled("Last recalled", MemoryRowWithProvenance.shortDate(recalled))
+                    }
+                    if let conversation = item.conversation_id, !conversation.isEmpty {
+                        labelled("From conversation", conversation)
+                    } else {
+                        labelled("From conversation",
+                                 "Not linked to a conversation — recorded directly.")
+                    }
+                    if let supersedes = item.supersedes_id, !supersedes.isEmpty {
+                        labelled("Replaces", supersedes)
+                    }
+                    if item.pinned == true {
+                        labelled("Pinned", "Yes")
+                    }
+                }
+            }
+        }
+        .padding(V.Space.section)
+        .frame(minWidth: 460, minHeight: 340)
+    }
+
+    @ViewBuilder
+    private func labelled(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(V.textSecondary)
+            Text(value).font(.callout)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Activity
+
+/// What memory has done recently, derived from the records themselves.
+///
+/// Deliberately not a separate event log: a log would be a second source of
+/// truth that can disagree with the store. These are the records, sorted by the
+/// timestamps they already carry.
+struct MemoryActivityList: View {
+    @State private var response: APIModels.MemoryResponse?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                if let error = errorMessage {
+                    ErrorBanner(message: error, retry: { Task { await load() } })
+                }
+                if isLoading && response == nil {
+                    ProgressView().padding(.top, V.Space.l)
+                } else if recent.isEmpty {
+                    Text("Nothing remembered yet, so there is no activity to show.")
+                        .font(.callout)
+                        .foregroundStyle(V.textSecondary)
+                        .padding(.top, V.Space.m)
+                } else {
+                    Text("Recently created or updated")
+                        .font(.caption)
+                        .foregroundStyle(V.textSecondary)
+                    ForEach(recent) { item in
+                        MemoryRowWithProvenance(item: item)
+                        Divider().opacity(0.3)
+                    }
+                }
+            }
+            .padding(.horizontal, V.Space.gutter)
+            .padding(.vertical, V.Space.s)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private var recent: [APIModels.MemoryItem] {
+        let items = response?.items ?? []
+        return items.sorted {
+            ($0.updated_at ?? $0.created_at ?? "") > ($1.updated_at ?? $1.created_at ?? "")
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            response = try await api.get("/memory", as: APIModels.MemoryResponse.self)
         } catch {
             errorMessage = error.localizedDescription
         }

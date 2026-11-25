@@ -471,6 +471,21 @@ enum APIModels {
         let project_id: String?
         let created_at: String?
         let updated_at: String?
+        // Provenance. Optional because a record written before these fields
+        // existed decodes without them -- an old memory is not an error.
+        // `source_type` is what distinguishes a fact the person stated from one
+        // the assistant inferred; `status` says whether it is still current.
+        let category: String?
+        let source_type: String?
+        let status: String?
+        let confidence: Double?
+        let importance: String?
+        let pinned: Bool?
+        let summary: String?
+        let conversation_id: String?
+        let source_message_id: String?
+        let supersedes_id: String?
+        let last_recalled_at: String?
 
         var identifier: String { id ?? UUID().uuidString }
     }
