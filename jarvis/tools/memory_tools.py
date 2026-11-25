@@ -41,12 +41,21 @@ async def remember_fact(
     except ValueError:
         privacy_enum = PrivacyLevel.INTERNAL
 
+    # Categorised the same way an automatically extracted memory is, so the
+    # Memory Centre's tabs see explicit and implicit memories alike. Without
+    # this, "remember this framework" landed uncategorised and the Procedures
+    # tab -- which filters on category -- could never show it.
+    from ..memory.extract import classify
+
+    candidate = classify(content)
     item = ctx.memory.remember(
         content,
         scope=scope_enum,
         source="user",
         project_id=project_id,
         privacy=privacy_enum,
+        category=candidate.category if candidate else "",
+        summary=candidate.reason if candidate else "",
     )
     return ok(
         "remember_fact",

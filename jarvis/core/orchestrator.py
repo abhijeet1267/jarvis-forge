@@ -1384,7 +1384,7 @@ class JarvisCore:
         # memory write can never delay the reply, and a failure here can never
         # change it.
         try:
-            self._extract_memories(request)
+            self._extract_memories(request, response)
         except Exception as exc:
             log.info("memory extraction failed", extra_fields={"error": str(exc)[:160]})
         return response
@@ -2652,7 +2652,8 @@ class JarvisCore:
         except Exception as exc:  # memory must never break a command that worked
             log.info("voice operator v2: could not record an entity: %s", type(exc).__name__)
 
-    def _extract_memories(self, request: CommandRequest) -> None:
+    def _extract_memories(self, request: CommandRequest,
+                          response: Optional[CommandResponse] = None) -> None:
         """Keep what the person said that is worth remembering.
 
         Before this existed a memory was only ever written by an explicit
@@ -2673,6 +2674,15 @@ class JarvisCore:
         if not bool(getattr(self.settings, "memory_extraction_enabled", True)):
             return
         if bool(getattr(request, "context", {}).get("temporary")):
+            return
+        # A turn that already stored the thing explicitly must not store it
+        # again. Measured: "remember that Whenever I ask about innovation..."
+        # produced two rows -- the tool's, carrying the person's exact words,
+        # and an extracted one without the "Remember that" prefix. The explicit
+        # write is the more faithful copy, so extraction stands aside.
+        if response is not None and any(
+                getattr(a, "tool", "") in ("remember_fact",)
+                for a in (response.actions or [])):
             return
         text = str(getattr(request, "text", "") or "")
         if not text.strip():
