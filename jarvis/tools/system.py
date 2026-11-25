@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 import time
@@ -36,6 +37,76 @@ async def get_time(ctx: ToolContext) -> Any:
     )
 
 
+def _page_size(vm_stat_out: str) -> Optional[int]:
+    """The page size ``vm_stat`` reports, in bytes, or None if absent."""
+    found = re.search(r"page size of (\d+) bytes", vm_stat_out)
+    return int(found.group(1)) if found else None
+
+
+def _vm_pages(vm_stat_out: str) -> Dict[str, int]:
+    """Every ``Pages ...: N.`` counter in ``vm_stat`` output, by its label."""
+    pages: Dict[str, int] = {}
+    for line in vm_stat_out.splitlines():
+        found = re.match(r'\s*"?([A-Za-z][A-Za-z ]*?)"?:\s+(\d+)\.?\s*$', line)
+        if found:
+            pages[found.group(1).strip()] = int(found.group(2))
+    return pages
+
+
+def _memory_usage(vm_stat_out: str, page_size: Optional[int]) -> Dict[str, Any]:
+    """Real memory figures from ``vm_stat``, or ``{}`` when it is unusable.
+
+    ``free`` alone is not memory pressure: macOS fills spare RAM with cache it
+    will drop on demand, so a Mac with 1 GB "free" can be perfectly comfortable.
+    The figures that actually mean something are wired (kernel, cannot be paged)
+    and swap, so those are reported alongside available memory -- available
+    being free plus reclaimable (inactive, speculative, purgeable) pages.
+    """
+    if not page_size:
+        return {}
+    pages = _vm_pages(vm_stat_out)
+    if not pages:
+        return {}
+
+    def mb(n: int) -> float:
+        return round(n * page_size / (1024 ** 2), 1)
+
+    free = pages.get("Pages free", 0)
+    reclaimable = (pages.get("Pages inactive", 0)
+                   + pages.get("Pages speculative", 0)
+                   + pages.get("Pages purgeable", 0))
+    wired = pages.get("Pages wired down", 0)
+    compressed = pages.get("Pages occupied by compressor", 0)
+
+    return {
+        "memory_free_mb": mb(free),
+        "memory_available_mb": mb(free + reclaimable),
+        "memory_wired_mb": mb(wired),
+        "memory_compressed_mb": mb(compressed),
+    }
+
+
+def _size_text(mb: float) -> str:
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:.0f} MB"
+
+
+def _pressure_reading(available_mb: float, total_mb: float) -> str:
+    """A conservative word for memory pressure, from available-of-total.
+
+    Deliberately coarse and hedged. A single instantaneous sample cannot prove
+    why a Mac feels slow, and the thresholds are wide so the answer does not
+    flip between "fine" and "critical" on ordinary churn.
+    """
+    if total_mb <= 0:
+        return ""
+    share = available_mb / total_mb
+    if share < 0.10:
+        return "under heavy memory pressure"
+    if share < 0.20:
+        return "under moderate memory pressure"
+    return "not memory-pressured"
+
+
 async def system_status(ctx: ToolContext) -> Any:
     """Report CPU count, load, memory pressure and uptime."""
     info: Dict[str, Any] = {
@@ -56,8 +127,14 @@ async def system_status(ctx: ToolContext) -> Any:
         if code == 0 and out.isdigit():
             info["memory_total"] = human_size(int(out))
         code, out, _err = await run_command(["vm_stat"])
-        if code == 0:
-            info["vm_stat"] = out.splitlines()[0] if out else ""
+        if code == 0 and out:
+            info["vm_stat"] = out.splitlines()[0]
+            # The whole table, not just its title line. Memory pressure is the
+            # question behind "why is my Mac slow", and free-page count alone
+            # does not answer it -- macOS uses spare RAM for cache by design.
+            usage = _memory_usage(out, _page_size(out))
+            if usage:
+                info.update(usage)
 
     code, out, _err = await run_command(["df", "-h", "/"])
     if code == 0:
@@ -73,11 +150,21 @@ async def system_status(ctx: ToolContext) -> Any:
     detail = ""
     if info.get("memory_total"):
         detail += f" Memory total: {info['memory_total']}."
+    if info.get("memory_available_mb") is not None:
+        detail += (
+            f" Available memory: {_size_text(info['memory_available_mb'])}"
+            f" ({_size_text(info.get('memory_free_mb', 0.0))} free,"
+            f" {_size_text(info.get('memory_wired_mb', 0.0))} wired)."
+        )
     _disk = str(info.get("disk") or "")
     if _disk:
-        # df's summary line names the filesystem and the free space; the tail is
-        # what a person reads.
-        detail += f" Disk: {_disk.strip().splitlines()[-1].strip()}."
+        # df's summary line is a column table; a person wants one clause. Columns
+        # are: filesystem, size, used, avail, capacity, iused, ifree, ipct, mount.
+        fields = _disk.strip().splitlines()[-1].split()
+        if len(fields) >= 5:
+            detail += f" Disk: {fields[3]} free of {fields[1]} ({fields[4]} used)."
+        else:
+            detail += f" Disk: {fields[-1]}."
     return ok(
         "system_status",
         f"{info.get('cpu_count')} CPUs, load {info.get('uptime', 'n/a')}.{detail}",

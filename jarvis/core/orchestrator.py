@@ -62,6 +62,53 @@ SENTENCE_BUDGET = 60.0
 log = get_logger("core.orchestrator")
 
 
+def _load_averages(uptime_text: str) -> List[float]:
+    """The three load averages from ``uptime``, or [] when they are absent."""
+    found = re.search(r"load averages?:\s*([\d.]+\s+[\d.]+\s+[\d.]+)", uptime_text)
+    if not found:
+        return []
+    try:
+        return [float(part) for part in found.group(1).split()]
+    except ValueError:
+        return []
+
+
+def _gb_to_mb(size: str) -> float:
+    """A "24.0 GB" style figure as megabytes, or 0.0 when unparseable."""
+    found = re.search(r"([\d.]+)\s*(GB|MB|TB)", size or "", re.I)
+    if not found:
+        return 0.0
+    value = float(found.group(1))
+    unit = found.group(2).upper()
+    return value * {"TB": 1024 * 1024, "GB": 1024, "MB": 1}[unit]
+
+
+def _df_fields(df_text: str) -> List[str]:
+    lines = [ln for ln in (df_text or "").strip().splitlines() if ln.strip()]
+    return lines[-1].split() if lines else []
+
+
+def _df_avail(df_text: str) -> str:
+    """The available-space column of the last ``df -h`` line, or ""."""
+    fields = _df_fields(df_text)
+    return fields[3] if len(fields) >= 5 else ""
+
+
+def _df_used_pct(df_text: str) -> Optional[int]:
+    """The capacity percentage of the last ``df -h`` line, or None."""
+    fields = _df_fields(df_text)
+    if len(fields) >= 5:
+        try:
+            return int(fields[4].rstrip("%"))
+        except ValueError:
+            return None
+    return None
+
+
+def _short_process(name: object) -> str:
+    return str(name or "").rstrip("/").rsplit("/", 1)[-1] or "?"
+
+
 @dataclass
 class JobRetry:
     """What a user-requested re-run of a job did.
@@ -2525,10 +2572,100 @@ class JarvisCore:
             source="orchestrator",
         )
 
+    def _slow_mac_explanation(self, response: CommandResponse) -> str:
+        """A conservative answer to "why is my Mac slow", or "" when not asked.
+
+        The two observations are already gathered by the plan (load/memory/disk
+        and the top CPU consumers). What was missing was a judgement across
+        them: a person asking this got the raw numbers concatenated, which
+        tells them nothing they did not already suspect.
+
+        Every clause here is tied to a figure that was actually read. Nothing
+        infers a cause the observations cannot support: a high-CPU process is
+        named as a contributor, never as a fault, and an instantaneous sample is
+        never presented as a diagnosis. When the numbers do not single anything
+        out, the reply says so rather than inventing a culprit.
+        """
+        status = next((a for a in response.actions if a.tool == "system_status"), None)
+        procs = next((a for a in response.actions if a.tool == "laptop_processes"), None)
+        if status is None or not status.ok:
+            return ""
+
+        out = status.output or {}
+        observations: List[str] = []
+        contributors: List[str] = []
+
+        cpu_count = out.get("cpu_count") or 0
+        loads = _load_averages(str(out.get("uptime") or ""))
+        if loads and cpu_count:
+            one = loads[0]
+            observations.append(
+                f"Load is {one:.2f} on {cpu_count} cores"
+                + (" — the machine has more work queued than cores to run it on."
+                   if one > cpu_count else "."))
+            if one > cpu_count:
+                contributors.append("more runnable work than CPU cores")
+
+        total_mb = _gb_to_mb(str(out.get("memory_total") or ""))
+        available_mb = out.get("memory_available_mb")
+        if available_mb is not None and total_mb:
+            share = available_mb / total_mb
+            word = ("under heavy memory pressure" if share < 0.10
+                    else "under moderate memory pressure" if share < 0.20
+                    else "not under memory pressure")
+            observations.append(
+                f"Memory is {word} ({available_mb / 1024:.1f} GB available of "
+                f"{total_mb / 1024:.1f} GB).")
+            if share < 0.20:
+                contributors.append("memory pressure")
+                # Compression only corroborates pressure that is already there.
+                # Naming it while 10 GB is free would have the reply argue with
+                # itself -- macOS compresses routinely at comfortable levels.
+                if (out.get("memory_compressed_mb") or 0) > total_mb * 0.05:
+                    contributors.append("macOS compressing memory to cope")
+
+        free = _df_avail(str(out.get("disk") or ""))
+        if free:
+            observations.append(f"Disk has {free} free.")
+            # df reports capacity as a percentage; a nearly-full boot volume is
+            # a real cause of slowness and is safe to call out.
+            used_pct = _df_used_pct(str(out.get("disk") or ""))
+            if used_pct is not None and used_pct >= 90:
+                contributors.append("a nearly full disk")
+
+        if procs is not None and procs.ok:
+            top = (procs.output or {}).get("processes") or []
+            heavy = [p for p in top if float(p.get("cpu") or 0) >= 25.0]
+            if heavy:
+                names = ", ".join(
+                    f"{_short_process(p.get('name'))} ({float(p.get('cpu')):.0f}%)"
+                    for p in heavy[:3])
+                contributors.append(f"CPU-heavy processes: {names}")
+
+        if not observations:
+            return ""
+
+        reply = "Here is what I can see: " + " ".join(observations)
+        if contributors:
+            reply += ("\n\nWhat could explain slowness right now: "
+                      + "; ".join(contributors) + ".")
+            reply += ("\n\nThese are observations from one sample, not a fault "
+                      "diagnosis — a busy process is not necessarily a broken one.")
+        else:
+            reply += ("\n\nNothing in these measurements points at an obvious "
+                      "cause. If it still feels slow, the gap is likely something "
+                      "this sample does not capture — thermal throttling, a slow "
+                      "network path, or a specific app's own responsiveness.")
+        return reply
+
     def _compose_reply(self, text: str, response: CommandResponse) -> str:
         """Turn action results into a natural reply, honest about failures."""
         if not response.actions:
             return "Done."
+
+        explained = self._slow_mac_explanation(response)
+        if explained:
+            return explained
 
         lines: List[str] = []
         for result in response.actions:
