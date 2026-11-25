@@ -17,6 +17,7 @@ import pytest
 
 from jarvis.core.planner import RulePlanner
 from jarvis.tools import build_default_registry
+from jarvis.voice.session import VoiceSession
 
 @pytest.fixture()
 def planner():
@@ -196,13 +197,23 @@ def test_a_failed_artifact_action_is_not_a_reference():
 
     assert session.last_artifact_id == ""
 
-def test_which_apps_are_running_asks_the_registry(planner):
-    """"which" is the commonest phrasing and was the one word missing."""
-    for phrase in ("which apps are running", "which applications are open",
-                   "show apps", "list apps"):
+def test_which_apps_are_running_observes_instead_of_listing(planner):
+    """"which apps are running" asks what is running, not what could be launched.
+
+    This test used to require `get_running_applications` for that phrasing --
+    which answered "I know 16 applications on this machine", the catalogue.
+    `get_app_status` observes each app's process and names the running ones.
+    The catalogue question keeps the catalogue tool.
+    """
+    for phrase in ("which apps are running", "which applications are open"):
         intent = planner._list_apps(phrase, phrase)
         assert intent is not None, phrase
-        assert intent.tool == "get_running_applications"
+        assert intent.tool == "get_app_status", phrase
+
+    for phrase in ("show apps", "list apps"):
+        intent = planner._list_apps(phrase, phrase)
+        assert intent is not None, phrase
+        assert intent.tool == "get_running_applications", phrase
 
 def test_asking_about_apps_does_not_open_one(planner):
     """A listing question must not become a launch."""
@@ -291,3 +302,62 @@ def test_slow_mac_gathers_both_sides_of_the_answer():
 
 def test_an_unrelated_sentence_is_not_a_slow_mac_question(planner):
     assert planner._slow_mac("open Safari", "open Safari") is None
+
+
+# ---------------------------------------------------------------------------
+# "open that report" resolves the artifact the conversation produced
+# ---------------------------------------------------------------------------
+
+class _ArtifactSession:
+    """The rewrite alone -- no orchestrator, no browser, no file system."""
+
+    _artifact_with_context = VoiceSession._artifact_with_context
+
+    def __init__(self, artifact_id: str) -> None:
+        self.last_artifact_id = artifact_id
+
+@pytest.mark.parametrize(
+    "said,expected",
+    [
+        ("open that report", "open artifact ASSET-abc123"),
+        ("open it", "open artifact ASSET-abc123"),
+        ("show me that artifact", "open artifact ASSET-abc123"),
+        ("read the report", "open artifact ASSET-abc123"),
+        # The wake word is part of the sentence and is kept; only the clause
+        # naming the artifact is rewritten.
+        ("Jarvis open that report", "Jarvis open artifact ASSET-abc123"),
+    ],
+)
+def test_a_follow_up_resolves_to_the_tracked_artifact(said, expected):
+    """"open that report" asked which artifact, though the id was known.
+
+    `last_artifact_id` was set by every turn that produced an artifact and never
+    read, so the reference existed and nothing consumed it. The rewrite puts it
+    in the shape the planner's artifact rule accepts.
+    """
+    session = _ArtifactSession("ASSET-abc123")
+
+    assert session._artifact_with_context(said) == expected
+
+def test_an_explicit_asset_id_is_never_overwritten():
+    """A typed id is the person's own words and outranks what we remember."""
+    session = _ArtifactSession("ASSET-tracked")
+
+    assert (session._artifact_with_context("open artifact ASSET-explicit999")
+            == "open artifact ASSET-explicit999")
+
+@pytest.mark.parametrize(
+    "said",
+    ["write a research brief for this project", "what is my battery",
+     "open Safari", "check my storage"],
+)
+def test_an_unrelated_sentence_is_left_alone(said):
+    """The rewrite must not turn every sentence into an artifact read."""
+    session = _ArtifactSession("ASSET-abc123")
+
+    assert session._artifact_with_context(said) == said
+
+def test_with_no_tracked_artifact_the_sentence_is_unchanged():
+    session = _ArtifactSession("")
+
+    assert session._artifact_with_context("open that report") == "open that report"

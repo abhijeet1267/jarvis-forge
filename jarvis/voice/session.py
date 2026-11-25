@@ -195,7 +195,8 @@ class VoiceSession:
         # mission id is substituted the file rule sees a named target and leaves
         # the sentence alone.
         request = CommandRequest(text=self._file_with_context(
-                                     self._mission_with_context(command)),
+                                     self._artifact_with_context(
+                                         self._mission_with_context(command))),
                                  source="voice", device_id="laptop_main")
         if self.session_id:
             request.session_id = self.session_id
@@ -317,6 +318,38 @@ class VoiceSession:
             if asset:
                 self.last_artifact_id = str(asset)
                 return
+
+    def _artifact_with_context(self, command: str) -> str:
+        """Give a bare "open that report" the artifact id this conversation made.
+
+        `last_artifact_id` was tracked from every turn that produced one and
+        never consulted, so the id existed and nothing could use it: "write a
+        research brief" worked and "open that report" asked which artifact.
+
+        Only a sentence that plainly asks to open/read/show an artifact and names
+        none of its own is rewritten. An explicit ASSET id always wins -- it is
+        substituted first, and the planner's `_open_artifact` reads it directly.
+        """
+        if not self.last_artifact_id:
+            return command
+        if re.search(r"\bASSET-[A-Za-z0-9]+\b", command, re.I):
+            return command           # an explicit id already names the target
+        if not re.search(r"\b(open|show|read|view|display)\b", command, re.I):
+            return command
+        if not re.search(r"\b(artifact|report|brief|document|it|that|this)\b",
+                         command, re.I):
+            return command
+        # Rewrite to the shape the planner's artifact rule accepts: the id after
+        # the verb. Appending it to a pronoun sentence would produce wording no
+        # rule matches.
+        rewritten, count = re.subn(
+            r"\b(?:open|show|read|view|display)\b(?:\s+(?:me|the|that|this|my|it|"
+            r"artifact|report|brief|document))*\s*$",
+            f"open artifact {self.last_artifact_id}", command, count=1, flags=re.I)
+        # Keep whatever came before the verb -- the wake word, typically. The
+        # rewrite replaces only the trailing clause, so "Jarvis open that report"
+        # becomes "Jarvis open artifact ASSET-..." rather than losing the prefix.
+        return rewritten if count else command
 
     def _file_with_context(self, command: str) -> str:
         """Give a bare file pronoun the path this conversation touched.
