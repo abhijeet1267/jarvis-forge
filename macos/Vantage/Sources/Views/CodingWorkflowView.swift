@@ -278,10 +278,21 @@ final class CodingWorkflowViewModel: ObservableObject {
             let loaded = try await loadAvailability()
             status = loaded
             statusError = nil
-            // Adopt the backend's first known project only when the field is
-            // empty, so a path the person typed is never overwritten.
-            if trimmedWorkspacePath.isEmpty, let first = loaded.workspaces.first {
-                workspacePath = first.root
+            // Adopt a project only when the field is empty, so a path the person
+            // typed is never overwritten.
+            //
+            // The app-wide selection wins. Picking `workspaces.first` meant that
+            // choosing a project in the sidebar and then opening Coding could put
+            // the work in a different one -- the arbitrary first the backend
+            // happened to list. Falling back to first is only for the case where
+            // nothing has been chosen, where any default is as good as any other
+            // and the person can see it in the field.
+            if trimmedWorkspacePath.isEmpty {
+                if let selected = AppNavigation.shared.selectedProject?.root {
+                    workspacePath = selected
+                } else if let first = loaded.workspaces.first {
+                    workspacePath = first.root
+                }
             }
         } catch {
             // The previous status is no longer trustworthy, but a displayed
@@ -371,6 +382,8 @@ struct CodingWorkflowView: View {
     @State private var continuationError: String?
     @State private var resuming: String?
     @State private var resumeNote: String?
+    /// The app-wide project selection, so this form follows it.
+    @ObservedObject private var navigation = AppNavigation.shared
 
     var body: some View {
         ScrollView {
@@ -419,6 +432,15 @@ struct CodingWorkflowView: View {
         .background(V.background)
         .navigationTitle("Coding")
         .task { await model.refresh() }
+        // Follow the app-wide selection when it changes while this screen is
+        // open. Without this, opening Coding, going back to the sidebar to
+        // choose a different project, and returning would leave the form on the
+        // old one -- and the proposal would be made against the wrong project.
+        .onChange(of: navigation.selectedProjectID) { _ in
+            guard let root = AppNavigation.shared.selectedProject?.root,
+                  !root.isEmpty else { return }
+            model.workspacePath = root
+        }
         .refreshable { await model.refresh() }
         .vConfirm(
             "Apply this change?",
