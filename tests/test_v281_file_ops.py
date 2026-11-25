@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -322,3 +323,56 @@ def test_specs_contract() -> None:
     for spec, handler in files_ops.SPECS:
         assert handler.__name__ == spec.name
         assert spec.required_parameters
+
+# ---------------------------------------------------------------------------
+# Containment must not refuse a path for the shape of its prefix
+# ---------------------------------------------------------------------------
+
+def test_a_workspace_reached_through_a_symlinked_prefix_accepts_its_own_files(
+        tmp_path: Path) -> None:
+    """macOS maps /var -> /private/var and /tmp -> /private/tmp.
+
+    ``_workspace`` resolves the root, but the containment check used to compare
+    that resolved root against an *unresolved* lexical path. A workspace under
+    either prefix was therefore told its own files were outside it:
+
+        /var/folders/.../projectB/note.txt is outside the file workspace
+        (/private/var/folders/.../ws_.../projectB)
+
+    Every archive, trash and restore under ``tempfile`` was refused, and only
+    the default ``~/JARVIS_REAL_TEST`` root -- which has no aliased prefix --
+    kept the suite green.
+
+    ``tmp_path`` arrives already resolved, so the aliased form is rebuilt here
+    explicitly. That is the shape a caller actually holds: ``tempfile.mkdtemp()``
+    returns ``/var/folders/...`` on macOS, not ``/private/var/folders/...``.
+    """
+    resolved = Path(os.path.realpath(str(tmp_path)))
+    aliased = Path("/var") / resolved.relative_to("/private/var")
+    assert str(aliased) != str(resolved), (
+        "this machine does not alias /var, so the test would prove nothing; it "
+        "is expected to run where /var is a symlink to /private/var"
+    )
+
+    workspace = resolved
+    ctx = _ctx(aliased)
+
+    # The root is the resolved form...
+    assert files_ops._workspace(ctx) == workspace
+    # ...and a file named through the unresolved prefix is still inside it.
+    assert files_ops._contained_reason(str(aliased / "note.txt"),
+                                       workspace) is None
+    assert files_ops._contained_reason(str(aliased / "deep" / "b.txt"),
+                                       workspace) is None
+
+    # Containment still refuses what genuinely leaves the workspace, and a
+    # symlink inside it that points out is named as an escape rather than
+    # quietly followed.
+    elsewhere = Path("/etc/hosts")
+    assert files_ops._contained_reason(str(elsewhere), workspace) is not None
+
+    link = Path(tmp_path) / "escape"
+    link.symlink_to("/etc/hosts")
+    reason = files_ops._contained_reason(str(link), workspace)
+    assert reason is not None
+    assert "symlink escape" in reason
