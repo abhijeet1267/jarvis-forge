@@ -382,6 +382,7 @@ final class BackendManager: ObservableObject {
             // Network-level failure (connection refused, timeout) or any other error:
             // the backend is not reachable at all, so any identity from an
             // earlier poll describes a process that is no longer there.
+            trace("HEALTH_FETCH_ERROR", "network: \(type(of: error))")
             identity = nil
             stale = false
             warning = nil
@@ -637,6 +638,18 @@ final class BackendManager: ObservableObject {
     /// before the window renders leaves no other trace.
     private(set) var startupTrace: [String] = []
 
+    /// Serialises the file write.
+    ///
+    /// `trace()` is called from the main actor and from background health
+    /// tasks, and the previous write opened a fresh handle, seeked to the end
+    /// and wrote — three steps that interleave. Measured 2026-11-25: 8
+    /// `REFRESH_BEGIN` lines and 8 `REFRESH_HEALTH_RESULT` lines but only 4 of
+    /// the `HEALTH_FETCHED` lines between them, because concurrent writers
+    /// seeked to the same offset and overwrote each other. A diagnostic that
+    /// silently drops the line that explains the failure is worse than none:
+    /// it pointed at a transition that had not happened.
+    private static let traceQueue = DispatchQueue(label: "vantage.startup-trace")
+
     func trace(_ event: String, _ detail: String = "") {
         let stamp = ISO8601DateFormatter().string(from: Date())
         let line = detail.isEmpty ? "\(stamp) \(event)" : "\(stamp) \(event) — \(detail)"
@@ -645,12 +658,15 @@ final class BackendManager: ObservableObject {
         // Best effort: a trace that cannot be written must not stop a start.
         let home = Self.resolvedHome()
         let path = home + "/backend-startup.log"
-        if let handle = FileHandle(forWritingAtPath: path) {
-            handle.seekToEndOfFile()
-            handle.write((line + "\n").data(using: .utf8) ?? Data())
-            try? handle.close()
-        } else {
-            try? (line + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        let payload = (line + "\n").data(using: .utf8) ?? Data()
+        Self.traceQueue.sync {
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile()
+                handle.write(payload)
+                try? handle.close()
+            } else {
+                try? payload.write(to: URL(fileURLWithPath: path))
+            }
         }
     }
 
