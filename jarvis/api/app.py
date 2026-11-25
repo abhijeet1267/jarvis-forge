@@ -687,8 +687,18 @@ app.include_router(_build_mac_router(require_auth))
 
 # Saved Workspaces: a named set of apps, files and URLs, launched and observed.
 from .workspace_routes import build_router as _build_workspace_router  # noqa: E402
-
 app.include_router(_build_workspace_router(require_auth))
+
+# Conversation history: list, search, rename, pin, archive, delete and export
+# the retained conversations behind the Command Centre sidebar. Every route is
+# authenticated -- a conversation record is among the most private things this
+# application stores.
+from .conversation_routes import build_router as _build_conversation_router  # noqa: E402
+
+# `get_core` is defined below this block, so it is passed as a resolver rather
+# than a reference: the router calls it per request, by which time the app is
+# fully built.
+app.include_router(_build_conversation_router(lambda: get_core(), require_auth))
 
 # Agent Control Tower: what the workers can do, what they are doing, and a stop
 # that is enforced at the next dispatch boundary.
