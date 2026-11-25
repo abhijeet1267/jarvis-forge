@@ -69,10 +69,16 @@ def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
     "that is not yours" would confirm the id exists.
     """
     controller = _controller()
+    # `browser_open` records `ctx.session_id or None`, so an ownerless context
+    # stores None rather than "". Compare on the same normalisation or a session
+    # this context legitimately owns looks foreign -- measured: four tests that
+    # open a page and then read it were refused by the first version of this
+    # check.
+    caller = ctx.session_id or None
     wanted = (browser_session or "").strip()
     if wanted:
         session = controller._sessions.get(wanted)
-        if session is None or getattr(session, "owner_session", None) != ctx.session_id:
+        if session is None or getattr(session, "owner_session", None) != caller:
             return None, fail(
                 "browser", "There is no page by that name in this conversation. "
                 'Say "open <url>" first.', device=ctx.device_id)

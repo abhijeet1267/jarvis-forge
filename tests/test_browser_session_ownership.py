@@ -64,3 +64,22 @@ def test_an_unknown_session_id_is_not_distinguished_from_a_foreign_one(two_conve
     unknown = bt._session_for(_ctx("convA"), "BROWSER-nope")[1]
 
     assert (foreign.error or "") == (unknown.error or "")
+
+def test_an_ownerless_context_still_reaches_its_own_page(monkeypatch):
+    """`browser_open` records `ctx.session_id or None`.
+
+    An ownerless context therefore stores None rather than "". Comparing the raw
+    values made a session this context legitimately owned look foreign, and four
+    tests that open a page and then read it were refused until the comparison
+    normalised both sides the same way.
+    """
+    controller = bc.BrowserController()
+    controller._sessions["BROWSER-ccc"] = bc.BrowserSession(
+        session_id="BROWSER-ccc", owner_session=None)
+    monkeypatch.setattr(bt, "_controller", lambda: controller)
+
+    ctx = ToolContext(device_id="laptop_main")  # session_id defaults to ""
+    session, refusal = bt._session_for(ctx, "BROWSER-ccc")
+
+    assert refusal is None, refusal.error if refusal else ""
+    assert session == "BROWSER-ccc"
