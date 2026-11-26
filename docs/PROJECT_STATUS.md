@@ -6274,3 +6274,66 @@ treated as a path. Recorded here rather than patched under time pressure.
 No autostart exists: no LaunchAgent references the checkout, and
 `autodev status` reports "No run on record". The old process was orphaned (ppid 1),
 not supervised, so nothing will restart it on its own.
+
+## 39. Installed-app fixes and rebuild — 2026-11-26
+
+Two defects the user reported from screenshots, fixed, verified against the live
+backend, and installed over `/Applications/Vantage.app`.
+
+### The two defects
+
+| Report | Diagnosis | Fix |
+|---|---|---|
+| Memory screen: `Unexpected response format: /memory: items.Index 0.importance has an unexpected type` | Client declared `importance` as `String?`; the server serializes a float (`0.5`) | `Double?`, with a comment naming the measured payload |
+| "what is my next paper" → "6 reference(s) stored." | List rule `\b(list|show|what)\b.*\b(papers?)\b` — the greedy `.*` matched a content question, answering from the rules path with no model and no memory | Rule narrowed to inventory requests only; the search route now declines a question instead of replying "What should I research?" |
+
+Third report ("Your name" in Command Center) was **not a defect**: the `done`
+frame carries `"Your name is **Abhijeet**."`; the token frames are literally
+`Your` / ` name` / ` is`… — the screenshot caught the answer mid-stream.
+
+### Evidence
+
+- Decode: extracted `MemoryItem`/`MemoryResponse`/`AnyCodable` into a harness,
+  compiled it, ran it against the live 50-item page → **decoded OK, importance=0.5**.
+  Reverting to `String?` reproduced the user's exact `typeMismatch` error.
+- Planner (installed bundle's own runtime): "what is my next paper" → `unknown`
+  (falls to model); "list my papers"/"show my papers"/"what papers do I have" →
+  `list_papers`; "find papers about DBMS"/"papers about DBMS" → `search_papers`.
+- Live stream on the installed backend: "what is my next paper DBMS" →
+  `intent=conversation`, reply `Your next paper is **DBMS**.`;
+  "what is my name" → `Your name is **Abhijeet**.`;
+  "list my papers" → `list_papers`, `6 reference(s) stored.` (correct).
+- Tests: 264 passed across memory/consolidation/planner/research; `swift build`
+  no errors.
+
+### Install
+
+- Rollback: `~/Vantage-rollback-20261126-175503.app` and, created by the
+  transactional installer, `/Applications/Vantage.app.backup-20261126-191854`.
+- Installed with `installers/macos/install_app.sh` (validates source signature,
+  backs up, stages, swaps, restores on failure). Signature verifies.
+- Old orphaned backend (pid 36483) stopped gracefully (SIGTERM, exited in 1s);
+  its stale ownership record cleared guarded by `only_pid=36483`.
+- Installed app launched with plain `open -n` and **spawned its own** backend
+  (pid 38066, pdf under `Contents/Resources/python`), `state=running`,
+  `stale=False`, profile `~/.jarvis-forge`.
+
+### Production data — left at baseline
+
+Baseline and final both: **92 memories, 328 messages, 118 ai_chats**. My
+verification turns were removed through the supported routes
+(`DELETE /ai/chats/{id}`, `POST /memory/{id}/forget`); the one episodic memory
+they created was forgotten with `complete: true` and `remaining_copies: []`.
+The residual counts the forget report names (`messages: 5`) are the user's own
+earlier "list my papers" turns, not test text.
+
+### A real gap found while verifying recovery (NOT fixed)
+
+`refresh()` re-polls only; it never re-spawns. If the backend process dies while
+the app is open, the app shows "Backend unreachable — retrying…" and polls
+forever. Recovery from a *crashed* child requires a manual click or relaunch.
+The committed candidate clears `JARVIS_GUARDIAN_PID` on spawn (correctly — an
+inherited guardian from another process kills the child), which also means the
+backend has no watchdog of its own, so nothing restarts it either. Adequate for
+launch/recovery-from-error, **not** for "recovers automatically from a crash".
+Worth fixing next: a supervised restart on repeated failed polls.
