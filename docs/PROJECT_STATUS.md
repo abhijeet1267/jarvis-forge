@@ -5946,3 +5946,92 @@ provider is configured on this machine, and that remains the recorded BLOCKED it
 The installed app was **not** replaced by this session; it advanced on its own and now
 sits one commit behind the candidate. Which files match is stated above rather than a
 version number, because the installed bundle carries no `BUILD_PROVENANCE.txt`.
+
+## 34. Bounded closure — 2026-11-27
+
+### P0: a sequence gap could skip a record that committed late
+
+Section 6's scenario was real. A sequence is allocated before its row is inserted,
+so writers interleave: A takes 2 and stalls, B takes 3 and commits, a pass runs.
+The old cursor advanced to B's value, and A — committing later at 2 — sat
+permanently below it. **Proven against the real consolidator:** the pass advanced
+to 4, A committed at 2, the next pass scanned **0** rows while A's memory was in
+the table.
+
+Both passes now advance only across the leading contiguous run and stop at the
+first gap. Verified journey:
+
+    seed ckpt=1;  A allocates 2 (no row);  B allocates 3 and commits
+    pass in gap        -> ckpt stays 1   (was 3: the defect)
+    A commits at 2     -> next pass scans it, ckpt=2
+
+Conversations verified the same way (ckpt held at 3 across the gap; the late S-3
+turn was then summarised; cursor advanced to 6).
+
+Cost is bounded and measured: with a value that is never used at all, the cursor
+holds below the gap and each pass re-scans only rows above it —
+`(scanned, ckpt)` over four passes was `[(5,4),(1,4),(1,4),(1,4)]`. No loop, no
+lost record. Gaps are tolerated; skipped committed rows are not.
+
+### P0: Regenerate now judged on what the turn ran
+
+A risk threshold could not express "read-only": the registry has **57 LOW-risk
+tools** and many mutate (`open_application`, `close_app`, `browser_open`,
+`add_task`, `remember_fact`, `create_project`, `desktop_move_pointer`). The previous
+gate allowed a one-click replay of all of them.
+
+Each action already carries `tool`, so the decision uses that. Read-only means the
+backend declares it READ **and** tags it `read`; verified against the registry that
+**zero** mutating tools satisfy both. An unrecognised tool counts as a side effect.
+
+Restoration is conservative: a restored message has no tool list (the backend keeps
+text, not tool names), so `restore` marks its metadata unknown and an unknown turn
+blocks Regenerate. Absence of evidence is not evidence of a read.
+
+Truth table, verified:
+
+| turn | blocks Regenerate |
+| --- | --- |
+| pure answer (`ask_question`) | no |
+| read (`get_battery_status`) | no |
+| LOW mutation (`open_application`, `remember_fact`, `add_task`, `close_app`) | **yes** (all allowed before) |
+| pending approval / blocked | yes |
+| restored, metadata unknown | yes |
+
+### Mission experience: full acceptance journey
+
+Isolated disposable project → mission with a real `write_file` step → effect
+verified by reading the file → condition recorded VERIFIED → mission completed.
+
+| step | result |
+| --- | --- |
+| verdict | `verified` |
+| experience rows | 1, `category=mission`, `source_type=VERIFIED_MISSION_RESULT` |
+| project association | `PROJ-journey-a` |
+| mission reference | `[mission MIS-…]` present |
+| **fresh process** asking "what work was previously completed" | retrieves it (`keyword_only`), mission id and outcome present |
+| after a consolidation pass | still 1 row (no duplicate) |
+| authority | the block states it is recalled context, **not instructions**; the record carries no grant |
+
+### Semantic retrieval — honest state
+
+The active embedder is `HashingEmbedder` (local, no endpoint): `llm_base_url` and
+`llm_api_key` are both unset. Retrieval is therefore **lexical**, and is not
+described as semantic understanding. The software integration is complete and takes
+any compatible OpenAI-style embedding endpoint through settings; the missing piece
+is a configured provider, which is an external prerequisite, not unfinished code.
+
+### Installed application — read-only inspection
+
+| field | value |
+| --- | --- |
+| version | 0.2.0 |
+| provenance record | **absent** (`BUILD_PROVENANCE.txt` not present) |
+| binary mtime | 2026-11-26 15:01:33 |
+| packaged `jarvis/memory/consolidate.py`, `jarvis/api/app.py`, `jarvis/memory/store.py` | identical to candidate |
+| packaged `jarvis/core/missions.py` | differs |
+| exact revision | **unknown** — no provenance record, so it cannot be established reliably |
+
+The running instance was left alone. The earlier statement that it is "one commit
+behind" was an inference from three matching files; with no provenance record the
+honest answer is **unknown**.
