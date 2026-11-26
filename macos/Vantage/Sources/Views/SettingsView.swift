@@ -1284,13 +1284,27 @@ struct AppearanceSettings: View {
     /// were indistinguishable *in* the preview. The strip is widened and given
     /// each theme's own values, and the gold accent bar is drawn because that is
     /// what actually tells these two palettes apart at this size.
+    /// A small factual preview of each theme's look.
+    ///
+    /// These are literals because the tokens resolve to whichever choice is
+    /// *stored*, so a swatch cannot ask them "what would Classic White look
+    /// like". The Aurora values are the real palette's page colour and a darker
+    /// step of the same warm hue: the true page/sidebar pair differs by only
+    /// 1.08:1, which is invisible at 44×30 (measured), so the strip is an
+    /// amplified tone rather than the literal sidebar value. The gold bar is the
+    /// real accent. `tests/test_theme_tokens.py` asserts the page value exists
+    /// in the palette, so a palette change that forgets this preview fails.
+    ///
+    /// The light pair used to be drawn from `V.background` and `V.sidebar`
+    /// alone — a 5-point difference on a 40×30 chip — and both rendered as blank
+    /// white squares on screen.
     private func swatch(for choice: VantageAppearance.Choice) -> some View {
         // (page, sidebar, accent) — the three values that differ per theme.
         let surfaces: (Color, Color, Color) = {
             switch choice {
             case .aurora:
-                return (Color(nsColor: NSColor(hex: "F8F9FB")),
-                        Color(nsColor: NSColor(hex: "E3E8EE")),
+                return (Color(nsColor: NSColor(hex: "FAF9F6")),
+                        Color(nsColor: NSColor(hex: "E4E1DA")),
                         Color(nsColor: NSColor(hex: "B89442")))
             case .classicWhite:
                 return (Color(nsColor: NSColor(hex: "FFFFFF")),

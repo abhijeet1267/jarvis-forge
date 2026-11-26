@@ -235,20 +235,30 @@ extension NSColor {
     // Surfaces — Aurora light values are the specification; dark values are
     // neutral charcoal derivatives (never navy, never pure black).
     //
+    // The light values are **warm**: r ≥ g ≥ b on every one of them. The previous
+    // set was cool-blue (b > r by 3–6), which is a different identity from the
+    // white / silver / gold this file claims to be — measured from the values
+    // themselves, not judged by eye. Lightness order and the separation between
+    // levels are preserved, so nothing else had to move with them.
+    //
     // The `white:` argument is Classic White: the same Aurora structure with
     // the warm porcelain cast removed, so the two light options are visibly
     // different rather than two names for one palette.
-    static var vBackground: NSColor { pair(light: "F8F9FB", dark: "16171A", white: "FFFFFF") }
+    static var vBackground: NSColor { pair(light: "FAF9F6", dark: "16171A", white: "FFFFFF") }
     static var vSurface: NSColor { pair(light: "FFFFFF", dark: "1D1E22", white: "FFFFFF") }
-    static var vSurfaceAlt: NSColor { pair(light: "EEF1F4", dark: "23252A", white: "F1F2F4") }
-    static var vSidebar: NSColor { pair(light: "F0F2F5", dark: "191A1E", white: "F5F6F8") }
-    static var vElevated: NSColor { pair(light: "FCFCFD", dark: "22242A", white: "FFFFFF") }
+    static var vSurfaceAlt: NSColor { pair(light: "F0EEE9", dark: "23252A", white: "F1F2F4") }
+    static var vSidebar: NSColor { pair(light: "F2F0EB", dark: "191A1E", white: "F5F6F8") }
+    static var vElevated: NSColor { pair(light: "FDFCF9", dark: "22242A", white: "FFFFFF") }
     static var vSelected: NSColor { pair(light: "F8F1E3", dark: "2F2A1E", white: "FBF4E4") }
 
     // Text
     static var vText: NSColor { pair(light: "30343B", dark: "EDEEF1") }
     static var vTextSecondary: NSColor { pair(light: "5D6570", dark: "A8AEB8") }
-    static var vTextTertiary: NSColor { pair(light: "747D89", dark: "868D98") }
+    // Tertiary is metadata only (code-block captions, provenance badges), but it
+    // still has to be readable: against the darkest light surface the warm
+    // palette introduced it measured 3.6:1 at its old value. This clears 4.5:1
+    // on all six light surfaces while staying distinguishable from secondary.
+    static var vTextTertiary: NSColor { pair(light: "636B76", dark: "868D98") }
     static var vTextDisabled: NSColor { pair(light: "A0A7B0", dark: "5A6069") }
 
     // Classic gold
