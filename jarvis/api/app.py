@@ -1986,6 +1986,46 @@ async def get_response_preferences(_: None = Protected) -> Dict[str, Any]:
     return response_preferences.describe(settings=core.settings, home=core.settings.home)
 
 
+@app.post("/memory/consolidate")
+async def memory_consolidate(body: dict = Body(None),
+                             _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Run one incremental consolidation pass and report what it did.
+
+    Deliberately an explicit operation, not a startup step and not something a
+    chat turn triggers: the Mnemosyne requirement is that consolidation never
+    blocks conversation. `limit` bounds one pass so a huge backlog is worked
+    through in chunks rather than in one unbounded sweep.
+    """
+    from ..memory.consolidate import Consolidator
+
+    limit = 500
+    if isinstance(body, dict) and isinstance(body.get("limit"), int):
+        limit = max(1, min(int(body["limit"]), 2000))
+    try:
+        report = Consolidator().run(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"consolidation failed: {exc}")
+    return {"ok": True, "report": report}
+
+
+@app.get("/memory/consolidation-state")
+async def memory_consolidation_state(_: None = Protected) -> Dict[str, Any]:
+    """How far consolidation has read, and what summaries exist."""
+    from ..memory.consolidate import Consolidator, MEMORIES, CONVERSATIONS
+
+    c = Consolidator()
+    rows = c.db.query(
+        "SELECT conversation_id, turns, created_at FROM conversation_summaries "
+        "ORDER BY created_at DESC LIMIT 20")
+    return {
+        "checkpoints": {
+            MEMORIES: c.checkpoint(MEMORIES),
+            CONVERSATIONS: c.checkpoint(CONVERSATIONS),
+        },
+        "summaries": [dict(r) for r in rows],
+    }
+
+
 @app.put("/ai/response-preferences/{key}")
 async def put_response_preference(key: str, body: dict = Body(None),
                                   _: None = SameOriginProtected) -> Dict[str, Any]:
