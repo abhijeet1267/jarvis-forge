@@ -408,9 +408,17 @@ struct CommandCenterView: View {
             }
 
             if chat.isThinking {
-                LoadingRow(text: "Vantage is working on it…")
-                    .padding(.vertical, V.Space.xs)
-                    .accessibilityLabel("Vantage is working on your request")
+                // Once the answer has started arriving, the transcript itself
+                // shows progress (the growing text and its cursor). Leaving a
+                // "working on it…" row under live text read as though the turn
+                // had stalled and restarted.
+                let isStreamingText = chat.conversation.messages.last?.isStreaming == true
+                    && !(chat.conversation.messages.last?.text.isEmpty ?? true)
+                if !isStreamingText {
+                    LoadingRow(text: "Vantage is working on it…")
+                        .padding(.vertical, V.Space.xs)
+                        .accessibilityLabel("Vantage is working on your request")
+                }
             }
 
             // The bottom sentinel. It is on screen only when the person is at
@@ -1018,6 +1026,14 @@ struct MessageBubble: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
 
+            // A turn that is still arriving says so. Without this a streaming
+            // answer is indistinguishable from a finished one while it is being
+            // written — the text simply grows, and the person cannot tell
+            // whether the answer is complete.
+            if message.isStreaming {
+                StreamingCursor()
+            }
+
             // What memory this answer actually used, above the metadata line so
             // the reader sees it before the model identity.
             if let memory = message.meta.memory {
@@ -1104,6 +1120,28 @@ struct MessageBubble: View {
         .frame(maxWidth: 620, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Error: \(message.text)")
+    }
+}
+
+/// A caret under an answer that is still arriving.
+///
+/// Deliberately static rather than a blinking animation: a pulsing caret is
+/// motion, and `V.motionAllowed` exists because motion is not free for everyone.
+/// A gold rule that is simply *there* says the same thing — this answer is not
+/// finished — without moving, and it is readable at a glance in a screenshot.
+struct StreamingCursor: View {
+    var body: some View {
+        HStack(spacing: V.Space.xs) {
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(V.accent)
+                .frame(width: 18, height: 2)
+            Text("still writing")
+                .font(V.Font.caption)
+                .foregroundStyle(V.textTertiary)
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("The answer is still being written")
     }
 }
 

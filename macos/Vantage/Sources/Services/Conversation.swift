@@ -27,6 +27,14 @@ struct ChatMessage: Identifiable, Equatable {
     let role: Role
     /// The facts about how this message came to be. Empty for a user's own words.
     var meta: MessageMeta
+    /// True from the first delta until the authoritative final frame arrives.
+    ///
+    /// Without this a streaming turn and a turn that will appear all at once look
+    /// identical while it is happening: the transcript grew, and a "working on
+    /// it…" row sat under it either way. The flag lets the row show that the
+    /// answer is still being written, and lets the placeholder row stand down
+    /// once there is real text to read.
+    var isStreaming: Bool = false
 
     struct MessageMeta: Equatable {
         /// Who answered — e.g. "9router:ag/gemini-2.5-flash", or "rules" when
@@ -121,7 +129,8 @@ struct Conversation {
     /// from the persisted text. An empty assistant turn renders as a typing
     /// indicator and becomes real text on the first delta.
     mutating func beginStreaming(meta: ChatMessage.MessageMeta) -> UUID {
-        let message = ChatMessage(text: "", role: .assistant, meta: meta)
+        var message = ChatMessage(text: "", role: .assistant, meta: meta)
+        message.isStreaming = true
         messages.append(message)
         return message.id
     }
@@ -151,6 +160,9 @@ struct Conversation {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return false }
         messages[index].text = text
         messages[index].meta = meta
+        // Cleared here and nowhere else, so a turn cannot be left looking like
+        // it is still arriving after the server has stated the answer.
+        messages[index].isStreaming = false
         return true
     }
 
