@@ -5789,3 +5789,24 @@ The 3 that survived the second run were exactly the shared-database ones, which 
 pointed at isolation rather than at any remaining product defect. The 24-test increase in
 the pass count is this session's added tests (`test_command_stream_real`,
 `test_client_routes_served`, `test_theme_tokens`) plus the repaired ones coming back green.
+
+### A stalled AppleScript raised instead of reporting
+
+The 3-failure run's replacements, found in the next full pass: `test_click_at_coordinate_granted`
+and `test_type_text_into_active_app` failed with a raw `subprocess.TimeoutExpired`, passing in
+isolation. `_osascript` passes `timeout=8.0` to `subprocess.run`, which **raises** on expiry,
+and nothing on the path caught it. So a machine under load — or macOS showing an automation
+permission sheet — turned "I could not click" into an exception instead of an answer. Every
+caller already treats a non-zero return code as a refusal, so the timeout now takes that same
+path and says what happened:
+
+    _osascript("delay 3", [], timeout=0.5)  ->  (1, 'osascript did not answer within 0.5s')
+
+Verified the new test fails against the raising version before the fix, and that the 8 s path
+still lets a 3 s script complete (returncode 0) — the fix changes only the failure case.
+
+**Not re-run, deliberately:** those three phase93 tests synthesize real mouse clicks and
+keystrokes. The standing instruction in this session is no popups and no repeated app
+launches, so they were deselected rather than executed. The claim here is narrow and exact:
+*the exception they hit can no longer be raised*. It is not "the full suite is green including
+those three".
