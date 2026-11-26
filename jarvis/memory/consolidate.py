@@ -229,6 +229,37 @@ class Consolidator:
 
     # -- memories ----------------------------------------------------------
 
+    def _advance_frontier(self, collection: str, start: int,
+                          scanned: List[int]) -> int:
+        """The furthest sequence value the cursor may safely advance to.
+
+        A sequence is allocated *before* its row is inserted, so two writers can
+        interleave: A takes 2, B takes 3 and commits first, a pass runs, then A
+        commits. Advancing the cursor to 3 on the strength of having seen B would
+        skip A permanently — proven, not theorised: with the naive version the pass
+        advanced to 4, A committed at 2, and the next pass scanned 0 rows while A's
+        memory sat in the table.
+
+        Gaps are therefore tolerated but never jumped. The cursor advances only to
+        the last value of the leading contiguous run; the first missing value stops
+        it. A value that is genuinely never used costs one extra re-scan of the
+        rows above the gap each pass, which is cheaper than a lost memory and is
+        bounded by how far the allocator can run ahead of its writers.
+
+        `scanned` is the ascending list of sequence values this pass actually saw.
+        """
+        if not scanned:
+            return start
+        frontier = start
+        for value in scanned:
+            if value == frontier + 1:
+                frontier = value
+                continue
+            if value <= frontier:
+                continue
+            break          # a gap: everything from here on waits for the gap
+        return frontier
+
     def consolidate_memories(self, report: ConsolidationReport, limit: int = 500) -> None:
         """Collapse exact duplicates among *new* memory rows.
 
@@ -257,8 +288,9 @@ class Consolidator:
                 seen.setdefault(key, row["id"])
 
         highest = start
+        scanned_seqs: List[int] = []
         for row in rows:
-            highest = max(highest, int(row["seq"] or 0))
+            scanned_seqs.append(int(row["seq"] or 0))
             report.memories_scanned += 1
             text = str(row["content"] or "")
             key = _normalise(text)
@@ -277,7 +309,8 @@ class Consolidator:
             else:
                 seen[key] = row["id"]
 
-        self._set_checkpoint(MEMORIES, highest)
+        self._set_checkpoint(MEMORIES,
+                             self._advance_frontier(MEMORIES, start, scanned_seqs))
 
     def link_related(self, report: ConsolidationReport, limit: int = 200) -> None:
         """Record relatedness between new records sharing a project and category.
@@ -343,9 +376,9 @@ class Consolidator:
             return
 
         by_conversation: Dict[str, List[Any]] = {}
-        highest = start
+        scanned_seqs: List[int] = []
         for row in rows:
-            highest = max(highest, int(row["seq"] or 0))
+            scanned_seqs.append(int(row["seq"] or 0))
             by_conversation.setdefault(str(row["conversation_id"] or ""), []).append(row)
 
         for conversation_id, turns in by_conversation.items():
@@ -386,7 +419,8 @@ class Consolidator:
             except Exception as exc:
                 report.errors.append(f"summary {conversation_id}: {exc}")
 
-        self._set_checkpoint(CONVERSATIONS, highest)
+        self._set_checkpoint(CONVERSATIONS,
+                             self._advance_frontier(CONVERSATIONS, start, scanned_seqs))
 
     # -- the pass ----------------------------------------------------------
 
