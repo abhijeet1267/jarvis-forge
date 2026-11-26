@@ -6066,3 +6066,53 @@ Verified on the packaged backend: `stored_category="personal"`, paged read retur
 `SettingsView.swift` carry changes this session did not make (a Restart control and
 `confirmingRestart` state). They are not mine to commit or revert; the tree builds
 with them present and the bundle above was built from the committed source.
+
+## 35. Release closure — 2026-11-27
+
+### Consolidation scalability: the gap stalled it, at scale
+
+Section 2 was right that the contiguous frontier only bounds the small case.
+Measured: 2,000 memories, one permanently unused sequence, then 2,000 more.
+
+| | before | after |
+| --- | --- | --- |
+| checkpoint | held at 2,000 | advances to 2,000, then rows are tracked individually |
+| each pass | scanned the **same 500 rows**, forever | scans only unprocessed rows |
+| records past the gap | **never processed** | all 4,000 processed |
+| steady state | never reached | pass 8 scans 0 in 3 ms |
+| total scanned, 8 passes | unbounded | 3,500 — bounded |
+
+Progress is now tracked per row (`processed_seq` on `memories` and `messages`),
+set after the work for a batch, so a gap below neither blocks newer rows nor
+causes them to be re-read. The cursor is still maintained and still advances
+strictly across the contiguous run. Marking happens after the batch, so a crash
+re-processes rather than skips, and both operations are idempotent.
+
+Re-verified the guarantees the cursor existed for: a row committing after a pass
+ran inside its gap is still processed; duplicates still supersede; conversations
+behave the same (40 late messages past a permanent gap all processed and
+summarised). 271 passed across the ten memory and conversation suites.
+
+### Final candidate
+
+| field | value |
+| --- | --- |
+| source revision | `5bb44c7` |
+| candidate | `macos/Vantage/Vantage.app` |
+| `--check` | OK at `5bb44c7`, version 0.2.0 |
+| signature | valid (`codesign --verify --strict`) |
+| packaged backend | 0.71 s listening, `/health` 200, category stored, page 2/3, command answered — 0.81 s |
+
+**Provenance is mixed, and stated rather than glossed.** The Python side was built
+from committed source (`git diff jarvis/` empty). The Swift binary was compiled from
+a tree that still contains the uncommitted Restart control in `SettingsView.swift`,
+`BackendManager.swift` and `VantageApp.swift` — 28 matching strings are present in
+the binary. Those changes are not this session's work and were left untouched; the
+candidate therefore contains them.
+
+### Installed application
+
+version 0.2.0, bundle `com.jarvisforge.vantage`, binary sha256 beginning
+`a80d27e127bc67d0`, no `BUILD_PROVENANCE.txt` → **exact revision unknown**. It is no
+longer running (PID 28412 has exited); this session did not terminate it. It was not
+replaced.
