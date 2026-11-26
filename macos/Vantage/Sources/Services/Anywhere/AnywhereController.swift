@@ -24,6 +24,12 @@ final class AnywhereController: ObservableObject {
     let hotKey = GlobalHotKey()
 
     private var panel: AnywherePanel?
+
+    /// The palette window, so the main-window registry can exclude it by
+    /// identity. `canBecomeMain` cannot do that job: a real window answers false
+    /// to it until it is on screen (measured), so gating registration on it
+    /// would reject the main window itself.
+    var panelWindow: NSWindow? { panel }
     private var previousApp: NSRunningApplication?
     private var started = false
     private let recentKey = "vantage.anywhere.recent"
@@ -102,16 +108,21 @@ final class AnywhereController: ObservableObject {
 
     /// Open the full window for anything the palette hands off (approvals, the
     /// flow editor, conversation). Deliberately the same app instance.
+    ///
+    /// The previous fallback was `NSApp.sendAction(newWindowForTab:)`, which is
+    /// a tab-bar command rather than a window factory — it created nothing, so a
+    /// closed window could never be restored. This now uses the one window
+    /// lifecycle (`MainWindowRegistry`), which is also what the Dock-reopen
+    /// delegate uses, so there is a single way a main window is made visible.
     func openMainWindow() {
         dismiss()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        for window in NSApp.windows where window.canBecomeMain && window !== panel {
-            window.makeKeyAndOrderFront(nil)
-            return
-        }
-        // No window exists (it was closed): ask SwiftUI to build one.
-        NSApp.sendAction(#selector(NSApplication.newWindowForTab(_:)), to: nil, from: nil)
+        if MainWindowRegistry.shared.show() { return }
+        // No window exists: rebuild it through the scene. `openWindow` needs an
+        // environment this type does not have, so the app's own scene factory is
+        // asked instead — the same one the Dock uses, so there is one path.
+        MainWindowFactory.shared.requestNewWindow()
     }
 
     private func existingOrNewPanel() -> AnywherePanel {

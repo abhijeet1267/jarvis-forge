@@ -39,12 +39,29 @@ struct VantageApp: App {
         if arguments.contains("--verify-recovery") {
             exit(RecoveryVerification.run())
         }
+        // Window-lifecycle verification. Also exits before any window or backend
+        // starts; it builds real NSWindows off-screen and never takes focus.
+        if arguments.contains("--verify-window") {
+            exit(WindowVerification.run())
+        }
     }
 
+    /// The scene id, so the one rebuild path can name this window.
+    static let mainWindowID = "vantage-main"
+
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: Self.mainWindowID) {
             ContentView()
                 .frame(minWidth: 800, minHeight: 520)
+                // Report the hosting NSWindow to `MainWindowRegistry` so a Dock
+                // click can bring the same window back after it is closed. Zero
+                // size, no interaction: it only names the window.
+                .background(MainWindowReader().frame(width: 0, height: 0))
+                // Install the scene's own window opener once, so the one rebuild
+                // path (`MainWindowFactory`) can reach `openWindow(id:)`. It is
+                // only available inside a scene body, so this is the one place
+                // it can be captured.
+                .background(WindowOpenerInstaller())
                 // Aurora is a light interface. Without this the app inherited
                 // the system appearance, and on a Mac set to Dark it rendered
                 // entirely dark — measured from a real window capture, not
@@ -86,6 +103,12 @@ struct VantageApp: App {
                 .keyboardShortcut("k", modifiers: [.command])
             }
             CommandMenu("Backend") {
+                Button("Show Main Window") {
+                    MainWindowRegistry.shared.show()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+                .help("Bring the main window forward, restoring it if it was closed or minimized.")
+                Divider()
                 Button("Connect") {
                     Task { await backend.connect() }
                 }
@@ -255,22 +278,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openAnywhere() { AnywhereController.shared.show() }
     @objc private func openMainWindow() { AnywhereController.shared.openMainWindow() }
 
-    /// Bring a main window forward, rebuilding one through SwiftUI if none exists.
+    /// A Dock click, or `open -a`, on an app whose windows are all closed.
     ///
-    /// `openMainWindow` already owns the rebuild path (`newWindowForTab:` when no
-    /// window remains), so this is the same route the menu bar takes rather than a
-    /// second way to make a window.
-    fileprivate func revealMainWindow() {
-        AnywhereController.shared.openMainWindow()
-    }
-
-    /// A dock click, or `open -a`, on an app whose windows are all closed. Returning
-    /// false stops AppKit from creating an empty window of its own; the reveal below
-    /// is what actually puts the real UI back.
+    /// This used to `return false` unconditionally and route through
+    /// `AnywhereController.openMainWindow()`, whose fallback is
+    /// `NSApp.sendAction(newWindowForTab:)`. That selector is a tab-bar
+    /// command, not a window factory, so it created nothing: closing the window
+    /// and clicking the Dock icon left Vantage running with no interface, and
+    /// only a quit-and-relaunch brought it back. Measured against the source.
+    ///
+    /// The behaviour now:
+    ///   * a remembered main window (closed or minimized) is shown again, so the
+    ///     scene — and every piece of state inside it — is the same one;
+    ///   * only when no window exists at all does this return `true`, which is
+    ///     the signal for SwiftUI to create one through the `WindowGroup`.
+    ///
+    /// Returning `true` with a live window would make AppKit ask SwiftUI for a
+    /// second window; returning `false` after showing one would let AppKit
+    /// create one anyway. Each branch answers exactly one question.
     func applicationShouldHandleReopen(_ sender: NSApplication,
                                        hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { revealMainWindow() }
-        return false
+        // A minimized window is not "visible" to AppKit, and it is exactly the
+        // case a Dock click must restore, so check the registry rather than the
+        // flag alone.
+        if MainWindowRegistry.shared.show() {
+            return false        // a window was restored; do not ask for another
+        }
+        // No window of ours exists. Let SwiftUI rebuild it from the scene.
+        return true
+    }
+
+    /// Closing the last window must NOT quit. Vantage is a service monitor with
+    /// a backend to keep alive and a menu bar item, and the person closes the
+    /// window to get it out of the way, not to stop the backend. This is the
+    /// AppKit default, stated explicitly so a future change to the scene type
+    /// cannot silently reverse it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
 
