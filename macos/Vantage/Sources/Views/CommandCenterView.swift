@@ -103,6 +103,17 @@ struct CommandCenterView: View {
     /// The transcript, as the conversation service holds it.
     private var messages: [ChatMessage] { chat.conversation.messages }
 
+    /// The newest assistant turn, or nil when there is none yet.
+    private var lastAssistantID: UUID? {
+        chat.conversation.messages.last(where: { $0.role == .assistant })?.id
+    }
+
+    /// Whether anything is still arriving. Read from the messages themselves —
+    /// `isStreaming` is a property of a message, not of the service.
+    private var anyMessageStreaming: Bool {
+        chat.conversation.messages.contains { $0.isStreaming }
+    }
+
     /// What the header says about who is answering — read, never assumed.
     private var providerSubtitle: String {
         guard chat.capabilityKnown else { return "Checking the AI provider…" }
@@ -364,7 +375,15 @@ struct CommandCenterView: View {
             }
 
             ForEach(messages) { msg in
-                MessageBubble(message: msg)
+                MessageBubble(
+                    message: msg,
+                    // Regenerate belongs to the newest answer only. Computed here
+                    // rather than inside the bubble because the bubble has no
+                    // view of the transcript, and passing an index would let the
+                    // two disagree after a failed turn is removed.
+                    isLatestAssistant: msg.id == lastAssistantID,
+                    onRegenerate: { Task { await chat.retry() } },
+                    canRegenerate: !anyMessageStreaming && !chat.lastPrompt.isEmpty)
                     .id(msg.id)
             }
 
@@ -961,6 +980,9 @@ struct PendingAttachment {
 /// * an assistant turn with no visible text and no meta draws nothing.
 struct MessageBubble: View {
     let message: ChatMessage
+    var isLatestAssistant: Bool = false
+    var onRegenerate: (() -> Void)? = nil
+    var canRegenerate: Bool = false
 
     var body: some View {
         switch message.role {
@@ -1045,6 +1067,22 @@ struct MessageBubble: View {
                     MessageCaption(meta: message.meta)
                 }
                 Spacer(minLength: V.Space.s)
+                // Regenerate re-asks the same question without appending it again.
+                // `chat.retry()` already exists for a failed turn and does exactly
+                // that (it calls `turn(lastPrompt, appendUserTurn: false)`), so this
+                // is the same path — not a second implementation. Offered only on
+                // the newest answer, because regenerating an older one would answer
+                // a question the conversation has since moved past.
+                if isLatestAssistant, canRegenerate, let onRegenerate {
+                    Button(action: onRegenerate) {
+                        Label("Regenerate", systemImage: "arrow.clockwise")
+                            .font(V.Font.caption)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(V.textSecondary)
+                    .help("Ask the same question again")
+                }
                 ResponseActionBar(text: message.text, role: .assistant)
             }
         }
