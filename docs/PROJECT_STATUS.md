@@ -5871,3 +5871,78 @@ Accepting the green suite (5789 passed) as given; this pass was product work onl
 One honest note about that verification: my first attempt failed with `No module named 'uvicorn'` because I launched `run.py` directly. The app sets `PYTHONPATH` to `Resources/site-packages` (`BackendManager`), and with that — the way the app actually runs it — everything works. So the bundle is sound, but `--check` certifying `Resources/site-packages` is not the same as the interpreter finding them; the app is what supplies the path. Recorded rather than changed, because altering it would touch the launch path that was just proven.
 
 **Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The current candidate is `67f7b4e`. It was **not** replaced — that needs explicit authorization.
+
+## 33. Workspace completion and release closure — 2026-11-26
+
+### Verified after the previous pass — and three real defects it found
+
+Verification was not a formality; checking the earlier work turned up problems the
+work itself had not:
+
+| what was checked | result |
+| --- | --- |
+| Sequence allocation under concurrency | **Defective.** 30 threads × 8 trials produced duplicate `seq` values in 3 trials. Allocation did an UPDATE then read back in a separate call. Now one locked statement with `UPDATE ... RETURNING`: **0 defects in 10 trials**. |
+| Restart / re-migrate / failed insert | Sound: stored max 3 → next 4; re-migration no duplicates; sequence contiguous (5,6) after a failed insert. |
+| Conversation-summary checkpoint | **Same defect as memories.** After deleting a conversation, new turns got rowids 1–4 while the checkpoint stood at 4 — next pass summarised **0** conversations. Fixed with `messages.seq`; verified new turns get 5–8 and the new conversation is summarised. |
+| Writers that bypass the service | A row left at `seq = 0` was invisible to every pass. Both passes now assign sequences to stragglers first, so correctness no longer depends on every writer remembering. |
+| Regenerate safety | **Real replay risk.** The same idempotency key dedupes (`existing`) but a *fresh* key executes (`new`), and `retry()` mints a fresh key after success. Gated on declared risk ≥ EXTERNAL **or** awaiting approval — both needed, since a pending file write reports risk 0. |
+| Mission experience memory | **Was not implemented.** The `mission` category existed with no writer. Now recorded on terminal transitions, but only when a completed step ran a tool above READ, or the mission failed. |
+| Memory scalability | **Replaced the fixed limit with real server paging**: `category`, `q` and `offset` on the store and route, plus `count()` so a list can say "showing N of M". |
+
+The mission gate took three attempts, each wrong for a measured reason: "has
+conditions" was true for a recall (a read mission verifies its own read); "state is
+not cancelled" let through a plain read that settles as `partially_completed` with
+its step pending; only "a completed step ran a tool above READ" separates real work
+from echo. The deletion tests that caught the first two were right.
+
+### Focused verification
+
+| suite | result |
+| --- | --- |
+| mission / memory / deletion / mnemosyne / conversation / r85 / idempotency | **814 passed, 2 skipped** |
+| memory + conversation + api (six suites) | **146 passed** |
+| mission-related, whole tree | **448 passed** |
+
+The R85 contract guard measures a running server on `:8765`; production still runs
+the pre-paging build, so it could not see `total`/`limit`/`offset`. Rather than skip
+it, it now checks those fields exist in the route's own source — and was verified
+non-vacuous by deleting `"total"` from the route and watching it fail.
+
+### Final bundle (rebuilt once, after the last source change)
+
+| check | result |
+| --- | --- |
+| `build_native_bundle.py --check` | **OK** — matches checkout at `c61bdd0`, version 0.2.0 |
+| `codesign --verify --strict` | **valid** |
+
+Packaged backend, real `PYTHONPATH`, isolated profile, unused port:
+
+| step | result |
+| --- | --- |
+| listening | 0.72 s |
+| `/health` | 200 |
+| memory write → `source` | `"assistant"` (provenance kept) |
+| `GET /memory?limit=5&category=personal` | returns `total`, `limit`, `offset` |
+| `/command` reply | non-empty |
+| total | **0.82 s** |
+
+### Genuine streaming
+
+Wired end to end and unchanged: `CommandCenterView` → `sendStreaming` →
+`GET /command/stream` (jarvis/api/app.py:3183) → event handler. `tests/test_command_stream_real.py`
+(**5 passed**) asserts properties only real streaming has, including the first delta
+being observed while the provider is still producing. Not re-measured live: no
+provider is configured on this machine, and that remains the recorded BLOCKED item.
+
+### Production and installation state
+
+| item | state |
+| --- | --- |
+| Production backend | untouched — PID 23471 on `:8765` |
+| Candidate | `macos/Vantage/Vantage.app`, revision `c61bdd0` |
+| Installed `/Applications/Vantage.app` | version 0.2.0, binary dated 2026-11-26 15:01, **running as PID 28412** |
+| Installed vs candidate | `jarvis/memory/consolidate.py` and `jarvis/api/app.py` and `jarvis/memory/store.py` identical; `jarvis/core/missions.py` **differs** — installed predates the mission-experience fix |
+
+The installed app was **not** replaced by this session; it advanced on its own and now
+sits one commit behind the candidate. Which files match is stated above rather than a
+version number, because the installed bundle carries no `BUILD_PROVENANCE.txt`.
