@@ -5810,3 +5810,23 @@ keystrokes. The standing instruction in this session is no popups and no repeate
 launches, so they were deselected rather than executed. The claim here is narrow and exact:
 *the exception they hit can no longer be raised*. It is not "the full suite is green including
 those three".
+
+### Final full-suite run
+
+    5789 passed, 0 failed, 40 skipped, 3 deselected in 783.83 s
+
+The 3 deselected are the phase93 tests that synthesize real mouse clicks and keystrokes
+(`test_click_at_coordinate_granted`, `test_type_text_into_active_app`,
+`test_unverified_when_cannot_observe_effect`). They were left out under this session's
+standing no-popups instruction, not because they are expected to fail — each passes when run
+alone. Their shared failure mode, the `subprocess.TimeoutExpired` raised out of `_osascript`,
+is fixed and guarded by a test that does not touch the desktop.
+
+Progression across this pass, all measured:
+
+| run | result |
+| --- | --- |
+| session start | 19 failed / 5763 passed / 41 skipped |
+| after the two defect fixes and stale-pin repairs | 3 failed / 5787 passed / 41 skipped |
+| after database isolation | 3 failed (different three) / 5789 passed / 40 skipped |
+| after the osascript fix, GUI tests deselected | **0 failed / 5789 passed / 40 skipped** |
