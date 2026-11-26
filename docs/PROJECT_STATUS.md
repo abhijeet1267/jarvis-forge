@@ -6158,3 +6158,64 @@ model the gateway serves fixes it, verified:
 | provenance | Python from committed source; **Swift binary includes the uncommitted Restart control** (28 matching strings) |
 | installed app | 0.2.0, `com.jarvisforge.vantage`, sha256 `a80d27e127bc67d0…`, no provenance record → revision **unknown**, not replaced |
 | consolidation scalability | per-row progress; 4,000 rows all processed past a permanent gap; steady state 0 rows / 3 ms |
+
+## 37. P0 backend lifecycle diagnosis — 2026-11-27
+
+### The conflict, identified exactly
+
+The installed app refuses the running backend. **The app is right to.** Read-only
+evidence from the live system:
+
+| | |
+| --- | --- |
+| Process on :8765 | PID 23471, `run.py`, ppid 1 (orphaned to launchd), cwd `AppData/v27-product` |
+| Its identity | `source_root=/Users/abhijeetmiskin/AppData/v27-product`, `revision=bcbe3d62e99d+dirty`, profile `~/.jarvis-forge` |
+| Installed app expects | `/Applications/Vantage.app/Contents/Resources` |
+| Verdict from the bundle | `other-vantage-checkout` |
+
+So this is not a broken identity check — it is a **stale development backend
+holding the port**. It is 11 commits behind the checkout, it was started
+2026-11-26 00:08 and never stopped, and its ownership record points at a dead PID
+92030 from a *third* root (`AppData/Vantage`, another checkout on `main` at
+15511c9).
+
+### The installed bundle's own lifecycle works
+
+Run from `/Applications/Vantage.app/Contents/Resources`, on a disposable port and
+profile:
+
+| step | result |
+| --- | --- |
+| `start` | started pid 35378, "answers /health/identity" |
+| `status` | `state: ours`, `source: /Applications/Vantage.app/Contents/Resources` |
+| `restart` | "Stopped pid 35378 gracefully after SIGTERM. Port free. Started pid 35399" |
+| `stop` | released the port cleanly |
+| readiness (discovery → auth → identity → ready) | 2.17 s total |
+
+`backend_env()` sets `PYTHONPATH` to `Resources:Resources/site-packages` and
+`backend_interpreter()` resolves `python/bin/python3.11`, so the packaged runtime is
+correct. **The Restart control has a working implementation behind it.** Note the
+bare packaged Python cannot `import uvicorn` on its own — the PYTHONPATH is what
+makes it work, which is exactly the trap a hand-rolled restart would fall into.
+
+### Test-data contamination: found, historical, guard now in place
+
+Two records in the live profile are test residue:
+
+| table | row | date | content |
+| --- | --- | --- | --- |
+| memories | `MEM-d4ad0b2b7cde` | 2026-11-26 | `phase13 canary fact QK72ZZ` |
+| tasks | `JOB-8d5bbe422537` | 2026-11-14 | `verify /tasks detail contract` (failed) |
+
+Left alone deliberately — these are real usage, not residue: memory "the dashboard
+approval flow was tested today", task "Why is my Mac slow?", four missions about
+reading the README.
+
+**Nothing deleted.** The cleanup is a two-row preview awaiting authorization.
+
+The leak is **historical, not ongoing**: `tests/conftest.py` forces
+`JARVIS_HOME` to a `tempfile.mkdtemp()` before any import, and
+`jarvis/db/isolation.py::check_home` raises `ProfileIsolationError` when a
+controlled process resolves to the live profile. Verified by attempting it —
+blocked with `JARVIS_TEST_CONTROL=1` against `~/.jarvis-forge`. The Nov-14 task
+predates that guard.
