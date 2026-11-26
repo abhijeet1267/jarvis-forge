@@ -19,22 +19,34 @@ struct MemoryView: View {
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity, alignment: .center)
 
+            // Eight segments do not fit a segmented control at any useful width, so
+            // the picker is a menu. That also fixes the truncation the old comment
+            // complained about at five, and leaves room for future categories.
             Picker("View", selection: $selectedTab) {
-                Text("Memory").tag(MemoryTab.items)
+                Text("Overview").tag(MemoryTab.overview)
+                Text("All memories").tag(MemoryTab.items)
+                Text("Personal").tag(MemoryTab.personal)
                 Text("Procedures").tag(MemoryTab.procedures)
                 Text("Experiences").tag(MemoryTab.experiences)
                 Text("Projects").tag(MemoryTab.projects)
+                Text("Documents").tag(MemoryTab.documents)
                 Text("Activity").tag(MemoryTab.activity)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
+            .labelsHidden()
             .padding(.horizontal, V.Space.gutter)
             .padding(.bottom, V.Space.s)
             .frame(maxWidth: 760, alignment: .leading)
-            // Five segments need more room than two did; at 460 the labels
-            // truncate to initials.
-            .frame(maxWidth: 620)
 
             switch selectedTab {
+            case .overview: MemoryOverview()
+            // "Preferences" is not a stored category. The extractor files a stated
+            // preference under `personal` (jarvis/memory/extract.py: "I prefer X"
+            // -> personal), so a separate tab would be a second door onto the same
+            // rows and would promise a filter the store cannot honour. Personal
+            // facts and preferences live together, which is where they are kept.
+            case .personal: MemoryCategoryList(categories: ["personal"],
+                                               emptyText: "No personal facts or preferences yet. Tell me something about yourself and it will appear here.")
             case .items: MemoryItemsList()
             case .procedures: MemoryCategoryList(categories: ["procedural"],
                                                  emptyText: "No saved procedures yet. Ask me to remember a workflow and it will appear here.")
@@ -44,8 +56,10 @@ struct MemoryView: View {
             // vocabulary.
             case .experiences: MemoryCategoryList(categories: ["mission", "episodic"],
                                                   emptyText: "No experiences recorded yet. Mission outcomes and past events are kept here.")
-            case .projects: MemoryCategoryList(categories: ["project", "document"],
+            case .projects: MemoryCategoryList(categories: ["project"],
                                                emptyText: "No project memories yet. Decisions and specifications recorded for a project appear here.")
+            case .documents: MemoryCategoryList(categories: ["document"],
+                                                emptyText: "No documents recorded yet. Research and reference material kept from conversations appears here.")
             case .activity: MemoryActivityList()
             }
         }
@@ -53,7 +67,7 @@ struct MemoryView: View {
     }
 }
 
-enum MemoryTab { case items, procedures, experiences, projects, activity }
+enum MemoryTab { case overview, personal, items, procedures, experiences, projects, documents, activity }
 
 // MARK: - Memory items
 
@@ -379,7 +393,11 @@ struct MemoryCategoryList: View {
         isLoading = true
         errorMessage = nil
         do {
-            response = try await api.get("/memory", as: APIModels.MemoryResponse.self)
+            // The whole store, not the route's default 50. This list filters by
+            // category on the client, so at the default a category could report
+            // "nothing here" while matching rows sat past the cut — a wrong answer
+            // presented as an empty one.
+            response = try await api.get("/memory?limit=200", as: APIModels.MemoryResponse.self)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -595,6 +613,125 @@ struct MemoryActivityList: View {
         errorMessage = nil
         do {
             response = try await api.get("/memory", as: APIModels.MemoryResponse.self)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+// MARK: - Overview
+
+/// What the store actually holds, in numbers.
+///
+/// Built from the `stats` block `GET /memory` already returns — total, per-scope,
+/// per-category, per-status, project count and pins. It exists because the tab
+/// picker showed five lists and no summary: a person could not tell whether a
+/// memory they asked Vantage to keep had been stored, or how much was there.
+///
+/// This is a read of the real response, not a count derived in the client. When a
+/// fetch fails it says so and offers a retry rather than showing zeroes, because
+/// "0 memories" and "could not ask" are different facts.
+struct MemoryOverview: View {
+    @State private var stats: [String: AnyCodable]?
+    @State private var totalItems = 0
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    private var categories: [String: Int] {
+        guard let raw = stats?["by_category"]?.value as? [String: Any] else { return [:] }
+        return raw.compactMapValues { ($0 as? NSNumber)?.intValue }
+    }
+
+    private var scopes: [String: Int] {
+        (stats ?? [:]).compactMapValues { ($0.value as? NSNumber)?.intValue }
+            .filter { ["session", "long_term", "project", "global"].contains($0.key) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: V.Space.l) {
+                if let error = errorMessage {
+                    ErrorBanner(message: error, retry: { Task { await load() } })
+                }
+                if isLoading && stats == nil {
+                    ProgressView().padding(.top, V.Space.l)
+                } else if let stats {
+                    let total = int(stats["total"])
+                    HStack(spacing: V.Space.l) {
+                        stat("Total", total)
+                        stat("Pinned", int(stats["pinned"]))
+                        stat("Projects", int(stats["projects"]))
+                    }
+                    if !scopes.isEmpty {
+                        section("By scope") {
+                            ForEach(scopes.sorted { $0.key < $1.key }, id: \.key) { key, value in
+                                row(pretty(key), value, of: total)
+                            }
+                        }
+                    }
+                    if !categories.isEmpty {
+                        section("By category") {
+                            ForEach(categories.sorted { $0.value > $1.value }, id: \.key) { key, value in
+                                // The store leaves `category` empty on rows that
+                                // predate classification; naming that plainly beats
+                                // an empty label.
+                                row(key.isEmpty ? "unclassified" : pretty(key), value, of: total)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, V.Space.gutter)
+            .padding(.bottom, V.Space.xl)
+        }
+        .task { await load() }
+    }
+
+    private func int(_ value: AnyCodable?) -> Int {
+        (value?.value as? NSNumber)?.intValue ?? 0
+    }
+
+    private func pretty(_ key: String) -> String {
+        key.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    private func stat(_ label: String, _ value: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(value)").font(V.Font.pageTitle)
+            Text(label).font(V.Font.caption).foregroundStyle(V.textSecondary)
+        }
+        .frame(minWidth: 90, alignment: .leading)
+    }
+
+    private func section<Content: View>(_ title: String,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.xs) {
+            Text(title).font(V.Font.sectionTitle).foregroundStyle(V.textSecondary)
+            content()
+        }
+    }
+
+    private func row(_ label: String, _ value: Int, of total: Int) -> some View {
+        HStack {
+            Text(label).font(V.Font.body)
+            Spacer()
+            Text("\(value)").font(V.Font.body).foregroundStyle(V.textSecondary)
+        }
+        .padding(.vertical, 2)
+        .overlay(alignment: .bottom) { Rectangle().fill(V.border).frame(height: 1) }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let response = try await api.get("/memory", as: APIModels.MemoryResponse.self)
+            stats = response.stats
+            totalItems = response.items?.count ?? 0
         } catch {
             errorMessage = error.localizedDescription
         }
