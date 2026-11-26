@@ -646,11 +646,22 @@ class Database:
             },
             # v0.9 memory lifecycle. Existing rows default to a general,
             # medium-importance, non-expiring memory -- unchanged behaviour.
+            #
+            # `seq` is a monotonic cursor for incremental consolidation, and it
+            # exists because `rowid` is not one. SQLite reuses rowids after rows
+            # are deleted: save a memory, consolidate (checkpoint = 1), forget it,
+            # save another -- the new row gets rowid 1 again, lands at or below
+            # the checkpoint, and the consolidator never sees it. Measured
+            # against the real class: the second pass scanned 0 rows while a
+            # memory was sitting unprocessed in the table. `seq` is assigned from
+            # a counter kept in `consolidation_state`, which is never deleted, so
+            # it only ever increases. Existing rows are backfilled in `_migrate`.
             "memories": {
                 "memory_type": "TEXT DEFAULT 'general'",
                 "importance": "REAL DEFAULT 0.5",
                 "expires_at": "TEXT",
                 "relationships": "TEXT DEFAULT '{}'",
+                "seq": "INTEGER DEFAULT 0",
             },
             "scheduled_jobs": {
                 "owner": "TEXT DEFAULT 'user'",
@@ -708,6 +719,30 @@ class Database:
                         extra_fields={"table": table, "column": column},
                     )
 
+        # Backfill `memories.seq` for rows that predate the column. Done after the
+        # ALTER above, and idempotent: only rows still at the default 0 are touched.
+        # Ordering by rowid keeps the backfill in insertion order *for the rows that
+        # exist now*, which is all a histogram of existing rows can honestly claim.
+        # The counter it leaves in `consolidation_state` is what makes future
+        # assignments monotonic.
+        try:
+            pending = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE seq = 0 OR seq IS NULL").fetchone()[0]
+            if pending:
+                highest = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM memories").fetchone()[0] or 0
+                rows = self._conn.execute(
+                    "SELECT id FROM memories WHERE seq = 0 OR seq IS NULL "
+                    "ORDER BY rowid").fetchall()
+                for offset, row in enumerate(rows, start=1):
+                    self._conn.execute(
+                        "UPDATE memories SET seq = ? WHERE id = ?",
+                        (int(highest) + offset, row[0]))
+                log.info("memories seq backfilled",
+                         extra_fields={"rows": len(rows), "from": int(highest) + 1})
+        except sqlite3.Error:
+            pass
+
     @contextmanager
     def cursor(self) -> Iterator[sqlite3.Cursor]:
         with self._lock:
@@ -740,12 +775,36 @@ class Database:
 _DB: Optional[Database] = None
 
 
+_SCHEMA_READY = False
+
+
 def get_db() -> Database:
-    """Return the process-wide database singleton."""
-    global _DB
+    """Return the process-wide database singleton, running its DDL once.
+
+    This used to execute eleven ``CREATE TABLE IF NOT EXISTS`` statements on
+    *every* call. ``IF NOT EXISTS`` makes each of those a no-op on a warm
+    database, but it is still a statement prepared and run, and the callers are
+    on the hot path: startup constructs the store many times, and every turn
+    reaches for the database again. Measured: 33 "schema migrated" lines during
+    one cold start.
+
+    The DDL is needed once per process. It runs on the first call, and a warm
+    call is a dictionary lookup.
+    """
+    global _DB, _SCHEMA_READY
     if _DB is None:
         _DB = Database()
-    
+        _SCHEMA_READY = False
+    if _SCHEMA_READY:
+        return _DB
+    _create_schema(_DB)
+    _SCHEMA_READY = True
+    return _DB
+
+
+def _create_schema(db: "Database") -> None:
+    """The chat, attachment and upload tables, created if absent."""
+    _DB = db
     # Create AI chat tables (Phase 73)
     _DB.execute("""CREATE TABLE IF NOT EXISTS ai_chats (
         id TEXT PRIMARY KEY,

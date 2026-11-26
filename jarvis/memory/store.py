@@ -202,6 +202,9 @@ class MemoryRecord(MemoryItem):
     last_recalled_at: Optional[datetime] = None
     pinned: bool = False
     retention_policy: str = ""
+    #: Consolidation cursor, assigned on insert by `Consolidator.next_seq()`.
+    #: Never reused, unlike `rowid`.
+    seq: int = 0
 
 
 class MemoryStore:
@@ -340,6 +343,17 @@ class MemoryStore:
             pinned=bool(pinned),
             retention_policy=retention_policy or "",
         )
+        # The consolidation cursor. `rowid` is reused by SQLite after a delete, so
+        # it cannot order "new since last pass" once a memory has been forgotten;
+        # this counter is only ever raised. Best effort like the index below — a
+        # memory must not be lost because the counter could not be read.
+        try:
+            from .consolidate import Consolidator
+
+            item.seq = Consolidator(store=self).next_seq()
+        except Exception as exc:  # pragma: no cover - defensive
+            log.info("memory seq not assigned", extra_fields={"error": str(exc)[:120]})
+
         self.db.execute(
             """
             INSERT INTO memories
@@ -348,8 +362,8 @@ class MemoryStore:
                  importance, expires_at, relationships,
                  category, source_type, source_message_id, conversation_id,
                  summary, supersedes_id, status, last_verified_at,
-                 last_recalled_at, pinned, retention_policy)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 last_recalled_at, pinned, retention_policy, seq)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item.id,
@@ -377,6 +391,7 @@ class MemoryStore:
                 item.last_recalled_at.isoformat() if item.last_recalled_at else None,
                 1 if item.pinned else 0,
                 item.retention_policy,
+                getattr(item, "seq", 0) or 0,
             ),
         )
         if index:

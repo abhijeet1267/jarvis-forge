@@ -49,6 +49,12 @@ log = get_logger("memory.consolidate")
 MEMORIES = "memories"
 CONVERSATIONS = "conversations"
 
+#: The counter key for `memories.seq`. A third row in the same table, but it is a
+#: *counter*, not a checkpoint: it is only ever raised, and it is what makes a new
+#: memory's sequence value unique even after the row that used the previous one was
+#: deleted. `rowid` cannot do that — see `next_seq`.
+SEQ_COUNTER = "memories_seq"
+
 #: Methods that will not be regenerated once done.
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -159,6 +165,33 @@ class Consolidator:
             "last_rowid = excluded.last_rowid, updated_at = excluded.updated_at",
             (collection, int(rowid), _now()))
 
+    def next_seq(self) -> int:
+        """The next value of the never-reused memory sequence.
+
+        `memories.rowid` cannot serve as the consolidation cursor: SQLite reuses a
+        freed rowid, so save → consolidate → forget → save gives the new memory a
+        rowid at or below the recorded checkpoint and the pass skips it. Measured
+        against this class before the change: the second pass scanned 0 rows with
+        an unprocessed memory in the table.
+
+        The counter lives in `consolidation_state` under its own key and is only
+        ever raised, so a value handed out here is never handed out again even
+        after the row using it is deleted.
+        """
+        key = SEQ_COUNTER
+        self.db.execute(
+            "INSERT OR IGNORE INTO consolidation_state (collection, last_rowid, updated_at) "
+            "VALUES (?, 0, ?)", (key, _now()))
+        self.db.execute(
+            "UPDATE consolidation_state SET last_rowid = last_rowid + 1, updated_at = ? "
+            "WHERE collection = ?", (_now(), key))
+        rows = self.db.query(
+            "SELECT last_rowid FROM consolidation_state WHERE collection = ?", (key,))
+        try:
+            return int(rows[0]["last_rowid"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return 0
+
     # -- memories ----------------------------------------------------------
 
     def consolidate_memories(self, report: ConsolidationReport, limit: int = 500) -> None:
@@ -170,7 +203,7 @@ class Consolidator:
         """
         start = self.checkpoint(MEMORIES)
         rows = self.db.query(
-            "SELECT rowid, * FROM memories WHERE rowid > ? ORDER BY rowid LIMIT ?",
+            "SELECT seq, * FROM memories WHERE seq > ? ORDER BY seq LIMIT ?",
             (start, limit))
         if not rows:
             return
@@ -179,14 +212,14 @@ class Consolidator:
         # Existing rows are needed to recognise a *new* duplicate of an *old*
         # record, but only their id/text — not a full load of every row.
         for row in self.db.query(
-                "SELECT id, content FROM memories WHERE rowid <= ? ORDER BY rowid", (start,)):
+                "SELECT id, content FROM memories WHERE seq <= ? ORDER BY seq", (start,)):
             key = _normalise(row["content"])
             if key:
                 seen.setdefault(key, row["id"])
 
         highest = start
         for row in rows:
-            highest = max(highest, int(row["rowid"]))
+            highest = max(highest, int(row["seq"] or 0))
             report.memories_scanned += 1
             text = str(row["content"] or "")
             key = _normalise(text)
@@ -219,8 +252,8 @@ class Consolidator:
             return
         rows = self.db.query(
             "SELECT id, project_id, category FROM memories "
-            "WHERE rowid > ? AND project_id != '' AND project_id IS NOT NULL "
-            "ORDER BY rowid LIMIT ?", (start - limit if start > limit else 0, limit))
+            "WHERE seq > ? AND project_id != '' AND project_id IS NOT NULL "
+            "ORDER BY seq LIMIT ?", (start - limit if start > limit else 0, limit))
         groups: Dict[tuple, List[str]] = {}
         for row in rows:
             key = (str(row["project_id"] or ""), str(row["category"] or ""))
