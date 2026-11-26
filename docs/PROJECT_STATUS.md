@@ -5500,3 +5500,18 @@ I first reported this as a thin record ("a mission -> Ran, but nothing was
 independently verified") — that was my fake fixture having no `request` or
 `scope`, not the builder. Recorded because the same mistake appeared three times
 this session: reading a defect into code that was already right.
+
+### Streaming concurrency and conversation isolation (§20)
+
+Two streams started simultaneously against the isolated backend on different
+sessions:
+
+| | session | reply | deltas == final |
+| --- | --- | --- | --- |
+| A ("name three planets") | `SESS-ALPHA` | Mercury / Venus / Earth | true |
+| B ("name three colours") | `SESS-BETA` | Red / Blue / Green | true |
+
+Content check: A contains planet words and no colour words; B the converse.
+Sessions distinct and each stream's assembled deltas equal its own persisted
+reply — so a stream is bound to its request identity, not to whichever
+conversation is currently selected.
