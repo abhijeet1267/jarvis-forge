@@ -39,7 +39,14 @@ def collected() -> int:
 
 
 def module_count() -> int:
-    return len(list((REPO / "tests").glob("*.py")))
+    """Modules that actually hold tests.
+
+    `test_*.py`, not `*.py`. `tests/` also holds `conftest.py`, `envcaps.py` and
+    `isolated_server.py` — support code with no tests in them. Counting those
+    made this script write a number three higher than the one the README guard
+    checks, so running the sync produced a README the suite then failed.
+    """
+    return len(list((REPO / "tests").glob("test_*.py")))
 
 
 def jarvis_module_count() -> int:
