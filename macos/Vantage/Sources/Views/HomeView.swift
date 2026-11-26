@@ -32,6 +32,9 @@ struct HomeView: View {
     @State private var pendingCount: Int = 0
     /// Everything that needs a person right now (`/attention`).
     @State private var attention: [APIModels.AttentionItem] = []
+    /// The newest conversation, for the "continue" affordance. Optional: absent
+    /// means there is genuinely nothing to resume, and the section is not drawn.
+    @State private var recentConversation: APIModels.ConversationSummary?
     @State private var isLoading = true
     @State private var errorMessage: String?
     /// Per-section fetch failures (R3.3). Keyed by section ("providers",
@@ -102,6 +105,52 @@ struct HomeView: View {
                 PageHeader(title: greeting, subtitle: "What would you like Vantage to do?")
 
                 launchPad
+
+                // Where the conversation left off. The backend has listed
+                // conversations for a long time and Home never showed one, so the
+                // only way back into yesterday's thread was to open Command Centre
+                // and find it again. This is the "continue" affordance, and it is
+                // absent rather than empty when there is nothing to continue —
+                // a heading over an empty box reads as a broken section.
+                if let recent = recentConversation {
+                    SectionHeader("Continue where you left off")
+                    Button {
+                        CommandCenterView.pendingConversationID = recent.id
+                        AppNavigation.shared.go(.command)
+                    } label: {
+                        HStack(alignment: .top, spacing: V.Space.s) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 12, weight: .light))
+                                .foregroundStyle(V.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(recent.title?.isEmpty == false ? recent.title! : "Conversation")
+                                    .font(V.Font.label)
+                                    .foregroundStyle(V.text)
+                                    .lineLimit(1)
+                                if let preview = recent.preview, !preview.isEmpty {
+                                    Text(preview)
+                                        .font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if let when = recent.last_activity {
+                                Text(ConversationSidebar.shortDate(when))
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textTertiary)
+                            }
+                        }
+                        .padding(V.Space.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(V.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
+                            .stroke(V.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Continue the last conversation")
+                }
 
                 if let error = errorMessage {
                     ErrorBanner(message: error) { Task { await loadAll() } }
@@ -333,8 +382,29 @@ struct HomeView: View {
         async let tsk: () = loadTasks()
         async let pend: () = loadPending()
         async let att: () = loadAttention()
-        _ = await (provs, devs, tsk, pend, att)
+        async let recent: () = loadRecentConversation()
+        _ = await (provs, devs, tsk, pend, att, recent)
         isLoading = false
+    }
+
+    /// The newest conversation, so Home can offer to continue it.
+    ///
+    /// Its own load rather than part of `loadAll`'s blocking path: a conversation
+    /// list that is slow must not hold up the status row. Failure leaves the
+    /// section absent, which is the same state as "nothing to resume" — the
+    /// heading is not drawn either way, and no error banner is raised for an
+    /// optional convenience.
+    private func loadRecentConversation() async {
+        // GET /conversations returns a bare array, not an object wrapping one —
+        // read from the route rather than assumed.
+        do {
+            let rows = try await APIClient.shared.get(
+                "/conversations?limit=1&include_archived=false",
+                as: [APIModels.ConversationSummary].self)
+            recentConversation = rows.first
+        } catch {
+            recentConversation = nil
+        }
     }
 
     private func loadAttention() async {
