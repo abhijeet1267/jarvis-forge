@@ -60,6 +60,15 @@ class MemoryBody(BaseModel):
     #: before adding: the field was ignored, and a memory posted with
     #: source="assistant" came back as "user".
     source: str = "user"
+    #: One of the store's categories, or empty for "not categorised".
+    #:
+    #: Without it a memory created through this route stored `category = ''`, so it
+    #: appeared under no category tab in the Memory Centre while the tabs filtered
+    #: by category on the server. Found by writing three personal memories through
+    #: the packaged backend and asking for `category=personal`, which returned none.
+    #: The value is validated by the store (`_norm_category`), not here, so this
+    #: cannot invent a category the store does not know.
+    category: str = ""
 
     @field_validator("content")
     @classmethod

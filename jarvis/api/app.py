@@ -2597,8 +2597,14 @@ async def add_memory(body: MemoryBody, _: None = Protected) -> Dict[str, Any]:
             detail=f"Unknown memory scope {body.scope!r}. Use one of: {valid}.",
         )
     project_id = core.graph.get_or_create_project(body.project) if body.project else None
-    item = core.memory.remember(body.content, scope=scope, project_id=project_id,
-                                source=body.source or "user")
+    try:
+        item = core.memory.remember(body.content, scope=scope, project_id=project_id,
+                                    source=body.source or "user",
+                                    category=body.category or "")
+    except ValueError as exc:
+        # The store rejects an unknown category. Answering 200 with the memory
+        # stored uncategorised would file it somewhere the caller did not ask for.
+        raise HTTPException(status_code=422, detail=str(exc))
     return item.model_dump(mode="json")
 
 
