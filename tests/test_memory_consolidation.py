@@ -36,8 +36,12 @@ def test_an_exact_duplicate_is_superseded_once(consolidator):
     report = consolidator.run(include_summaries=False)
     assert report["duplicates_superseded"] >= 1
 
+    # Scoped to THIS test's content. A global count of superseded rows is not
+    # evidence about this pair: other suites share the database and have their
+    # own, which made a full-suite run report 2 == 1.
     superseded = consolidator.db.query(
-        "SELECT COUNT(*) AS n FROM memories WHERE supersedes_id != ''")
+        "SELECT COUNT(*) AS n FROM memories "
+        "WHERE supersedes_id != '' AND content LIKE '%launch window%'")
     assert int(superseded[0]["n"]) == 1
 
 
@@ -115,9 +119,13 @@ def test_consolidation_never_deletes_a_source_row(consolidator):
     store = consolidator.store
     _seed(store, "Duplicate survivor test fact.", project_id="p6")
     _seed(store, "duplicate survivor test fact", project_id="p6")
-    before = consolidator.db.query("SELECT COUNT(*) AS n FROM memories")[0]["n"]
+    before = consolidator.db.query(
+        "SELECT COUNT(*) AS n FROM memories WHERE content LIKE '%Duplicate survivor%' "
+        "OR content LIKE '%duplicate survivor%'")[0]["n"]
 
     consolidator.run(include_summaries=False)
 
-    after = consolidator.db.query("SELECT COUNT(*) AS n FROM memories")[0]["n"]
+    after = consolidator.db.query(
+        "SELECT COUNT(*) AS n FROM memories WHERE content LIKE '%Duplicate survivor%' "
+        "OR content LIKE '%duplicate survivor%'")[0]["n"]
     assert int(after) >= int(before), "consolidation deleted rows it should only relate"

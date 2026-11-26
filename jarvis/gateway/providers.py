@@ -627,12 +627,26 @@ class OpenAIProvider(AIProvider):
                 # `_egress_refusal` is enforced inside `urlopen`'s caller path by
                 # the same rule the non-streaming read uses; assert it here too so
                 # a streaming turn cannot reach a destination a normal turn refuses.
-                from ..net import _egress_refusal  # local: avoids a cycle at import
+                #
+                # The deadline is enforced the same way (`remaining_budget`): a
+                # stream is one model turn, so it lives inside the same
+                # sentence-level budget as any other read. A stream that
+                # outlived the budget would be the one unbounded wait in the
+                # codebase — which `test_phase34`'s ratchet caught.
+                from ..net import DeadlineExceeded, _egress_refusal, remaining_budget
                 refusal = _egress_refusal(request)
                 if refusal is not None:
                     loop.call_soon_threadsafe(queue.put_nowait, refusal)
                     return
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                allowed = min(float(timeout), remaining_budget())
+                if allowed <= 0:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait,
+                        DeadlineExceeded(float(timeout), "the sentence's network budget "
+                                         "was already spent before the stream started"))
+                    return
+                with urllib.request.urlopen(  # noqa: S310 - scheme vetted by _egress_refusal
+                        request, timeout=allowed) as response:
                     for raw_line in response:
                         if stop.is_set():
                             break

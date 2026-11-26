@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 import os
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -179,22 +182,47 @@ def test_voice_command_validation(client: TestClient) -> None:
 # Streaming (section 3)
 # ---------------------------------------------------------------------------
 def test_command_stream_emits_staged_events(client: TestClient) -> None:
+    """A tool-backed turn streams status and a final frame, and no tokens.
+
+    This used to assert `event: token` for "what time is it". That held while the
+    endpoint split a *finished* reply into word-sized chunks — simulated
+    generation. Real streaming (2026-11-26) emits `token` frames only from a
+    provider, and a clock reading has no tokens: it is one deterministic answer.
+    Asserting tokens here would demand that the endpoint fake them again.
+    """
     response = client.get("/command/stream", params={"text": "what time is it"})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
 
     body = response.text
     assert "event: status" in body
-    assert "event: token" in body
     assert "event: done" in body
     # The final frame must carry the complete reply.
     assert '"intent": "time"' in body or '"intent":"time"' in body
+    # And no invented tokens for a deterministic answer.
+    assert "event: token" not in body, (
+        "a non-model turn must not emit token frames; that is simulated streaming")
 
 
 def test_command_stream_reports_actions(client: TestClient) -> None:
+    """A tool-backed turn reports its actions, now inside the final frame.
+
+    This used to assert a standalone `event: action` frame. Real streaming emits
+    `action` frames only while a stream is in flight; a deterministic turn is
+    carried by one `final` frame, and its actions travel in that payload so a
+    client has the complete result in the frame it persists. The assertion is
+    therefore about *where* the action is reported, not whether it is — and the
+    action must still be named.
+    """
     response = client.get("/command/stream", params={"text": "what is my battery"})
-    assert "event: action" in response.text
-    assert "get_battery_status" in response.text
+    body = response.text
+    assert "event: done" in body
+    m = re.search(r"event: done\ndata: (\{.*\})", body, re.S)
+    assert m, f"no final frame in the stream: {body[:200]!r}"
+    final = json.loads(m.group(1))
+    tools = [a.get("tool") for a in (final.get("actions") or [])]
+    assert "get_battery_status" in tools, (
+        f"the action was not reported in the final frame: {tools}")
 
 
 # ---------------------------------------------------------------------------
