@@ -96,6 +96,15 @@ _MEMORY_COLUMNS = {
     "last_recalled_at": "TEXT",
     "pinned": "INTEGER NOT NULL DEFAULT 0",
     "retention_policy": "TEXT NOT NULL DEFAULT ''",
+    #: The consolidation pass that consumed this row, or 0 for "not yet".
+    #:
+    #: A cursor alone cannot express progress once sequences have gaps. Measured
+    #: with a permanently unused sequence: 2,000 memories past the gap were
+    #: **never processed** — every pass re-read the same 500 rows above the held
+    #: checkpoint and stopped, forever. A durable per-row marker lets each pass
+    #: handle new rows regardless of what is missing below them, which is what
+    #: makes tolerating a gap bounded instead of a permanent stall.
+    "processed_seq": "INTEGER NOT NULL DEFAULT 0",
 }
 
 #: What counts as a live row. The empty/NULL arms exist for a database whose

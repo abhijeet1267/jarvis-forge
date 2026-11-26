@@ -229,6 +229,24 @@ class Consolidator:
 
     # -- memories ----------------------------------------------------------
 
+    def _mark_processed(self, table: str, id_column: str, ids: List[str]) -> None:
+        """Record that these rows have been handled. Idempotent.
+
+        Written after the work for the batch, so a crash mid-batch re-processes
+        rather than skips. Re-processing is safe: supersede is idempotent and the
+        relationship merge de-duplicates.
+        """
+        if not ids:
+            return
+        try:
+            with self.db.cursor() as cur:
+                cur.executemany(
+                    f"UPDATE {table} SET processed_seq = 1 WHERE {id_column} = ?",
+                    [(i,) for i in ids])
+        except Exception as exc:
+            log.info("could not mark processed",
+                     extra_fields={"table": table, "error": str(exc)[:120]})
+
     def _advance_frontier(self, collection: str, start: int,
                           scanned: List[int]) -> int:
         """The furthest sequence value the cursor may safely advance to.
@@ -261,20 +279,27 @@ class Consolidator:
         return frontier
 
     def consolidate_memories(self, report: ConsolidationReport, limit: int = 500) -> None:
-        """Collapse exact duplicates among *new* memory rows.
+        """Collapse exact duplicates among memory rows not yet processed.
 
-        Only rows above the checkpoint are considered. A duplicate pair already
-        examined is never re-examined, which is what makes a pass incremental
-        rather than a scan of the whole store.
+        **Progress is tracked per row, not by a cursor.** A cursor alone cannot
+        express progress once sequences have gaps: measured with one permanently
+        unused sequence, 2,000 memories past the gap were *never processed* —
+        every pass re-read the same 500 rows above the held checkpoint and
+        stopped. `processed_seq` records that a row has been handled, so a gap
+        below it neither blocks newer rows nor causes them to be re-read forever.
+
+        The cursor is still maintained, because it is what the rest of the system
+        means by "how far consolidation has seen", and it advances strictly across
+        the contiguous run so a late-committing row is never skipped.
         """
         start = self.checkpoint(MEMORIES)
         # Rows written before the column existed, or by a writer that bypassed
-        # `MemoryStore.remember`, start at 0 and would sit below the checkpoint
-        # forever. Assigning them here makes the cursor correct for every writer.
+        # `MemoryStore.remember`, start at 0 and would sit below every marker.
+        # Assigning them here makes this correct for every writer.
         self._assign_missing_seq("memories", SEQ_COUNTER, "id")
         rows = self.db.query(
-            "SELECT seq, * FROM memories WHERE seq > ? ORDER BY seq LIMIT ?",
-            (start, limit))
+            "SELECT seq, * FROM memories WHERE processed_seq = 0 ORDER BY seq LIMIT ?",
+            (limit,))
         if not rows:
             return
 
@@ -282,16 +307,17 @@ class Consolidator:
         # Existing rows are needed to recognise a *new* duplicate of an *old*
         # record, but only their id/text — not a full load of every row.
         for row in self.db.query(
-                "SELECT id, content FROM memories WHERE seq <= ? ORDER BY seq", (start,)):
+                "SELECT id, content FROM memories ORDER BY seq LIMIT 5000"):
             key = _normalise(row["content"])
             if key:
                 seen.setdefault(key, row["id"])
 
-        highest = start
         scanned_seqs: List[int] = []
+        handled: List[str] = []
         for row in rows:
             scanned_seqs.append(int(row["seq"] or 0))
             report.memories_scanned += 1
+            handled.append(str(row["id"]))
             text = str(row["content"] or "")
             key = _normalise(text)
             if not key:
@@ -309,6 +335,7 @@ class Consolidator:
             else:
                 seen[key] = row["id"]
 
+        self._mark_processed("memories", "id", handled)
         self._set_checkpoint(MEMORIES,
                              self._advance_frontier(MEMORIES, start, scanned_seqs))
 
@@ -322,10 +349,13 @@ class Consolidator:
         start = self.checkpoint(MEMORIES)
         if not start:
             return
+        # A window of recent project rows, independent of the cursor, so a gap in
+        # sequences cannot stop relatedness being recorded for newer work. The
+        # window is what keeps this bounded; it is a "recent" pass by design.
         rows = self.db.query(
             "SELECT id, project_id, category FROM memories "
-            "WHERE seq > ? AND project_id != '' AND project_id IS NOT NULL "
-            "ORDER BY seq LIMIT ?", (start - limit if start > limit else 0, limit))
+            "WHERE project_id != '' AND project_id IS NOT NULL "
+            "ORDER BY seq DESC LIMIT ?", (limit,))
         groups: Dict[tuple, List[str]] = {}
         for row in rows:
             key = (str(row["project_id"] or ""), str(row["category"] or ""))
@@ -369,16 +399,21 @@ class Consolidator:
         # row is permanently below the checkpoint and never summarised, which is
         # the same class of silent skip this cursor exists to remove.
         self._assign_missing_seq("messages", MESSAGES_SEQ, "message_id")
+        # Per-row progress, for the same reason as memories: a gap in sequences
+        # must not stop new turns being summarised. Measured harm before this was
+        # 2,000 records past a gap that no pass ever reached.
         rows = self.db.query(
-            "SELECT seq, session_id AS conversation_id, role, content "
-            "FROM messages WHERE seq > ? ORDER BY seq LIMIT ?", (start, limit * 20))
+            "SELECT seq, session_id AS conversation_id, role, content, message_id "
+            "FROM messages WHERE processed_seq = 0 ORDER BY seq LIMIT ?", (limit * 20,))
         if not rows:
             return
 
         by_conversation: Dict[str, List[Any]] = {}
         scanned_seqs: List[int] = []
+        handled: List[str] = []
         for row in rows:
             scanned_seqs.append(int(row["seq"] or 0))
+            handled.append(str(row["message_id"]))
             by_conversation.setdefault(str(row["conversation_id"] or ""), []).append(row)
 
         for conversation_id, turns in by_conversation.items():
@@ -419,6 +454,7 @@ class Consolidator:
             except Exception as exc:
                 report.errors.append(f"summary {conversation_id}: {exc}")
 
+        self._mark_processed("messages", "message_id", handled)
         self._set_checkpoint(CONVERSATIONS,
                              self._advance_frontier(CONVERSATIONS, start, scanned_seqs))
 

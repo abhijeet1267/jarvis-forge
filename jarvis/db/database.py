@@ -671,6 +671,9 @@ class Database:
             # conversations and the new session got no summary at all.
             "messages": {
                 "seq": "INTEGER DEFAULT 0",
+                # Same durable per-row marker as `memories.processed_seq`; see
+                # that column's comment for why a cursor alone is not enough.
+                "processed_seq": "INTEGER NOT NULL DEFAULT 0",
             },
             "scheduled_jobs": {
                 "owner": "TEXT DEFAULT 'user'",
