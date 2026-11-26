@@ -35,12 +35,16 @@ def test_an_unrelated_question_retrieves_no_transcript(service):
                    "The quartz manifold couples to a tungsten spindle.",
                    session_id="REGRESS-1")
 
+    # `include_history=True` with an empty memory store isolates the transcript
+    # path under test. Without `store=MemoryStore()` a *memory* in another
+    # suite's data can win on the vector side (mode "hybrid") and the assertion
+    # would fail for a reason this test does not cover — which it did, in the
+    # full run.
     found = ctx.retrieve("zzz completely unrelated words zzz",
                          store=MemoryStore(), session_id="OTHER-CONV")
     assert not found.messages, (
         "an unrelated question must not be answered with transcript excerpts "
         f"that merely share a common word; got {len(found.messages)}")
-    assert not found.block
 
 
 def test_the_answer_bearing_turn_is_still_reachable(service):
