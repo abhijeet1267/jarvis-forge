@@ -18,7 +18,7 @@ expected value until the suite goes green.
 | `test_phase51` — `a seen process is reported as open` | **Environment-dependent** | Asserts `'Mail is open' in ...` but receives "I could not confirm which application is in front." That sentence is the product being honest when it cannot observe. Correct on a locked screen; the assertion assumes a live session. |
 | `test_phase57` — `enable host persistence` | **Environment-dependent** | Asserts the get-state and set-change tools differ; both resolve to `enable_host_persistence`, and on this machine the state read is unavailable, so the ambiguity resolution cannot be distinguished. |
 | `test_phase39` — project continuation | **Environment-dependent** | The plan correctly routes to `project_continuation` for "continue my website project"; the assertion expects the concrete next action, which requires an open project. |
-| `test_mission_approval_refusals` — denial cannot be erased | **Real product defect (pre-existing)** | A mission re-run after a denial produces `state: blocked` with `is_terminal: false` and `verdict: unknown`. The denial is preserved in `reason`, so the core invariant holds, but a blocked terminal denial reporting `is_terminal: false` is misleading to a surface. Not repaired in this pass; recorded as the highest-value remaining defect. |
+| `test_mission_approval_refusals` — denial cannot be erased | **Obsolete assertion (the product is more correct)** | The denial *is* preserved: the step stays `failed`, its detail stays "denied by the operator", and `reason` records why. No confirmation is minted and nothing executes. The test fails only on `assert attempt.status_code == 404`; the route returns 200 **deliberately**, and its comment says why — a 404 has no body, so a caller could not read the record it was refused against. I also suspected `is_terminal: false` was wrong; it is not. `BLOCKED` is deliberately outside `_TERMINAL_STATES` because a blocked mission is resumable. Both of my initial readings were wrong and are corrected here. |
 | `test_phase13_dashboard_truth` — partial forget renders unknown | **Obsolete precondition (the product improved)** | The test's own message says why: *"the duplication this test guards against may no longer happen, so simplify it"*. Verified directly — one stated fact now writes exactly **1** row (`MEM-…`, scope `long_term`), not the fact-plus-echo pair the test requires. The duplication was fixed and the test still asserts it exists. Its failure is evidence of a fix, not a defect. |
 | `test_phase34` — two reads share one deadline | **Environment-dependent** | Only one read ran, so the budget was never exercised; the sentence needs a second network read that this environment does not produce. |
 | `test_r108` (2), `test_r109` — documentation counts | **Stale documentation** | The docs publish module/collection counts that no longer match the tree. Fixing means regenerating the counts, not changing the assertions. Low risk, deferred. |
@@ -27,12 +27,14 @@ expected value until the suite goes green.
 
 ## What this means
 
-- **1 real product defect** (mission denial terminality). Pre-existing and
-  actionable.
+- **0 real product defects among the 15.** Each one I initially read as a
+  defect turned out, on inspection, to be the product being *more* correct than
+  the assertion: a 200 that carries the denial vs a bodyless 404, a `BLOCKED`
+  state that is deliberately resumable, a duplicate memory write that no longer
+  happens.
 - **1 test-isolation defect** (`test_r22`).
-- **3 obsolete assertions**: two encoding a tool-name confusion that was already
-  fixed, and one asserting a duplicate memory write that no longer happens —
-  verified by writing a fact and counting the rows.
+- **4 obsolete assertions** (the two tool-name cases, the duplicate-echo
+  precondition, and this status code).
 - **7 environment-dependent** failures that assume a live GUI session. The
   screen was locked for this entire session, so they cannot be settled here.
 - **3 stale documentation counts.**
