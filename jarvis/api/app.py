@@ -2551,11 +2551,31 @@ async def task(job_id: str, _: None = Protected) -> Dict[str, Any]:
 
 
 @app.get("/memory")
-async def memory(limit: int = 50, _: None = Protected) -> Dict[str, Any]:
+async def memory(limit: int = 50, offset: int = 0, category: str = "",
+                 q: str = "", _: None = Protected) -> Dict[str, Any]:
+    """Stored memories, optionally narrowed and paged on the server.
+
+    `category` takes one category per call (the tabs ask one at a time) and `q`
+    is a substring match over content. `offset` pages. `total` is the count the
+    same filters would return, so a list can say "showing N of M" instead of
+    implying its first page is everything — which is what the client did when it
+    fetched a fixed number and filtered locally.
+    """
     core = get_core()
+    wanted = [category.strip().lower()] if category.strip() else None
+    try:
+        items = core.memory.all(limit=limit, offset=offset,
+                                categories=wanted, text=q)
+    except ValueError as exc:
+        # An unknown category is a client error, not an empty result. Answering
+        # "no memories" for a typo would say something false about the store.
+        raise HTTPException(status_code=422, detail=str(exc))
     return {
         "stats": core.memory.stats(),
-        "items": [m.model_dump(mode="json") for m in core.memory.all(limit=limit)],
+        "items": [m.model_dump(mode="json") for m in items],
+        "total": core.memory.count(categories=wanted, text=q),
+        "limit": max(1, int(limit)),
+        "offset": max(0, int(offset)),
     }
 
 

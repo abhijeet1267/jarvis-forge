@@ -19,7 +19,7 @@ import math
 import re
 import weakref
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from datetime import datetime
 
@@ -646,7 +646,19 @@ class MemoryStore:
         project_id: Optional[str] = None,
         limit: int = 200,
         include_inactive: bool = False,
+        categories: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        text: str = "",
     ) -> List[MemoryRecord]:
+        """Stored memories, newest first, optionally narrowed.
+
+        ``categories``, ``offset`` and ``text`` exist so a category tab or a search
+        box can page through a large store on the server. Filtering in the client
+        meant every screen loaded the whole table and then hid most of it: at the
+        old default of 50, a category could report "nothing here" while its rows
+        sat past the cut, and a store with thousands of memories was never
+        browsable at all.
+        """
         sql = "SELECT * FROM memories WHERE 1=1"
         params: List[Any] = []
         if not include_inactive:
@@ -657,9 +669,59 @@ class MemoryStore:
         if project_id:
             sql += " AND project_id = ?"
             params.append(project_id)
-        sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
+        if categories is not None:
+            # An explicitly empty list means "no category qualifies" — returning
+            # everything would answer a narrower question than was asked.
+            wanted = [_norm_category(c) if c else "" for c in categories]
+            if not wanted:
+                return []
+            sql += f" AND category IN ({','.join('?' for _ in wanted)})"
+            params.extend(wanted)
+        if text.strip():
+            sql += " AND content LIKE ?"
+            params.append(f"%{text.strip()}%")
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+        params.extend([max(1, int(limit)), max(0, int(offset))])
         return [self._row_to_item(r) for r in self.db.query(sql, tuple(params))]
+
+    def count(
+        self,
+        scope: Optional[MemoryScope] = None,
+        project_id: Optional[str] = None,
+        include_inactive: bool = False,
+        categories: Optional[Sequence[str]] = None,
+        text: str = "",
+    ) -> int:
+        """How many rows the same filters as :meth:`all` would return in total.
+
+        Separate from `all` because a paged list needs the *total* to say "showing
+        50 of 900". `stats()` gives per-category totals for an overview, but not
+        for an arbitrary filter.
+        """
+        sql = "SELECT COUNT(*) AS n FROM memories WHERE 1=1"
+        params: List[Any] = []
+        if not include_inactive:
+            sql += " AND " + _ACTIVE_SQL
+        if scope:
+            sql += " AND scope = ?"
+            params.append(scope.value)
+        if project_id:
+            sql += " AND project_id = ?"
+            params.append(project_id)
+        if categories is not None:
+            wanted = [_norm_category(c) if c else "" for c in categories]
+            if not wanted:
+                return 0
+            sql += f" AND category IN ({','.join('?' for _ in wanted)})"
+            params.extend(wanted)
+        if text.strip():
+            sql += " AND content LIKE ?"
+            params.append(f"%{text.strip()}%")
+        try:
+            rows = self.db.query(sql, tuple(params))
+            return int(rows[0]["n"] or 0)
+        except Exception:
+            return 0
 
     def in_window(
         self,

@@ -586,6 +586,12 @@ enum APIModels {
     struct MemoryResponse: Codable {
         let stats: [String: AnyCodable]?
         let items: [MemoryItem]?
+        /// Total the same filters would return, and the page that was served.
+        /// Optional because an older backend answers without them; the list then
+        /// falls back to "all items fetched" rather than inventing a total.
+        let total: Int?
+        let limit: Int?
+        let offset: Int?
     }
 
     struct CreateMemoryRequest: Codable {

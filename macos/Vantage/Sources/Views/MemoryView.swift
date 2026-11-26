@@ -311,42 +311,82 @@ struct ProjectsList: View {
 }
 // MARK: - Category lists (procedures, experiences)
 
-/// Memories of one category, with provenance shown on each row.
+/// Memories of one category, paged and filtered by the server.
 ///
 /// The category is a filter, not a separate store: a procedure is a memory whose
 /// `category` is `procedural`, so this view and the main list read the same
 /// records through the same endpoint. Two stores would let the same fact live in
 /// both and drift.
+///
+/// The filter runs on the server. Doing it here meant fetching the whole table
+/// and hiding most of it: a fixed page size could report "nothing here" while
+/// matching rows sat past the cut, and a category with thousands of records was
+/// never browsable. `total` from the response is what makes "showing 50 of 900"
+/// truthful, and paging is a plain offset because the server orders by
+/// `created_at DESC, rowid DESC`.
 struct MemoryCategoryList: View {
     /// Which stored categories this tab shows. More than one where two
     /// categories describe the same area to a person ("mission" outcomes and
     /// "episodic" events are both experiences) -- the storage vocabulary stays
-    /// separate from the tab's name.
+    /// separate from the tab's name. More than one is fetched as separate pages
+    /// and merged, because the endpoint takes one category per call.
     let categories: [String]
     let emptyText: String
 
-    @State private var response: APIModels.MemoryResponse?
+    @State private var items: [APIModels.MemoryItem] = []
+    @State private var total = 0
     @State private var isLoading = true
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
     @State private var selected: APIModels.MemoryItem?
+    @State private var searchText = ""
+    @State private var searchTask: Task<Void, Never>?
 
     private let api = APIClient.shared
+    private let pageSize = 50
+
+    private var hasMore: Bool { items.count < total }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: V.Space.s) {
+                HStack(spacing: V.Space.s) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(V.textTertiary)
+                        .font(.system(size: 11))
+                    TextField("Search this category", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(V.Font.body)
+                        .onChange(of: searchText) { _ in scheduleSearch() }
+                    if !searchText.isEmpty {
+                        Button { searchText = ""; scheduleSearch() } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(V.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(V.Space.s)
+                .background(V.surfaceAlt)
+                .clipShape(RoundedRectangle(cornerRadius: V.Radius.control))
+
                 if let error = errorMessage {
-                    ErrorBanner(message: error, retry: { Task { await load() } })
+                    ErrorBanner(message: error, retry: { Task { await reload() } })
                 }
 
-                if isLoading && response == nil {
+                if isLoading && items.isEmpty {
                     ProgressView().padding(.top, V.Space.l)
-                } else if let items = filtered, items.isEmpty {
-                    Text(emptyText)
+                } else if items.isEmpty {
+                    // Distinguishes "this category has nothing" from "your search
+                    // matched nothing"; they are different facts and the same
+                    // sentence for both reads as a bug in the store.
+                    Text(searchText.isEmpty
+                         ? emptyText
+                         : "No memory in this category matches \u{201C}\(searchText)\u{201D}.")
                         .font(.callout)
                         .foregroundStyle(V.textSecondary)
                         .padding(.top, V.Space.m)
-                } else if let items = filtered {
+                } else {
                     ForEach(items) { item in
                         Button { selected = item } label: {
                             MemoryRowWithProvenance(item: item)
@@ -354,6 +394,19 @@ struct MemoryCategoryList: View {
                         .buttonStyle(.plain)
                         Divider().opacity(0.3)
                     }
+                    HStack {
+                        Text("Showing \(items.count) of \(total)")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textTertiary)
+                        Spacer()
+                        if hasMore {
+                            Button(isLoadingMore ? "Loading..." : "Load more") {
+                                Task { await load(reset: false) }
+                            }
+                            .disabled(isLoadingMore)
+                        }
+                    }
+                    .padding(.vertical, V.Space.s)
                 }
             }
             .padding(.horizontal, V.Space.gutter)
@@ -361,20 +414,70 @@ struct MemoryCategoryList: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .task { await load() }
-        .refreshable { await load() }
+        .task { await reload() }
+        .refreshable { await reload() }
         .sheet(item: $selected) { item in
             MemoryDetailSheet(item: item)
         }
+        .onDisappear { searchTask?.cancel() }
     }
 
-    /// Category filtering happens here because `/memory` returns every record;
-    /// a server-side filter would be a second contract to keep in step for a
-    /// list this size.
-    private var filtered: [APIModels.MemoryItem]? {
-        guard let items = response?.items else { return nil }
-        let wanted = Set(categories)
-        return items.filter { wanted.contains($0.category ?? "") }
+    /// Debounced and cancellable: a keystroke must not start a request that lands
+    /// after the next one and replaces newer results with older ones.
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        let term = searchText
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+            await load(reset: true, term: term)
+        }
+    }
+
+    private func reload() async {
+        await load(reset: true, term: searchText)
+    }
+
+    private func load(reset: Bool, term: String? = nil) async {
+        if reset {
+            isLoading = true
+        } else {
+            isLoadingMore = true
+        }
+        if reset { errorMessage = nil }
+        let offset = reset ? 0 : items.count
+        var fetched: [APIModels.MemoryItem] = []
+        var counted = 0
+        do {
+            for category in categories {
+                var comps = URLComponents()
+                comps.queryItems = [
+                    URLQueryItem(name: "limit", value: "\(pageSize)"),
+                    URLQueryItem(name: "offset", value: "\(offset)"),
+                    URLQueryItem(name: "category", value: category),
+                ]
+                let query = term ?? searchText
+                if !query.isEmpty {
+                    comps.queryItems?.append(URLQueryItem(name: "q", value: query))
+                }
+                let path = "/memory?" + (comps.percentEncodedQuery ?? "")
+                let page = try await api.get(path, as: APIModels.MemoryResponse.self)
+                fetched.append(contentsOf: page.items ?? [])
+                counted += page.total ?? (page.items?.count ?? 0)
+            }
+            if reset {
+                items = fetched
+            } else {
+                let known = Set(items.map(\.id))
+                items.append(contentsOf: fetched.filter { !known.contains($0.id) })
+            }
+            total = counted
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+        isLoadingMore = false
+        if reset { consumeFocus() }
     }
 
     /// Open the memory a search result named, once it is present in this list.
@@ -384,25 +487,8 @@ struct MemoryCategoryList: View {
     /// rather than an empty sheet.
     private func consumeFocus() {
         guard let wanted = MemoryView.pendingFocus else { return }
-        guard let items = response?.items else { return }
         MemoryView.pendingFocus = nil
         selected = items.first { $0.id == wanted }
-    }
-
-    private func load() async {
-        isLoading = true
-        errorMessage = nil
-        do {
-            // The whole store, not the route's default 50. This list filters by
-            // category on the client, so at the default a category could report
-            // "nothing here" while matching rows sat past the cut — a wrong answer
-            // presented as an empty one.
-            response = try await api.get("/memory?limit=200", as: APIModels.MemoryResponse.self)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        isLoading = false
-        consumeFocus()
     }
 }
 
