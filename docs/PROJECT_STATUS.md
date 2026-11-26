@@ -6474,3 +6474,33 @@ CPython 3.11.18 at its own prefix, fastapi 0.162.7, OpenSSL 3.5.9, SQLite 3.53.1
 - No XCTest toolchain (`swift test` cannot run). The 8 existing Swift unit-test
   additions in `BackendManagerStateTests.swift` were **not executed**; the
   executed evidence is the harness.
+
+### Sentinel candidate installed — 2026-11-26 21:52
+
+Authorized by the user. Installed with `installers/macos/install_app.sh`
+(validates source signature, backs up, stages beside the destination, swaps,
+restores on failure).
+
+| Check | Result |
+|---|---|
+| Source revision | `9d20c0b` (bundle check confirms) |
+| Installed binary | 2026-11-26 21:52, 33,703,072 bytes, both Sentinel strings present |
+| Signature | `codesign --verify --strict` passes |
+| Rollback copies | `~/.jarvis-rollback-20261126-215137.app` (284M) and `/Applications/Vantage.app.backup-20261126-215230` |
+| Nesting / staging | none |
+
+Shutdown was clean: SIGTERM to app 38864 exited in 1s and its own teardown
+released :8765 (port verified FREE, no leftover processes) before the swap.
+
+After relaunch (plain `open -n`): app **44528**, backend **44531** as its direct
+child, interpreter under `Contents/Resources/python`, `source_root` exactly
+`/Applications/Vantage.app/Contents/Resources`, profile `~/.jarvis-forge`,
+`stale: False`, no stale ownership record.
+
+Production data unchanged across the install: **92 memories, 335 messages,
+119 ai_chats** — identical to the pre-install baseline. `/health` 200,
+`/memory` returns float `importance` and bool `pinned` (the decode fix holds),
+`/health/identity` 200. Startup trace: `BACKEND_PROCESS_STARTED pid=44531` →
+`REFRESH_HEALTH_RESULT healthy=true state=running`, holding.
+
+Port 8899 dev backend (PID 97193, isolated profile) was not touched.
