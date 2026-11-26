@@ -608,7 +608,15 @@ class MissionService:
         did we learn when we tried this before" had no answer beyond reading the
         mission again.
 
-        Two rules shape what is stored:
+        **Only missions that did real work.** Every conversational turn creates a
+        mission, so recording every terminal mission wrote one memory per
+        sentence: measured, a plain "remember that my old car plate is …" produced
+        a second memory describing the mission that remembered it, which is the
+        outcome echo three deletion tests exist to prevent. A mission earns an
+        experience when it has success conditions to report on, or when it failed
+        after starting — that is, when there is something to learn.
+
+        Two other rules:
 
         * **The verdict is the authoritative one**, from `mission.verdict()`, which
           is computed from independently observed conditions. An assistant saying
@@ -621,6 +629,47 @@ class MissionService:
         rather than writing a second copy.
         """
         try:
+            # Something must have actually been *done*. Three tests exist to stop
+            # a conversational turn writing a second memory about itself, and the
+            # earlier gates here did not stop it: every turn creates a mission, and
+            # a recall mission verifies its own condition, so "has a verified
+            # condition" was true for "do you remember …". Measured, "a command
+            # whose only effect was reading memory wrote 1 new memories".
+            #
+            # The precise question is whether a step that changes something ran.
+            # A completed step whose tool is a read establishes nothing new, so it
+            # is not experience; a failed mission is recorded regardless, because
+            # the failure is the lesson.
+            def _did_real_work(m: Mission) -> bool:
+                try:
+                    from ..tools import build_default_registry
+
+                    registry = build_default_registry()
+                except Exception:
+                    registry = None
+                for step in m.steps:
+                    if step.status != "done":
+                        continue
+                    tool = str(step.tool or "")
+                    if not tool:
+                        continue
+                    spec = registry.get(tool) if registry is not None else None
+                    if spec is None:
+                        # Unknown tool: treat as real work rather than lose a
+                        # lesson this code cannot classify.
+                        return True
+                    # RiskLevel.READ is 0; anything above it changes something.
+                    if int(getattr(spec.risk, "value", spec.risk) or 0) > 0:
+                        return True
+                return False
+
+            # A failure is always worth remembering — the lesson is the failure.
+            # `partially_completed` is NOT: measured, a plain read ("what is on my
+            # calendar") settles as partially_completed with its step still
+            # pending and no conditions, so treating that state as an exemption
+            # let every conversational turn write an experience about itself.
+            if not _did_real_work(mission) and mission.state != MissionState.FAILED.value:
+                return
             from ..memory.store import (MemoryScope, MemoryStore,
                                         SOURCE_OBSERVED_TOOL_RESULT,
                                         SOURCE_VERIFIED_MISSION_RESULT)

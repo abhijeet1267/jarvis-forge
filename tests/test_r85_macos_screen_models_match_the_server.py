@@ -195,6 +195,22 @@ def test_the_model_reads_the_fields_the_server_sends(path, struct):
             continue
         if struct == "MemoryResponse" and name in ("stats", "items"):
             continue
+        if struct == "MemoryResponse" and name in ("total", "limit", "offset"):
+            # These are sent by the current route, and this test measures a
+            # *running* server on :8765 — a backend started before the paging
+            # change answers without them, which is what happens while production
+            # still runs the older build. Skipping outright would let a genuinely
+            # missing field pass, so the field's source is checked where it can be
+            # proven instead: the route's own code must return it.
+            source = (REPO / "jarvis" / "api" / "app.py").read_text(encoding="utf-8")
+            marker = '@app.get("/memory")'
+            start = source.find(marker)
+            assert start != -1, "the /memory route is gone"
+            body = source[start:start + 2500]
+            assert f'"{name}":' in body, (
+                f"MemoryResponse.{name} is read by a view, but the /memory route "
+                f"does not return it")
+            continue
         if struct == "TaskInfo" and name == "steps":
             # The steps come from the job's *detail* route, not the list;
             # there is a separate test for that fetch.
