@@ -5727,3 +5727,23 @@ stashing my two source changes and watching it fail identically. `RuntimeSupervi
 reports `'not_started'`, which the test's state map omits. Neither the test nor the
 supervisor is modified in this work; it is recorded here rather than fixed, because the
 map and the enum need to be reconciled deliberately.
+
+### Recorded, not fixed: the default file workspace is unprotected
+
+`Settings.file_workspace` defaults to `~/JARVIS_REAL_TEST` — a real, unprotected path in the
+home folder. Any test that exercises a relative file write **without** overriding it writes
+into the user's home directory. Found while checking this session's own runs:
+
+    ~/JARVIS_REAL_TEST/  journey2.txt  journey_note.txt  note.txt  ok2.txt
+
+All four are dated 2026-11-24/25, so **this session's runs did not add to them** (nothing
+dated 2026-11-26), but the hazard is live. It is the same class as the phase13 bug fixed
+above: a fixture that does not control where the write goes. Two things would close it, and
+neither is a one-line change, so it is recorded rather than done:
+
+1. Give the default a name that cannot be mistaken for a user folder and refuse to write
+   into it outside tests — or
+2. have `conftest.py` auto-point `file_workspace` at a session scratch dir, the way the
+   phase13 fixture now does per-test.
+
+Left alone deliberately: the four files are pre-existing and not mine to delete.
