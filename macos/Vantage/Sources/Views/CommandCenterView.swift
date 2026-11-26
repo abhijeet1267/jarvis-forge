@@ -748,15 +748,22 @@ struct CommandCenterView: View {
         // against what was just said.
         guard !text.isEmpty else { return }
         followNextTurn = true
-        if let answer = await chat.send(text) {
+        // Mac control is executed by this app, not the backend, so it is tried
+        // first and stays a single non-streamed turn. Everything the backend
+        // answers goes over the streaming endpoint, so a conversational reply
+        // appears while the provider is still writing it.
+        if let result = await MacControlCoordinator.shared.handleCommandCenter(text) {
+            let answer = chat.recordLocalResult(text: text, result: result)
+            if answer.role == .assistant, !answer.text.isEmpty { voice.speak(answer.text) }
+            return
+        }
+        if let answer = await chat.sendStreaming(text) {
             // Speak the reply in the signed app (AVSpeechSynthesizer), so the
             // response is audible without any backend TTS dependency.
             //
-            // This is the ONLY speech call for a /command turn. The other
-            // `voice.speak` in this view (in `resolve`, below) speaks the
-            // backend's reply to an *approval* — a different response from a
-            // different endpoint that is not added by `chat.send`, so no single
-            // assistant message is ever spoken twice.
+            // This is the ONLY speech call for a turn. The other `voice.speak`
+            // in this view (in `resolve`, below) speaks the backend's reply to
+            // an *approval* — a different response from a different endpoint.
             if answer.role == .assistant, !answer.text.isEmpty {
                 voice.speak(answer.text)
             }

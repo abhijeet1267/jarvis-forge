@@ -921,6 +921,105 @@ final class APIClient: ObservableObject {
     /// laptop, addressing the backend's own origin, so it says so.
     private var ownOrigin: String { baseURL }
 
+    // MARK: - Server-sent events
+
+    /// One frame from an event stream. `event` is the SSE event name and `data`
+    /// is its JSON payload — decoded by the caller, because the payload's shape
+    /// depends on the event.
+    struct ServerEvent {
+        let event: String
+        let data: [String: Any]
+    }
+
+    /// Read a server-sent event stream and deliver each frame.
+    ///
+    /// This exists because the app talked to Vantage only through blocking
+    /// JSON requests, so `/command/stream` — which does emit real provider
+    /// deltas — had no consumer. The answer appeared all at once after the
+    /// provider finished, which is exactly the "simulated streaming" the brief
+    /// forbids presenting as progress.
+    ///
+    /// Cancelling the calling task cancels the URLSession task, which closes the
+    /// connection; the backend's generator then stops. That is how Stop works,
+    /// and it is why this does not spawn a detached reader.
+    ///
+    /// The token and `Origin` are built by the same `makeRequest` every other
+    /// call uses, so this cannot drift into a second auth path.
+    func streamEvents(path: String,
+                      onEvent: @escaping (ServerEvent) -> Void) async throws {
+        var req = try makeRequest(path: path, method: "GET")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        // A turn that is legitimately slow must not be cut at the 8s request
+        // timeout; the stream is one long response.
+        var streamRequest = req
+        streamRequest.timeoutInterval = 120
+
+        let (bytes, response) = try await session.bytes(for: streamRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.transport("Not an HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            // The body of a refused stream carries the reason; read it so the
+            // person sees "not authorized" rather than an empty answer.
+            var body = ""
+            for try await line in bytes.lines {
+                body += line
+                if body.count > 2000 { break }
+            }
+            if http.statusCode == 401 { throw APIError.unauthorized(authorizationHint()) }
+            throw APIError.httpError(http.statusCode, body)
+        }
+
+        var eventName = ""
+        var dataLines: [String] = []
+
+        /// Emit whatever the buffer holds.
+        ///
+        /// Two triggers, and both are needed. A blank line ends a frame; and a
+        /// new `event:` line also ends the previous frame, because
+        /// `URLSession.AsyncBytes.lines` **does not deliver blank lines** —
+        /// measured on this backend: the frames arrived back to back with no
+        /// separator at all, so a blank-line-only parser buffered the `status`,
+        /// the `context` and every `token` into one unparseable blob and lost
+        /// the answer. Flushing at end-of-stream covers a final frame the
+        /// server closes without a trailing newline.
+        func flush() {
+            defer { eventName = ""; dataLines = [] }
+            guard !dataLines.isEmpty else { return }
+            let joined = dataLines.joined(separator: "\n")
+            guard let parsed = try? JSONSerialization.jsonObject(with: Data(joined.utf8))
+                as? [String: Any] else { return }
+            onEvent(ServerEvent(event: eventName.isEmpty ? "message" : eventName,
+                                data: parsed))
+        }
+
+        for try await line in bytes.lines {
+            // An empty line is the protocol's frame separator when the transport
+            // does deliver one.
+            if line.isEmpty {
+                flush()
+                continue
+            }
+            if line.hasPrefix("event:") {
+                // A new event name means the previous frame is complete, whether
+                // or not a separator line arrived.
+                flush()
+                eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("data:") {
+                // SSE separates the field name from its value with at most one
+                // optional space, and that space is NOT part of the value.
+                // Trimming instead of removing exactly one would strip the
+                // leading space of `" data"` in a JSON payload and corrupt it.
+                var chunk = line.dropFirst(5)
+                if chunk.first == " " { chunk = chunk.dropFirst() }
+                dataLines.append(String(chunk))
+            }
+            // `id:` and `retry:` are not used by this endpoint; ignoring them is
+            // correct rather than an omission.
+        }
+        flush()
+    }
+
     private func makeRequest(path: String, method: String, body: Encodable? = nil,
                              idempotencyKey: String? = nil) throws -> URLRequest {
         // Percent-encode the path so an id containing a space or non-ASCII

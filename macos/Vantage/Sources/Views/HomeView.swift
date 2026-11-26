@@ -73,15 +73,21 @@ struct HomeView: View {
                             Text(action.detail)
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textTertiary)
-                                .lineLimit(2)
+                                // Three lines, and still allowed to wrap. Two
+                                // clipped real text to "what i…" and "before
+                                // they happ…" at the default width — measured
+                                // on the running app, not assumed.
+                                .lineLimit(3)
                                 .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
                         .padding(V.Space.m)
-                        .background(V.surface)
+                        .background(V.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
                         .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
                             .stroke(V.border, lineWidth: 1))
+                        .shadow(color: V.Shadow.card, radius: 3, x: 0, y: 1)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(action.title). \(action.detail)")

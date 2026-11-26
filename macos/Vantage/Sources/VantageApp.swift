@@ -9,6 +9,8 @@ struct VantageApp: App {
     /// history. Without this the scene never re-evaluates and the items stay
     /// enabled after the stack is empty.
     @StateObject private var history = NavigationHistory.shared
+    /// Observed so a change in Settings → Appearance re-renders the window.
+    @StateObject private var appearance = VantageAppearance.shared
 
     /// `--render-approval-cards <dir>` writes PNGs of the approval card and
     /// exits without starting a backend or a window.
@@ -38,7 +40,13 @@ struct VantageApp: App {
         WindowGroup {
             ContentView()
                 .frame(minWidth: 800, minHeight: 520)
-
+                // Aurora is a light interface. Without this the app inherited
+                // the system appearance, and on a Mac set to Dark it rendered
+                // entirely dark — measured from a real window capture, not
+                // inferred: dark surfaces, white text, no porcelain, no gold.
+                // The palette still carries dark values, but light is the
+                // designed appearance, so it is what the app opens in.
+                .preferredColorScheme(appearance.choice.scheme)
         }
         .windowResizability(.contentMinSize)
         .commands {

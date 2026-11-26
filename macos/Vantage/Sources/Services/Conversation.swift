@@ -19,7 +19,11 @@ struct ChatMessage: Identifiable, Equatable {
     }
 
     let id = UUID()
-    let text: String
+    /// Mutable only because a streaming answer grows in place: the deltas are
+    /// the same message arriving over time, and appending a new `ChatMessage`
+    /// per delta would make the transcript's identity churn on every token.
+    /// Nothing else reassigns it — a finished turn is never rewritten.
+    var text: String
     let role: Role
     /// The facts about how this message came to be. Empty for a user's own words.
     var meta: MessageMeta
@@ -105,6 +109,49 @@ struct Conversation {
     /// cannot trust.
     mutating func append(_ text: String, role: ChatMessage.Role, meta: ChatMessage.MessageMeta = .init()) {
         messages.append(ChatMessage(text: text, role: role, meta: meta))
+    }
+
+    /// Begin a streaming answer. Returns the id of the message the deltas will
+    /// grow, so every later delta targets *that* turn even if something else is
+    /// appended in between.
+    ///
+    /// Starting empty rather than with a placeholder is deliberate: a sentence
+    /// like "Thinking…" written into the message would be indistinguishable
+    /// from model output to every later reader, and it would have to be removed
+    /// from the persisted text. An empty assistant turn renders as a typing
+    /// indicator and becomes real text on the first delta.
+    mutating func beginStreaming(meta: ChatMessage.MessageMeta) -> UUID {
+        let message = ChatMessage(text: "", role: .assistant, meta: meta)
+        messages.append(message)
+        return message.id
+    }
+
+    /// Append a provider delta to a streaming turn.
+    ///
+    /// A delta for an id that is no longer present (the conversation was
+    /// replaced, or the person started a new one mid-answer) is dropped rather
+    /// than appended somewhere else — that is what keeps conversation A's words
+    /// out of conversation B. Returns whether the delta landed.
+    @discardableResult
+    mutating func appendStreamDelta(_ text: String, to id: UUID) -> Bool {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return false }
+        messages[index].text += text
+        return true
+    }
+
+    /// Close a streaming turn with the authoritative final text.
+    ///
+    /// The final frame is the server's own `reply` — the same string it stored.
+    /// Replacing rather than appending is what stops a provider's last delta and
+    /// the final text from doubling part of the answer, and it means the
+    /// transcript ends up byte-identical to what a non-streaming turn produces.
+    @discardableResult
+    mutating func finishStream(_ text: String, to id: UUID,
+                               meta: ChatMessage.MessageMeta) -> Bool {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return false }
+        messages[index].text = text
+        messages[index].meta = meta
+        return true
     }
 
     /// Drop the last turn, when it is a failure that is about to be retried.

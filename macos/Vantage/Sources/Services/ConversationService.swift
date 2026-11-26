@@ -155,35 +155,47 @@ final class ConversationService: ObservableObject {
         // result. A refusal is shown too, because "I won't do that" is an
         // answer the person needs to see.
         if let result = await MacControlCoordinator.shared.handleCommandCenter(trimmed) {
-            conversation.appendUser(trimmed)
-            conversation.append(result.message, role: .tool,
-                                meta: ChatMessage.MessageMeta(model: "mac-control"))
-            // Mac control reports a typed verification status rather than a
-            // mission: a launch read back from the process table is
-            // `verified`, and one that went out but could not be observed is
-            // `unverified` — the same distinction the mission verdict draws,
-            // so it maps onto the same vocabulary instead of being flattened
-            // into "the tool message said something".
-            missionReadSerial += 1
-            lastMissionState = nil
-            switch result.status {
-            case .verified:
-                lastMissionVerdict = "verified"
-            case .unverified:
-                lastMissionVerdict = "unknown"
-            case .failed:
-                lastMissionVerdict = "failed"
-            case .cancelled:
-                lastMissionVerdict = nil
-                lastMissionState = "cancelled"
-            case .refused:
-                // A refusal is not a mission outcome: nothing ran and the
-                // person was told why. It stays an ordinary turn.
-                lastMissionVerdict = nil
-            }
-            return conversation.messages.last
+            return recordLocalResult(text: trimmed, result: result)
         }
         return await turn(trimmed, appendUserTurn: true)
+    }
+
+    /// Record a Mac-control outcome as this conversation's turn.
+    ///
+    /// Factored out of `send` because the view now tries Mac control first (so a
+    /// Mac sentence is not sent to the streaming endpoint, which would plan it
+    /// as a tool turn and run it server-side). Two call sites doing this by
+    /// hand would eventually record the verdict differently.
+    @discardableResult
+    func recordLocalResult(text: String,
+                           result: MacActionResult) -> ChatMessage {
+        conversation.appendUser(text)
+        conversation.append(result.message, role: .tool,
+                            meta: ChatMessage.MessageMeta(model: "mac-control"))
+        // Mac control reports a typed verification status rather than a
+        // mission: a launch read back from the process table is
+        // `verified`, and one that went out but could not be observed is
+        // `unverified` — the same distinction the mission verdict draws,
+        // so it maps onto the same vocabulary instead of being flattened
+        // into "the tool message said something".
+        missionReadSerial += 1
+        lastMissionState = nil
+        switch result.status {
+        case .verified:
+            lastMissionVerdict = "verified"
+        case .unverified:
+            lastMissionVerdict = "unknown"
+        case .failed:
+            lastMissionVerdict = "failed"
+        case .cancelled:
+            lastMissionVerdict = nil
+            lastMissionState = "cancelled"
+        case .refused:
+            // A refusal is not a mission outcome: nothing ran and the
+            // person was told why. It stays an ordinary turn.
+            lastMissionVerdict = nil
+        }
+        return conversation.messages.last!
     }
 
     /// Re-send the last thing the person said.
@@ -200,6 +212,106 @@ final class ConversationService: ObservableObject {
         // Drop the failed answer so the retry does not duplicate the failure.
         conversation.removeLastIfError()
         await turn(lastPrompt, appendUserTurn: false)
+    }
+
+    // MARK: - Streaming a turn
+
+    /// Send a turn over `/command/stream` and grow the answer as it arrives.
+    ///
+    /// Why this exists next to `turn`: `/command/stream` plans first and only
+    /// streams a turn the planner classified as conversational, so a tool-backed
+    /// sentence still arrives as one authoritative `final` frame. Using it for
+    /// every send means the composer can show a real answer appearing while the
+    /// provider is still writing, and a battery reading still arrives whole —
+    /// because that is what the server actually does, not because the client
+    /// guessed.
+    ///
+    /// The `final` frame is the only thing persisted; deltas are display only.
+    /// If the stream breaks before `final`, the answer is marked failed rather
+    /// than left as a half sentence that looks complete.
+    @discardableResult
+    func sendStreaming(_ text: String) async -> ChatMessage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        conversation.appendUser(trimmed)
+        lastPrompt = trimmed
+        lastError = nil
+        missionReadSerial += 1
+        lastMissionVerdict = nil
+        lastMissionState = nil
+        isThinking = true
+        defer { isThinking = false }
+
+        let session = conversation.outgoingSessionID ?? ""
+        let query = "text=\(Self.percentEncode(trimmed))"
+            + "&device_id=laptop_main"
+            + "&session_id=\(Self.percentEncode(session))"
+
+        let streamedID = conversation.beginStreaming(meta: .init())
+        var sawFinal = false
+        var failure: String?
+
+        do {
+            try await api.streamEvents(path: "/command/stream?\(query)") { event in
+                switch event.event {
+                case "token":
+                    if let delta = event.data["text"] as? String, !delta.isEmpty {
+                        self.conversation.appendStreamDelta(delta, to: streamedID)
+                    }
+                case "done":
+                    // The server's authoritative reply. Replace, never append:
+                    // the final text already contains every delta.
+                    let reply = (event.data["reply"] as? String) ?? ""
+                    let model = (event.data["model_used"] as? String) ?? ""
+                    let duration = event.data["duration_ms"] as? Int
+                    let finalSession = event.data["session_id"] as? String
+                    self.conversation.adoptSession(finalSession)
+                    let meta = ChatMessage.MessageMeta(
+                        model: model,
+                        durationMS: duration,
+                        sessionID: finalSession ?? "")
+                    self.conversation.finishStream(reply, to: streamedID, meta: meta)
+                    sawFinal = true
+                case "error":
+                    failure = (event.data["detail"] as? String) ?? "the turn failed"
+                default:
+                    // "status" frames describe the pipeline; the transcript
+                    // does not show them because they are not the answer.
+                    break
+                }
+            }
+        } catch is CancellationError {
+            failure = "cancelled"
+        } catch {
+            failure = describe(error)
+        }
+
+        if let failure {
+            lastError = failure
+            // The partial turn is removed rather than left behind: half an
+            // answer with no marker is indistinguishable from a complete one.
+            conversation.finishStream("", to: streamedID, meta: .init())
+            conversation.appendError(failure == "cancelled"
+                                     ? "Cancelled." : failure)
+            return nil
+        }
+        if !sawFinal {
+            let reason = "The answer stream ended before it finished."
+            lastError = reason
+            conversation.finishStream("", to: streamedID, meta: .init())
+            conversation.appendError(reason)
+            return nil
+        }
+        return conversation.messages.last
+    }
+
+    /// Percent-encode a query value without the `+`-for-space behaviour that
+    /// `.urlQueryAllowed` permits, which a server reading a literal string would
+    /// take as part of the text.
+    static func percentEncode(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     // MARK: - Desktop missions
