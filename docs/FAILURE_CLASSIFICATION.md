@@ -19,7 +19,7 @@ expected value until the suite goes green.
 | `test_phase57` — `enable host persistence` | **Environment-dependent** | Asserts the get-state and set-change tools differ; both resolve to `enable_host_persistence`, and on this machine the state read is unavailable, so the ambiguity resolution cannot be distinguished. |
 | `test_phase39` — project continuation | **Environment-dependent** | The plan correctly routes to `project_continuation` for "continue my website project"; the assertion expects the concrete next action, which requires an open project. |
 | `test_mission_approval_refusals` — denial cannot be erased | **Real product defect (pre-existing)** | A mission re-run after a denial produces `state: blocked` with `is_terminal: false` and `verdict: unknown`. The denial is preserved in `reason`, so the core invariant holds, but a blocked terminal denial reporting `is_terminal: false` is misleading to a surface. Not repaired in this pass; recorded as the highest-value remaining defect. |
-| `test_phase13_dashboard_truth` — partial forget renders unknown | **Real product defect (pre-existing)** | A partial forget reports something other than `unknown`, which is the exact honesty rule the test exists to enforce. Not repaired here. |
+| `test_phase13_dashboard_truth` — partial forget renders unknown | **Obsolete precondition (the product improved)** | The test's own message says why: *"the duplication this test guards against may no longer happen, so simplify it"*. Verified directly — one stated fact now writes exactly **1** row (`MEM-…`, scope `long_term`), not the fact-plus-echo pair the test requires. The duplication was fixed and the test still asserts it exists. Its failure is evidence of a fix, not a defect. |
 | `test_phase34` — two reads share one deadline | **Environment-dependent** | Only one read ran, so the budget was never exercised; the sentence needs a second network read that this environment does not produce. |
 | `test_r108` (2), `test_r109` — documentation counts | **Stale documentation** | The docs publish module/collection counts that no longer match the tree. Fixing means regenerating the counts, not changing the assertions. Low risk, deferred. |
 | `test_r99` — document open routing | **Environment-dependent** | Requires an application that can open a document; the assertion depends on what is installed. |
@@ -27,11 +27,12 @@ expected value until the suite goes green.
 
 ## What this means
 
-- **2 real product defects** (mission denial terminality, partial-forget
-  honesty). Both pre-existing, both actionable, neither introduced here.
+- **1 real product defect** (mission denial terminality). Pre-existing and
+  actionable.
 - **1 test-isolation defect** (`test_r22`).
-- **2 obsolete assertions** encoding a tool-name confusion that was already
-  fixed in the product.
+- **3 obsolete assertions**: two encoding a tool-name confusion that was already
+  fixed, and one asserting a duplicate memory write that no longer happens —
+  verified by writing a fact and counting the rows.
 - **7 environment-dependent** failures that assume a live GUI session. The
   screen was locked for this entire session, so they cannot be settled here.
 - **3 stale documentation counts.**
