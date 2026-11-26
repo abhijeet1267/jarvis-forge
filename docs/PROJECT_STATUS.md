@@ -5353,3 +5353,43 @@ pre-existing and not regressions:
 `test_r22_shared_conversation::test_registering_a_session_keeps_the_first_title`
 passes in isolation (25/25 in its file) and failed only in the full run, so it is
 order-dependent test pollution rather than a code defect.
+
+## Verification of the Lumina changes (2026-11-26, re-run)
+
+Every item below was executed against the current tree, not inferred.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Swift build (all UI changes) | `swift build --package-path macos/Vantage` | **PASS** — Build complete |
+| Swift integration harness | `pytest tests/test_r96_macos_integration_harness.py` | **PASS** — 9 passed (291 s) |
+| Markdown parsing vs a real model-shaped answer | standalone harness over swift-markdown | **PASS** — 11/11 |
+| Highlighter character preservation | standalone harness over shipped source | **PASS** — 10/10 |
+| Targeted backend suites (11 files) | `pytest` on the files this work touched | **PASS** — 131 passed, 1 skipped |
+| Env example coverage | `pytest tests/test_env_example_is_loadable.py` | **PASS** — 7 passed |
+| README route count | `pytest tests/test_phase25_desktop_truth.py` | **PASS** — 22 passed |
+
+### End-to-end, isolated backend on :8791 with real inference
+
+| Behaviour | Observed | Verdict |
+| --- | --- | --- |
+| Markdown survives the reply path | 19 newlines, 28 table pipes, fence intact, `gpt-oss-120b` | **PASS** |
+| Recall across conversations | stored fact retrieved in a new session; "Zephyr-47" in the answer; no HTTP text in prose; `memory_context.retrieved` = 2 | **PASS** |
+| Depth preference writes | `concise` → `deep` both 200; process reports `deep`; bad value 422; bad key 404 | **PASS** |
+| Preference survives restart | after restart, `value = deep`, `stored = deep` | **PASS** |
+| Reasoning-model reply | `ok: True`, text `ok` | **PASS** |
+
+### Not verified, and why
+
+- **Visual/interaction acceptance: NOT TESTED.** The screen is locked
+  (`CGSSessionScreenIsLocked = Yes`), so the app's rendered layout, the new
+  Settings → Answers panel, and the memory-context badge have not been looked at
+  or clicked. They compile and decode live payloads; that is not the same claim.
+- **Real token streaming: NOT IMPLEMENTED.** `/command/stream` chunks a finished
+  reply. A provider-level token callback does not exist in the gateway router.
+- **Semantic retrieval: BLOCKED externally.** The configured gateway returns
+  `400 No credentials for provider: openai` for embeddings; hybrid search
+  degrades to keyword.
+- **XCTest: NOT RUNNABLE here** (CommandLineTools only). Swift test files are
+  written; equivalent checks ran as standalone harnesses.
+- **Full suite: see the run below.** The previous full-run failure count was
+  measured while the tree was being edited and is not admissible evidence.
