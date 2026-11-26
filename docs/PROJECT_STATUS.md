@@ -6035,3 +6035,34 @@ is a configured provider, which is an external prerequisite, not unfinished code
 The running instance was left alone. The earlier statement that it is "one commit
 behind" was an inference from three matching files; with no provenance record the
 honest answer is **unknown**.
+
+### Category dropped on write — found by verifying the changed behaviour
+
+The packaged-backend check of the new pagination is what caught it: three memories
+written with `category="personal"` were stored with `category=''`, and
+`GET /memory?category=personal` returned none of them. Since the tabs now filter on
+the server, **every memory created through `POST /memory` was invisible under its own
+tab** — a screen that looks empty because the write dropped a field, not because
+there is nothing there.
+
+`MemoryBody` gains `category`, the route passes it, and an unknown category answers
+422 instead of storing the memory uncategorised. Validation stays in the store
+(`_norm_category`) so the route cannot invent a category the store does not know.
+
+Verified on the packaged backend: `stored_category="personal"`, paged read returns
+2 of 3, listening 0.69 s, `/health` 200.
+
+### Final candidate
+
+| field | value |
+| --- | --- |
+| source revision | `30fcbd7` |
+| candidate | `macos/Vantage/Vantage.app` |
+| `--check` | OK at `30fcbd7`, version 0.2.0 |
+| `codesign --verify --strict` | valid |
+| packaged backend | 0.69 s listening, `/health` 200, category honoured, paging correct |
+
+**Uncommitted work left untouched:** `BackendManager.swift`, `VantageApp.swift` and
+`SettingsView.swift` carry changes this session did not make (a Restart control and
+`confirmingRestart` state). They are not mine to commit or revert; the tree builds
+with them present and the bundle above was built from the committed source.
