@@ -92,7 +92,7 @@ struct PeopleView: View {
                 TextField("Contact name", text: $newName).textFieldStyle(.roundedBorder)
                 TextField("email@example.com", text: $newAddress).textFieldStyle(.roundedBorder)
                 Button("Add") { Task { await addContact() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty
                               || newAddress.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -187,7 +187,7 @@ struct PeopleView: View {
             HStack(spacing: 8) {
                 TextField("Draft a post…", text: $newPost).textFieldStyle(.roundedBorder)
                 Button("Save") { Task { await savePost() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(newPost.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             HStack(spacing: 8) {

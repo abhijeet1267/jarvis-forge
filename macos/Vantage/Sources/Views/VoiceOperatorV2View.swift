@@ -408,7 +408,7 @@ struct VoiceOperatorV2View: View {
                 Button("Approve and run") {
                     Task { await chat.approvePendingDesktop(); await speakLast() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(VPrimaryButtonStyle())
                 .tint(V.accent)
 
                 Button("Deny") {
@@ -481,7 +481,7 @@ struct VoiceOperatorV2View: View {
                         .foregroundStyle(V.textSecondary)
                 }
                 Button(sendLabel) { send() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .tint(V.accent)
                     .disabled(!canSend)
                     .keyboardShortcut(.return, modifiers: .command)

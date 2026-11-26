@@ -71,7 +71,11 @@ struct ConversationSidebar: View {
                 Label("New conversation", systemImage: "square.and.pencil")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.borderedProminent)
+            // Was `.borderedProminent`, which is the system accent — on this
+            // Mac that is iOS blue, so the single most prominent control in the
+            // Command Centre was the one colour Aurora does not use. The shared
+            // primary style is the classic-gold action.
+            .buttonStyle(VPrimaryButtonStyle(fullWidth: true))
             .controlSize(.small)
 
             TextField("Search conversations", text: $searchText)

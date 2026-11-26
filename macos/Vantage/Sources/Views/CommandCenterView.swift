@@ -105,13 +105,13 @@ struct CommandCenterView: View {
 
     /// What the header says about who is answering — read, never assumed.
     private var providerSubtitle: String {
-        guard chat.capabilityKnown else {
-            return "Checking which AI provider is answering…"
-        }
+        guard chat.capabilityKnown else { return "Checking the AI provider…" }
         if chat.aiAvailable {
-            return chat.providerName.isEmpty
-                ? "Ask anything, or tell Vantage to do something."
-                : "Conversational answers via \(chat.providerName)."
+            // The provider's name is already in the pill beside this line. It
+            // used to be repeated here as "Conversational answers via
+            // openai_compatible.", which at the 900 pt minimum pushed the header
+            // past the column and wrapped the subtitle below the title.
+            return "Ask anything, or give an instruction."
         }
         return "No AI provider is answering — tool actions still run."
     }
@@ -255,17 +255,12 @@ struct CommandCenterView: View {
                 .buttonStyle(.plain)
                 .help(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
                 .accessibilityLabel(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
-                Button {
-                    chat.startNewConversation()
-                    attachmentConversationId = nil
-                    pendingConfirmations = []
-                    errorMessage = nil
-                } label: {
-                    Label("New conversation", systemImage: "square.and.pencil")
-                }
-                .buttonStyle(VSecondaryButtonStyle())
-                .help("Start a new conversation")
-                .disabled((messages.isEmpty && pendingConfirmations.isEmpty) || chat.isThinking)
+                // "New conversation" lives in the history sidebar's own header.
+                // Repeating it here was a second control for one action, and at
+                // the 900 pt minimum it was the widest item in a row that only
+                // had ~40 pt to spare — measured: the header demanded ~576 pt
+                // from a ~458 pt column, so HStack overran and the window was
+                // centred on its overflow with the app sidebar clipped.
             }
         }
         .padding(.horizontal, V.Space.gutter)

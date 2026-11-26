@@ -17,19 +17,44 @@ struct PageHeader<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
+        // `layoutPriority` is what keeps the title and subtitle readable when
+        // the actions cluster is wide. Without it the HStack divided the row by
+        // ideal widths: on the Command Center the title broke onto two lines,
+        // the subtitle became a 3-word column and the provider pill rendered
+        // one character per line — measured from a window capture at 900 pt
+        // wide, the app's own minimum.
         HStack(alignment: .firstTextBaseline, spacing: V.Space.l) {
             VStack(alignment: .leading, spacing: V.Space.xs) {
-                Text(title).font(V.Font.pageTitle).foregroundStyle(V.text)
+                Text(title)
+                    .font(V.Font.pageTitle)
+                    .foregroundStyle(V.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(V.Font.body)
                         .foregroundStyle(V.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(3)
                 }
             }
+            .layoutPriority(1)
+
             Spacer(minLength: V.Space.l)
+
+            // Natural size, and never narrower than the content needs. Giving
+            // the actions `.fixedSize(horizontal:)` was what let the row grow
+            // past the window; letting them compress instead broke a provider
+            // name mid-word ("openai_com / patible"). Neither is acceptable, so
+            // the actions keep their ideal width and the *title block* yields:
+            // it already carries the lower `layoutPriority`, and the whole row
+            // is wrapped in a clipping container below so an over-full row
+            // truncates the subtitle rather than drawing outside the window.
             actions()
+                .layoutPriority(2)
+                .fixedSize()
         }
+        .clipped()
     }
 }
 
@@ -174,8 +199,12 @@ struct StatusPill: View {
         HStack(spacing: V.Space.xs) {
             Image(systemName: kind.symbol)
                 .font(.system(size: 10, weight: .semibold))
-            Text(text).font(V.Font.caption.weight(.medium))
+            // A status chip is a label, not prose: measured, it broke
+            // "openai_compatible" across two lines mid-word when the header
+            // ran short of width. One line, never wrapped.
+            Text(text).font(V.Font.caption.weight(.medium)).lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(kind.colour)
         .padding(.horizontal, V.Space.s)
         .padding(.vertical, 3)

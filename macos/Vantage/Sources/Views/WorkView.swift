@@ -99,7 +99,7 @@ struct WorkView: View {
                 TextField("/Users/me/code/project", text: $newPath)
                     .textFieldStyle(.roundedBorder)
                 Button("Open") { Task { await openWorkspace() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(newPath.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Text("A workspace is a folder Vantage may inspect and test, nothing more.")
@@ -153,7 +153,7 @@ struct WorkView: View {
                 TextField("What should the agent do?", text: $codingGoal)
                     .textFieldStyle(.roundedBorder)
                 Button("Start") { Task { await startCoding() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(coding?.available != true || codingBusy
                               || codingGoal.trimmingCharacters(in: .whitespaces).isEmpty)
             }
