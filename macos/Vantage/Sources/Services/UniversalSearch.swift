@@ -63,6 +63,26 @@ final class UniversalSearch: ObservableObject {
         }
     }
 
+    /// A mission whose request matches.
+    ///
+    /// Missions have no search route, so the list is fetched and filtered here.
+    /// That is deliberate rather than a shortcut: inventing a `/missions/search`
+    /// would put a second, differently-behaving matcher in the backend for data
+    /// the app already has to download to show the list.
+    struct MissionHit: Identifiable {
+        let id: String
+        let request: String
+        let state: String
+        let verdict: String
+    }
+
+    /// A stored artifact whose name or project matches.
+    struct ArtifactHit: Identifiable {
+        let id: String
+        let title: String
+        let kind: String
+    }
+
     private struct ConversationSearchResponse: Decodable {
         let count: Int
         let results: [HistoryHit]
@@ -81,6 +101,8 @@ final class UniversalSearch: ObservableObject {
     @Published private(set) var screens: [ScreenHit] = []
     @Published private(set) var history: [HistoryHit] = []
     @Published private(set) var memories: [MemoryHit] = []
+    @Published private(set) var missions: [MissionHit] = []
+    @Published private(set) var artifacts: [ArtifactHit] = []
     /// A sentence naming what could not be searched, or nil when both stores
     /// answered. Screens never fail, so this is only about the backend.
     @Published private(set) var partialFailure: String?
@@ -104,6 +126,8 @@ final class UniversalSearch: ObservableObject {
             // are cheap enough to filter immediately.
             history = []
             memories = []
+            missions = []
+            artifacts = []
             partialFailure = nil
             isSearching = false
             return
@@ -122,7 +146,10 @@ final class UniversalSearch: ObservableObject {
     private func perform(_ query: String, serial mine: Int) async {
         async let conversations = fetchHistory(query)
         async let remembered = fetchMemory(query)
-        let (historyResult, memoryResult) = await (conversations, remembered)
+        async let scheduled = fetchMissions(query)
+        async let produced = fetchArtifacts(query)
+        let (historyResult, memoryResult, missionResult, artifactResult) =
+            await (conversations, remembered, scheduled, produced)
 
         // A later keystroke has already superseded this one.
         guard mine == serial else { return }
@@ -145,7 +172,50 @@ final class UniversalSearch: ObservableObject {
             }
         }
 
+        // Missions and artifacts are listed and filtered locally. Their failures
+        // leave the previous hits in place: a failed *refresh* is not evidence
+        // that nothing matched, and clearing them mid-keystroke would make
+        // results flicker away for a reason the person cannot see.
+        if case .success(let hits) = missionResult { missions = hits }
+        if case .success(let hits) = artifactResult { artifacts = hits }
+
         isSearching = false
+    }
+
+    /// The missions list, filtered by request text.
+    private func fetchMissions(_ query: String) async -> Result<[MissionHit], Error> {
+        do {
+            let reply: APIModels.MissionList =
+                try await APIClient.shared.get("/missions?limit=50")
+            let lowered = query.lowercased()
+            let hits = reply.missions
+                .filter { $0.request.lowercased().contains(lowered) }
+                .prefix(6)
+                .map { MissionHit(id: $0.mission_id, request: $0.request,
+                                  state: $0.state, verdict: $0.verdict) }
+            return .success(Array(hits))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// The artifact list, filtered by title.
+    private func fetchArtifacts(_ query: String) async -> Result<[ArtifactHit], Error> {
+        do {
+            let reply: APIModels.DesignAssetList =
+                try await APIClient.shared.get("/design/assets")
+            let lowered = query.lowercased()
+            let hits = reply.assets
+                .filter { asset in
+                    asset.title.lowercased().contains(lowered)
+                        || asset.kind.lowercased().contains(lowered)
+                }
+                .prefix(6)
+                .map { ArtifactHit(id: $0.asset_id, title: $0.title, kind: $0.kind) }
+            return .success(Array(hits))
+        } catch {
+            return .failure(error)
+        }
     }
 
     private func fetchHistory(_ query: String) async -> Result<[HistoryHit], Error> {
@@ -192,6 +262,8 @@ final class UniversalSearch: ObservableObject {
         screens = []
         history = []
         memories = []
+        missions = []
+        artifacts = []
         partialFailure = nil
         isSearching = false
     }

@@ -213,10 +213,40 @@ struct AnywherePaletteView: View {
                     }
                 }
 
+                if !search.missions.isEmpty {
+                    sectionHeader("Missions")
+                    ForEach(search.missions) { hit in
+                        resultRow(symbol: "target",
+                                  title: hit.request,
+                                  detail: "Mission · \(hit.state) · \(hit.verdict)",
+                                  accent: V.emerald) {
+                            MissionControlView.pendingFocus = hit.id
+                            AppNavigation.shared.go(.missions)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if !search.artifacts.isEmpty {
+                    sectionHeader("Artifacts")
+                    ForEach(search.artifacts) { hit in
+                        resultRow(symbol: "square.stack.3d.up",
+                                  title: hit.title,
+                                  detail: "Artifact · \(hit.kind)",
+                                  accent: V.rose) {
+                            ArtifactsView.pendingFocus = hit.id
+                            AppNavigation.shared.go(.artifacts)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
                 if search.screens.isEmpty && search.history.isEmpty
-                    && search.memories.isEmpty && !search.isSearching
+                    && search.memories.isEmpty && search.missions.isEmpty
+                    && search.artifacts.isEmpty && !search.isSearching
                     && text.count >= 2 {
-                    Text("Nothing in screens, history or memory matches “\(text)”.")
+                    Text("Nothing in screens, history, memory, missions or artifacts "
+                         + "matches “\(text)”.")
                         .font(V.Font.body)
                         .foregroundStyle(V.textTertiary)
                         .padding(.horizontal, V.Space.l)
