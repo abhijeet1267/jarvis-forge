@@ -5515,3 +5515,94 @@ Content check: A contains planet words and no colour words; B the converse.
 Sessions distinct and each stream's assembled deltas equal its own persisted
 reply — so a stream is bound to its request identity, not to whichever
 conversation is currently selected.
+
+## 30. Update — 2026-11-26 (the theme picker was dead; and what "streaming" needed to prove)
+
+### The Appearance picker changed no pixel
+
+The theme rows existed, moved the checkmark, and changed nothing. Measured from
+real window captures, three sample points, before and after a switch:
+
+| theme | sidebar sampled | expected |
+| --- | --- | --- |
+| Aurora Light | `(240,242,245)` | `F0F2F5` ✓ |
+| Classic White (after clicking it) | `(240,242,245)` | `F5F6F8` ✗ |
+
+Three independent caches each defeated the fix on its own:
+
+1. `static let` on the `NSColor` tokens — resolved once, for the process's life.
+2. `static let` on the `Color` tokens in the `V` enum — a second frozen layer, and
+   the reason fixing only the first appeared to change nothing.
+3. `NSColor(name:dynamicProvider:)` — AppKit memoises a dynamic colour's value per
+   appearance *impression*, and Aurora and Classic White both use `.aqua`, so no
+   new impression is ever made and the first value wins. Dark appeared to work
+   only because it also changes `preferredColorScheme`.
+
+All tokens are now computed values resolved eagerly from the stored preference —
+the same `UserDefaults` key `preferredColorScheme` derives from, so the palette and
+the scene cannot disagree. `NSApp.effectiveAppearance` is deliberately **not** the
+source: it reflects the *system*, and on a dark-mode Mac that made the app render
+charcoal regardless of preference (measured).
+
+That alone was still not enough, because SwiftUI skips a body when nothing it
+observes changed — the scene re-ran and no screen did. `ContentView` now observes
+`VantageAppearance`, which invalidates the tree in place. `.id()` was tried and
+rejected on evidence: it discards the whole tree, and the capture showed Settings
+reset to its Connection tab and the sidebar scroll jump. A live `ConversationService`
+in the Command Center would have been destroyed with it.
+
+### Streaming: already real, and the test that can tell
+
+`/command/stream` was already forwarding genuine provider deltas (§29's
+measurement: first token 0.659 s, 283 tokens before completion). What it lacked was
+a test that could distinguish real streaming from a completed answer split into
+chunks — both produce `token` frames.
+
+`tests/test_command_stream_real.py` (5 passed) asserts properties only real
+streaming has: every delta precedes the final frame, deltas are the provider's own
+pieces in order and join to the answer, and the first delta is observed **while the
+provider is still producing** (an event the fake sets after its last piece). A
+deterministic turn must emit no deltas at all; a non-streaming provider must fall
+back to exactly one final frame; a provider that breaks mid-stream must still end
+on an authoritative final frame.
+
+**BLOCKED here, not verified:** the live provider path cannot be re-measured on
+this machine today — `llm_enabled` is False and `select_provider()` reports
+`configured: False` (no model endpoint). The adapter reports
+`supports_streaming() == True`, but with no endpoint that is a claim, not a
+measurement. §29's live numbers stand as that session's evidence; this session did
+not reproduce them.
+
+### Every screen's API call is served — now enforced
+
+`tests/test_client_routes_served.py` (3 passed) compares the paths the macOS client
+requests against the backend's real route table. **All 71 distinct client paths
+resolve**, so no screen is currently rendering over a 404. Verified the guard is
+not vacuous by injecting a bad path into `MemoryView` and watching it fail.
+
+Three corrections were needed before the check told the truth, each recorded in the
+file: included routers appear as `_IncludedRouter` wrappers rather than flat
+`APIRoute`s (skipping them reported 48 served routes as missing); `import
+jarvis.api.app` binds the package's FastAPI instance, not the module; and a client
+path must be compared by path, with query strings stripped.
+
+### Startup: measured, no defect found
+
+| phase | delta | total |
+| --- | --- | --- |
+| `import jarvis.api.app` | 0.3 s | 0.3 s |
+| lifespan complete (token, scheduler, task reconcile, mic probe, vector backfill, gateway) | 0.1 s | 0.4 s |
+| `/health` 200 | 0.0 s | 0.4 s |
+| `/dashboard` 200 | 0.0 s | 0.4 s |
+
+The warm run was byte-identical to the cold one, on an isolated `JARVIS_HOME`.
+Backend startup is not a bottleneck; the app's perceived launch time is dominated
+by the SwiftUI window and the native process, which is not measured here.
+
+### Memory Centre: verified complete, not a stub
+
+603 lines, five tabs (Memory, Procedures, Experiences, Projects, Activity), real
+fetch/create via `/memory`, `/memory/search`, and a detail sheet. Every memory
+endpoint it calls is served, and a round-trip is already covered by
+`tests/test_api.py::test_memory_endpoint_roundtrip`. No work was needed; this entry
+exists so a later session does not "implement" it again.
