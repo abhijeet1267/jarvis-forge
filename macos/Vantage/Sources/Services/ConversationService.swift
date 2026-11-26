@@ -546,7 +546,8 @@ final class ConversationService: ObservableObject {
                 durationMS: response.duration_ms,
                 awaitingApproval: response.needs_confirmation == true,
                 blocked: response.decision == "BLOCK",
-                sessionID: response.session_id ?? ""
+                sessionID: response.session_id ?? "",
+                memory: response.memory_context
             )
             let answer = response.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
             var text = (answer?.isEmpty == false ? answer! : fallbackText(for: response))

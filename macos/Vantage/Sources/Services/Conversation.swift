@@ -50,8 +50,14 @@ struct ChatMessage: Identifiable, Equatable {
             return !label.isEmpty && label != "rules" && label != "none"
         }
 
+        /// What long-term memory this turn actually used. Nil when the server
+        /// did not report one (a rule-routed answer), which is different from a
+        /// model turn that recalled nothing — see `MemoryContextSummary`.
+        var memory: APIModels.MemoryContextSummary?
+
         var isEmpty: Bool {
             model.isEmpty && durationMS == nil && !awaitingApproval && !blocked
+                && memory == nil
         }
     }
 }

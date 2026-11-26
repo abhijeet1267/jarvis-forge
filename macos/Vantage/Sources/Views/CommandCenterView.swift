@@ -1016,6 +1016,12 @@ struct MessageBubble: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
 
+            // What memory this answer actually used, above the metadata line so
+            // the reader sees it before the model identity.
+            if let memory = message.meta.memory {
+                MemoryContextBadge(memory: memory)
+            }
+
             HStack(spacing: V.Space.s) {
                 if !message.meta.isEmpty {
                     MessageCaption(meta: message.meta)
