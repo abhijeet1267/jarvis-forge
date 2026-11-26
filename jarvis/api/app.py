@@ -2577,7 +2577,8 @@ async def add_memory(body: MemoryBody, _: None = Protected) -> Dict[str, Any]:
             detail=f"Unknown memory scope {body.scope!r}. Use one of: {valid}.",
         )
     project_id = core.graph.get_or_create_project(body.project) if body.project else None
-    item = core.memory.remember(body.content, scope=scope, project_id=project_id)
+    item = core.memory.remember(body.content, scope=scope, project_id=project_id,
+                                source=body.source or "user")
     return item.model_dump(mode="json")
 
 

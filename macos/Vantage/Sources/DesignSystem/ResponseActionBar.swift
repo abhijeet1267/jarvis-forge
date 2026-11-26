@@ -26,6 +26,8 @@ struct ResponseActionBar: View {
     @State private var feedback: Feedback?
     @State private var showingFeedbackNote = false
     @State private var speakingDelegate = SpeechDelegate()
+    @State private var savedMemory = false
+    @State private var savingMemory = false
 
     private enum Feedback: String { case up, down }
 
@@ -62,6 +64,18 @@ struct ResponseActionBar: View {
                     toggleSpeech()
                 }
                 .disabled(text.isEmpty)
+
+                // Save this answer as a long-term memory. The memory store and its
+                // POST /memory route already existed; without a control the only way
+                // to keep something Vantage said was to retype it into a sentence.
+                // Long-term because that is what a person means by "keep this" —
+                // a session memory would disappear with the conversation.
+                iconButton(savedMemory ? "checkmark" : "bookmark",
+                           help: savedMemory ? "Saved to memory" : "Save as memory",
+                           tint: savedMemory ? V.emerald : V.textSecondary) {
+                    Task { await saveAsMemory() }
+                }
+                .disabled(text.isEmpty || savedMemory || savingMemory)
             }
 
             Rectangle().fill(V.border).frame(width: 1, height: 11)
@@ -109,6 +123,34 @@ struct ResponseActionBar: View {
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(string, forType: .string)
+    }
+
+    /// Keep this answer as a long-term memory.
+    ///
+    /// Best effort with a visible result: the icon becomes a checkmark on success
+    /// and stays a bookmark if the write failed, so "saved" is never claimed on a
+    /// failed request. No confirmation dialog — saving text the person just read is
+    /// not a consequential action, and asking every time would make the control
+    /// useless.
+    private func saveAsMemory() async {
+        guard !savingMemory, !text.isEmpty else { return }
+        savingMemory = true
+        defer { savingMemory = false }
+        struct Body: Encodable {
+            let content: String
+            let scope: String
+            let source: String
+        }
+        struct Ignored: Decodable {}
+        do {
+            _ = try await APIClient.shared.post(
+                "/memory",
+                body: Body(content: text, scope: "long_term", source: "assistant"),
+                as: Ignored.self)
+            savedMemory = true
+        } catch {
+            savedMemory = false
+        }
     }
 
     private func setFeedback(_ value: Feedback) {

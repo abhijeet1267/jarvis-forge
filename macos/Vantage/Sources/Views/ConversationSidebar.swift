@@ -20,6 +20,8 @@ struct ConversationSidebar: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var searchText = ""
+    @State private var pendingRename: APIModels.ConversationSummary?
+    @State private var renameText = ""
     @State private var showArchived = false
     @State private var pendingDelete: APIModels.ConversationSummary?
 
@@ -147,6 +149,11 @@ struct ConversationSidebar: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button("Rename…") {
+                pendingRename = conversation
+                renameText = conversation.title ?? ""
+            }
+            Divider()
             Button(conversation.pinned == true ? "Unpin" : "Pin") {
                 Task { await setPinned(conversation, !(conversation.pinned ?? false)) }
             }
@@ -154,7 +161,22 @@ struct ConversationSidebar: View {
                 Task { await setArchived(conversation, !(conversation.archived ?? false)) }
             }
             Divider()
+            Menu("Export") {
+                Button("Markdown…") { Task { await export(conversation, format: "markdown") } }
+                Button("JSON…") { Task { await export(conversation, format: "json") } }
+                Button("Plain text…") { Task { await export(conversation, format: "text") } }
+            }
+            Divider()
             Button("Delete…", role: .destructive) { pendingDelete = conversation }
+        }
+        .sheet(item: $pendingRename) { target in
+            RenameConversationSheet(
+                title: $renameText,
+                onCancel: { pendingRename = nil },
+                onSave: { newTitle in
+                    pendingRename = nil
+                    Task { await rename(target, to: newTitle) }
+                })
         }
         .confirmationDialog(
             "Delete this conversation?",
@@ -266,6 +288,62 @@ struct ConversationSidebar: View {
         await patch(conversation, ["archived": archived])
     }
 
+    /// Rename through the route that already exists.
+    ///
+    /// The backend has had `ConversationService.rename` and `PATCH /conversations/{id}`
+    /// for a while; the sidebar simply never offered it, so the only way to fix a
+    /// title was to start the conversation again. `PATCH` takes the title as a
+    /// string, which is why this cannot go through `patch(_:_:)` — that helper is
+    /// typed `[String: Bool]`.
+    private func rename(_ conversation: APIModels.ConversationSummary,
+                        to title: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != conversation.title else { return }
+        struct Ignored: Decodable {}
+        do {
+            _ = try await api.patch("/conversations/\(conversation.id)",
+                                    body: ["title": trimmed], as: Ignored.self)
+            await load()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Export the conversation the backend already knows how to render.
+    ///
+    /// Two formats, because they answer different needs: Markdown is what a person
+    /// reads or pastes elsewhere, JSON is what another tool can parse. The body is
+    /// written straight to a file the person chooses — nothing leaves the machine.
+    private func export(_ conversation: APIModels.ConversationSummary,
+                        format: String) async {
+        struct ExportBody: Decodable {
+            let content: String?
+            let text: String?
+            let markdown: String?
+            let messages: [Message]?
+
+            struct Message: Decodable {
+                let role: String?
+                let content: String?
+            }
+        }
+        do {
+            let body = try await api.get("/conversations/\(conversation.id)/export?format=\(format)",
+                                         as: ExportBody.self)
+            let text = body.content ?? body.markdown ?? body.text
+                ?? (body.messages ?? []).map { "\($0.role ?? "?"): \($0.content ?? "")" }
+                    .joined(separator: "\n\n")
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "\(conversation.id).\(format == "markdown" ? "md" : format)"
+            panel.canCreateDirectories = true
+            if panel.runModal() == .OK, let url = panel.url {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func patch(_ conversation: APIModels.ConversationSummary,
                        _ body: [String: Bool]) async {
         struct Ignored: Decodable {}
@@ -290,5 +368,41 @@ struct ConversationSidebar: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// Rename a conversation.
+///
+/// A sheet rather than an inline field: the sidebar row is also the control that
+/// opens the conversation, so editing in place would fight the selection. The
+/// Save button is disabled on an empty name, because the backend treats an empty
+/// title as "leave it" and a person who cleared the box would get no change and
+/// no explanation.
+private struct RenameConversationSheet: View {
+    @Binding var title: String
+    var onCancel: () -> Void
+    var onSave: (String) -> Void
+
+    private var trimmed: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.m) {
+            Text("Rename conversation").font(V.Font.sectionTitle)
+            TextField("Name", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { if !trimmed.isEmpty { onSave(trimmed) } }
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { onSave(trimmed) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmed.isEmpty)
+            }
+        }
+        .padding(V.Space.l)
+        .frame(width: 380)
     }
 }

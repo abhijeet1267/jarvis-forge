@@ -54,6 +54,12 @@ class MemoryBody(BaseModel):
     content: str
     scope: str = "long_term"
     project: Optional[str] = None
+    #: Who the memory came from. Defaults to "user" — the overwhelmingly common
+    #: case — but a card that saves an answer needs to say "assistant", or the
+    #: store records what Vantage said as if the person had written it. Verified
+    #: before adding: the field was ignored, and a memory posted with
+    #: source="assistant" came back as "user".
+    source: str = "user"
 
     @field_validator("content")
     @classmethod
