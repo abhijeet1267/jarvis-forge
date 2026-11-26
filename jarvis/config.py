@@ -755,6 +755,28 @@ def _overlay_feature_preferences(settings: "Settings") -> None:
 
     apply_preferences_to(settings)
 
+    # The enumerated response choices (answer depth, memory recall mode) are
+    # stored in their own file and are applied the same way and for the same
+    # reason: without this a stored choice is reported by the settings screen and
+    # ignored by every answer. The environment still wins — `save` refuses a key
+    # a JARVIS_* variable pins, and this overlay skips it too.
+    try:
+        from .core import response_preferences
+        for key in response_preferences.KEYS:
+            spec = response_preferences._CHOICES[key]   # noqa: SLF001 - same package
+            if os.environ.get(spec["env"]):
+                continue
+            stored = response_preferences._load(             # noqa: SLF001
+                settings.home if hasattr(settings, "home") else None).get(key)
+            if stored is None:
+                continue
+            try:
+                setattr(settings, spec["attr"], stored)
+            except (AttributeError, ValueError):
+                continue
+    except Exception:  # pragma: no cover - a bad preference file must not fail startup
+        pass
+
 
 def _overlay_text_category(settings: "Settings") -> None:
     """Let the Text & Chat category configure the chat path, when it is configured.

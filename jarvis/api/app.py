@@ -1977,6 +1977,49 @@ async def put_advanced_feature(key: str, body: dict = Body(None),
 
 
 
+@app.get("/ai/response-preferences")
+async def get_response_preferences(_: None = Protected) -> Dict[str, Any]:
+    """How much structure an answer should have, and how much memory to recall."""
+    from ..core import response_preferences
+
+    core = get_core()
+    return response_preferences.describe(settings=core.settings, home=core.settings.home)
+
+
+@app.put("/ai/response-preferences/{key}")
+async def put_response_preference(key: str, body: dict = Body(None),
+                                  _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Store one response preference and apply it to this process.
+
+    Same-origin guarded like the capability switches: `memory_recall_mode` changes
+    what personal context leaves this machine toward a provider, so a paired phone
+    must not be able to widen it.
+    """
+    from ..core import response_preferences
+
+    if key not in response_preferences.KEYS:
+        raise HTTPException(status_code=404, detail=f"unknown response setting: {key!r}")
+    if not isinstance(body, dict) or "value" not in body:
+        raise HTTPException(status_code=422, detail="body must be {\"value\": \"...\"}")
+    value = body.get("value")
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="`value` must be a string")
+
+    core = get_core()
+    try:
+        entry = response_preferences.save(key, value,
+                                          settings=core.settings,
+                                          home=core.settings.home)
+    except ValueError as exc:
+        message = str(exc)
+        # An out-of-vocabulary value is the client's mistake (422); a pinned key is
+        # a refusal (409). They shared a code at first in the capability route and
+        # a client retried forever against a key it could never change.
+        status = 409 if "pinned by" in message else 422
+        raise HTTPException(status_code=status, detail=message)
+    return {"saved": True, "choice": entry}
+
+
 @app.put("/ai/provider-categories/{category}")
 async def put_provider_category(category: str, body: dict = Body(None),
                                 _: None = SameOriginProtected) -> Dict[str, Any]:
