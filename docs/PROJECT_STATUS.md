@@ -6410,3 +6410,67 @@ Python suite: `tests/test_backend_lifecycle.py` + `tests/test_release_pipeline.p
 `macos/Vantage/Vantage.app` rebuilt and signed (272M, binary 20:32, recovery
 strings present). **Not installed** — the user's working app is untouched
 (app 38864 / backend 38866, healthy, `stale: false`).
+
+## 41. Sentinel final integration — 2026-11-26
+
+Source revision `52af825`. Candidate: `macos/Vantage/Vantage.app`, built and
+signed, **not installed**.
+
+### One connection model, one recovery surface
+
+`ConnectionPresentation` derives nine product states from the manager:
+Connected, Starting, Reconnecting, Recovering, Stopped, Restart Required,
+Backend Conflict, Authentication Failed, Recovery Failed. Home, the Command
+Center, Settings and the sidebar footer all render it, so they cannot disagree.
+
+**Identity outranks health**, pinned by the harness: a backend whose `/health`
+answers but whose identity was refused renders as a conflict, never Connected.
+
+`BackendRecoveryCard` is the single surface. Controls come from one policy
+function (`availableControls`) gated by one flag (`controlsEnabled`):
+
+| Control | Offered when | Notes |
+|---|---|---|
+| Retry Connection | `.error` | Fresh bounded episode; resets the budget; refuses to race an in-flight recovery |
+| Start Backend | `.stopped` | Through the lifecycle script |
+| Restart Backend | `.error`, stale `.running` | Through the lifecycle script |
+| Stop Backend | owned backend | Confirmed; cancels recovery so it cannot respawn |
+| View / Copy Diagnostics | always except conflicts offer only these | Real facts, no invented progress |
+
+### Lifecycle guarantees
+
+- `shutdown()` on both exit routes cancels pending recovery — a backoff cannot
+  orphan a backend after Quit.
+- Monotonic `lifecycleGeneration`: spawn/stop/shutdown bump it; a recovery
+  callback from an older generation is superseded and does nothing.
+- Wake from sleep triggers one re-check; it never spawns.
+- A packaged app without its own Resources now names that one path instead of
+  scanning `~/AppData` — the fallback that resolved `AppData/Vantage` in testing.
+- An interrupted message restores the draft to the composer; the error marker
+  stays in the same conversation.
+
+### Verification
+
+`--verify-recovery`, isolated port 8813 and throwaway profile, **20/20, exit 0**:
+crash detected → recovering → restarted (new pid 43556 → 43563); intentional stop
+not respawned; budget bounded at 3; adopted backend untouched; state derivation
+for Connected/Recovering/Recovery Failed; identity precedence (conflict and
+auth-failure both outrank `.running`); conflict offers no lifecycle action;
+failed recovery offers Retry+Restart; retry resets the budget; superseding act
+bumps the generation; cancelled recovery does not spawn; at most one task.
+
+Python: `test_backend_lifecycle.py` + `test_release_pipeline.py` → **48 passed**.
+
+Bundle: `scripts/build_native_bundle.py --check` → matches `52af825`,
+version 0.2.0. `codesign --verify --strict` passes. Packaged runtime verified:
+CPython 3.11.18 at its own prefix, fastapi 0.162.7, OpenSSL 3.5.9, SQLite 3.53.1.
+
+### External state
+
+- Production app untouched: PID 38864, backend 38866 on :8765, health 200.
+- Port **8899** still held by dev backend PID 97193, profile
+  `/private/tmp/vantage-iso`, `stale: true`. **Not stopped** — awaiting the
+  owner's authorization.
+- No XCTest toolchain (`swift test` cannot run). The 8 existing Swift unit-test
+  additions in `BackendManagerStateTests.swift` were **not executed**; the
+  executed evidence is the harness.
