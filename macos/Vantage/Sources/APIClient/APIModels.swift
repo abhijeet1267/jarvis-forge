@@ -264,6 +264,52 @@ enum APIModels {
         /// Distinct from a failure (known) and from "in progress" (has an
         /// owner), so it maps to its own phase rather than to `failed`.
         let unknown: Bool?
+        /// What long-term memory was actually placed in this turn's prompt.
+        ///
+        /// Field names come from a live response, not from the class. The
+        /// interesting part is `retrieved`: metadata for each memory that
+        /// reached the model — id, scope, category, source type, score —
+        /// deliberately without the memory's text. That distinction is what
+        /// makes the inspector honest: it can name and link the source without
+        /// re-displaying personal text the person did not ask to see again.
+        ///
+        /// Absent for a rule-routed answer, because memory is only retrieved on
+        /// the model path. A surface must therefore treat `nil` as "no model
+        /// turn" and an empty `retrieved` as "a model turn that recalled
+        /// nothing" — two different things that would both be wrong to show as
+        /// "no memory used".
+        let memory_context: MemoryContextSummary?
+    }
+
+    /// The part of `memory_context` the interface actually shows.
+    ///
+    /// Everything the server sends is optional here: a backend that predates
+    /// this field, or one whose retrieval was disabled, must decode cleanly.
+    struct MemoryContextSummary: Codable, Equatable {
+        struct Retrieved: Codable, Identifiable, Equatable {
+            let memory_id: String
+            let scope: String?
+            let category: String?
+            let source_type: String?
+            let project_id: String?
+            let conversation_id: String?
+            let score: Double?
+            let pinned: Bool?
+
+            var id: String { memory_id }
+        }
+
+        /// How retrieval was configured for the turn: off/light/balanced/deep.
+        let mode: String?
+        /// Metadata for every memory that was included in the prompt.
+        let retrieved: [Retrieved]?
+        /// How many candidates the search considered before ranking.
+        let considered: Int?
+        /// How many were dropped for the context budget.
+        let dropped_for_budget: Int?
+        /// Size of the memory block that was sent.
+        let chars: Int?
+        let estimated_tokens: Int?
     }
 
     // MARK: - Confirmations

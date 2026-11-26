@@ -700,6 +700,13 @@ class JarvisCore:
             # memory store could search and rank and still never reach a model,
             # which is the gap the whole feature exists to close.
             memory = self._recall_memory(request, system)
+            # Which memories were actually placed in the prompt this turn. It is
+            # carried on the note so the response can report it: before this the
+            # context was computed, folded into the system prompt and then thrown
+            # away, so the interface had no way to answer "what did you use?"
+            # without guessing.
+            if memory.get("context"):
+                note["memory_context"] = memory["context"]
             answer = await self.router.complete(
                 memory["system"], request.text,
                 task_type="conversation", timeout=30.0,
@@ -1527,6 +1534,12 @@ class JarvisCore:
                     request, plan.direct_reply, conversational=True)
                 response.model_used = (model_note.get("label") or "rules") \
                     if model_note.get("stage") == "model" else "rules"
+                # What memory this turn used, from the side that actually decided
+                # it. Only set when the model path ran, because that is the only
+                # path where memory is retrieved at all — reporting an empty
+                # block for a rule answer would be accurate but misleading.
+                if model_note.get("memory_context"):
+                    response.memory_context = model_note["memory_context"]
                 stage = model_note.get("stage", "planner")
                 # R2.3: the model may know how to *act* on a sentence the rules
                 # could not route at all. Ask it to propose, and if the proposal

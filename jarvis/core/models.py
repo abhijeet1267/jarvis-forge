@@ -447,6 +447,17 @@ class CommandResponse(BaseModel):
     model_used: str = "rules"
     duration_ms: int = 0
     created_at: datetime = Field(default_factory=utcnow)
+    #: What long-term memory was actually placed in this turn's system prompt.
+    #:
+    #: Built from the retrieval result *after* the inclusion decision, so it
+    #: describes what reached the model rather than what a search once matched.
+    #: Empty when nothing was retrieved, which is how a surface knows to stay
+    #: silent instead of claiming recall that did not happen.
+    #:
+    #: It carries ids and short excerpts, never the composed system prompt: the
+    #: reader is entitled to know which of their memories were used, not to read
+    #: the instruction block the application sends.
+    memory_context: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
