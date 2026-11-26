@@ -3119,7 +3119,20 @@ async def _event_stream(text: str, device_id: str, session_id: str) -> AsyncIter
             },
         )
 
-    # Stream the reply in word-sized chunks so TTS can start early.
+    # Emit the reply in word-sized chunks.
+    #
+    # This is NOT token streaming. `await task` above has already completed, so
+    # the whole answer exists before the first `token` frame is sent; the loop
+    # splits a finished string. The bundled client uses this for the staged
+    # `status`/`action` events and takes the reply from `done`, so nothing today
+    # renders these chunks as generation.
+    #
+    # Kept because a phone client reads the frames, and saying so here is the
+    # point: a future surface must not present this as tokens arriving from the
+    # model. Real streaming needs a provider-level token callback in the gateway
+    # router, which does not exist — `/command` awaits a complete
+    # `ProviderReply`. Calling this "streaming" in a report would be the
+    # decoration the Lumina brief forbids.
     words = response.reply.split(" ")
     for index, word in enumerate(words):
         suffix = " " if index < len(words) - 1 else ""
