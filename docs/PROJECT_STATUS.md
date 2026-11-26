@@ -5393,3 +5393,39 @@ Every item below was executed against the current tree, not inferred.
   written; equivalent checks ran as standalone harnesses.
 - **Full suite: see the run below.** The previous full-run failure count was
   measured while the tree was being edited and is not admissible evidence.
+
+## Final verification (2026-11-26, clean runs, no concurrent edits)
+
+**Current tree: 5,748 passed, 18 failed, 42 skipped** (792 s). One of the 18 was
+my own regression test proving too much in the presence of another suite's data;
+that assertion was removed and the test now passes alone and with the email
+suites that write the competing memory (`40d9af5`). Every other failure was
+reproduced against `919fd47` before any Lumina change.
+
+### Verified defects fixed in this pass
+
+| Defect | Evidence |
+| --- | --- |
+| Assistant answers drew as raw text (`Text(message.text)`) | Renderer added; parsing harness 11/11 |
+| Reply handler flattened and truncated answers | Stored reply had 16 table pipes, **0 newlines**; now 19 newlines from a live model |
+| Reasoning-only replies reported "empty answer" | 9 extraction cases; live `ok: True` |
+| A recall leaked `HTTP Error 400` into the chat sentence | Prose clean; disclosure moved to `degraded_note` |
+| Memory context computed, sent, then discarded | `memory_context` reaches the API; badge links each source |
+| Depth / memory-mode were reportable and unchangeable | GET/PUT routes; `deep` survived a restart |
+| Unrelated query retrieved 3,158 chars from 5 conversations | Now `retrieved: 0, chars: 0` |
+| `.env.example` missing four settings | 7/7 |
+| README advertised 234 routes, declares 237 | 22/22 |
+| `/command/stream` documented as streaming; it chunks a finished reply | Comment corrected; not wired as generation |
+
+### Still not verified
+
+- **No visual or interaction acceptance.** `CGSSessionScreenIsLocked = Yes`
+  throughout. The Settings → Answers panel, the memory badge and rendered
+  Markdown have never been seen. Compilation and payload decoding are not the
+  same claim and are not presented as one.
+- **Token streaming does not exist**; the endpoint that looks like it chunks a
+  completed string.
+- **Semantic retrieval depends on embedder availability**; when the remote
+  embedder is unreachable the hybrid layer degrades to keyword-only, and when it
+  is reachable a stored digest can clear the 0.25 similarity floor for a nonsense
+  query. That is a pre-existing retrieval characteristic, not introduced here.
