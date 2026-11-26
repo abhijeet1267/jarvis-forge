@@ -240,6 +240,7 @@ struct ContentView: View {
             case .voiceOperator: VoiceOperatorV2View()
             case .research:      ResearchView()
             case .artifacts:     ArtifactsView()
+            case .browser:       BrowserView()
             case .codingWorkflow: CodingWorkflowHost(
                 loadAvailability: {
                     let a = try await APIClient.shared.codingAvailability()
@@ -372,8 +373,8 @@ private struct VantageSidebar: View {
                     group("Projects & Missions", [.codingWorkflow, .workspaces, .doctor,
                                                   .missions, .approvals, .attentionCenter,
                                                   .steer])
-                    group("Intelligence", [.memory, .research, .artifacts, .capture,
-                                           .documents])
+                    group("Intelligence", [.memory, .research, .artifacts, .browser,
+                                           .capture, .documents])
                     group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
                                            .smartfiles, .parallelworld, .tower,
                                            .safety, .autonomy])
@@ -846,6 +847,14 @@ enum NavItem: String, Identifiable, CaseIterable {
     /// to see them from this application.
     case artifacts
 
+    /// The controllable browser session. Seven tools existed (`browser_open`,
+    /// `_read`, `_page_info`, `_click`, `_type`, `_close`, `_save`) reachable
+    /// only by typing a sentence, with no screen showing what page Vantage had
+    /// actually opened. This is that screen — it drives the same `/command`
+    /// route (and therefore the same permission gate) rather than calling a
+    /// tool directly, because there is deliberately no such route.
+    case browser
+
     var id: String { rawValue }
 
     var title: String {
@@ -872,6 +881,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .codingWorkflow: return "Coding"
         case .research: return "Research"
         case .artifacts: return "Artifacts"
+        case .browser: return "Browser"
         case .operator_: return "Operator"
         case .control: return "Control Mac"
         case .workspaces: return "Workspaces"
@@ -928,6 +938,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
         case .research: return "books.vertical"
         case .artifacts: return "square.stack.3d.up"
+        case .browser: return "globe"
         case .operator_: return "rectangle.on.rectangle"
         case .control: return "slider.horizontal.3"
         case .workspaces: return "square.grid.2x2.fill"
