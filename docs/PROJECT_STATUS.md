@@ -5737,9 +5737,13 @@ into the user's home directory. Found while checking this session's own runs:
     ~/JARVIS_REAL_TEST/  journey2.txt  journey_note.txt  note.txt  ok2.txt
 
 All four are dated 2026-11-24/25, so **this session's runs did not add to them** (nothing
-dated 2026-11-26), but the hazard is live. It is the same class as the phase13 bug fixed
-above: a fixture that does not control where the write goes. Two things would close it, and
-neither is a one-line change, so it is recorded rather than done:
+dated 2026-11-26), but the hazard is live. The default itself was a deliberate Phase 11
+choice — `audit/PHASE11_REAL_WORLD_TEST_REPORT.md` records `~/JARVIS_REAL_TEST/` as the
+real-filesystem sandbox that phase wrote into — and `test_v281_file_ops.py` already
+documents it as "the default root which has no aliased prefix". So this is not an
+oversight to correct, it is a deliberate default whose cost is that a fixture which forgets
+to override it drops files in the home folder. It is the same class as the phase13 bug
+fixed above. Two things would close the cost without changing the default's intent:
 
 1. Give the default a name that cannot be mistaken for a user folder and refuse to write
    into it outside tests — or
