@@ -101,9 +101,38 @@ def test_desktop_control_state_reported():
     from jarvis.tools.desktop import get_desktop_control_state
 
     result = asyncio.run(get_desktop_control_state(_ctx()))
-    
+
     assert "can_control" in result.output, "Must report can_control flag"
     assert "accessibility" in result.output, "Must report accessibility status"
+
+
+def test_a_stalled_osascript_is_a_refusal_not_an_exception(monkeypatch):
+    """A slow AppleScript must be reported, not raised out of the tool.
+
+    Found in a full-suite run: `test_click_at_coordinate_granted` and
+    `test_type_text_into_active_app` failed with a raw
+    `subprocess.TimeoutExpired` while passing in isolation. `_osascript` passes
+    `timeout=` to `subprocess.run`, which *raises* on expiry, and nothing on the
+    path caught it -- so a machine under load, or macOS showing an automation
+    permission sheet, turned "I could not click" into a crash instead of an
+    answer. Every caller already treats a non-zero return code as a refusal.
+
+    No desktop is touched: `subprocess.run` is replaced, so this asserts the
+    handling that matters and nothing else.
+    """
+    import subprocess
+
+    from jarvis.tools import desktop
+
+    def stalling_run(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="osascript", timeout=8.0)
+
+    monkeypatch.setattr(desktop.subprocess, "run", stalling_run)
+    code, message = desktop._osascript("click at {1, 2}", ["1", "2"])
+
+    assert code != 0, "a stall must not read as success"
+    assert "did not answer" in message and "8" in message, (
+        f"the refusal should say what happened and with what bound: {message!r}")
 
 
 # ---------------------------------------------------------------------------

@@ -5687,9 +5687,33 @@ directly: two reads inside one `request_budget`, the second starting with the re
 Verified non-vacuous by removing the `min` and watching it fail (**8.0 s against a 4.0 s
 budget**), then restoring `jarvis/net.py` clean.
 
-### Failures that were contamination or staleness
+### Failures that were contamination — root-caused, not waved away
 
-- `test_mnemosyne_context` (2) — pass alone, 13 passed; cross-test state, not a defect.
+The first pass recorded these as "contamination"; the final full run showed that was
+only half right, and the real cause was worth fixing:
+
+- `test_mnemosyne_context` (2) and `test_r22::test_registering_a_session_keeps_the_first_title`
+  failed in a full run and passed alone. `MemoryStore()` reads the **process-wide**
+  database and `memory.context.retrieve` searches all of it, so rows written by one test
+  were visible to every later test's retrieval. Proven, not assumed: one leftover row
+  containing `zzz` made `found.empty` false.
+
+  Two tables had to be cleared, found in sequence. Memories were the obvious one; after
+  clearing those the retrieved block was *still* non-empty, now
+  "excerpts from earlier conversations" — the `messages` table, which `retrieve()` fetches
+  with `include_history` on by default. A third was subtler still:
+  `consolidation_state` stores the highest rowid processed and only looks above it, while
+  SQLite reuses rowids after deletes, so clearing memories alone gave a fresh row a rowid
+  *below* the stale cursor — the consolidator's first pass then scanned 0 rows and
+  `test_memory_consolidation` failed. The reset removes the cursor with the rows.
+
+  `ai_chats` is deliberately **not** cleared: it is what gives a session a listable
+  identity, so clearing it would change the behaviour under test rather than isolate it.
+
+  This sits beside the existing resets for the rate limiter, keyring, AI selection and
+  embedding cache — the same class of accumulated process-wide state. No assertion was
+  weakened; the tests still fail if the behaviour they check breaks.
+
 - `test_phase13::test_real_created_file_renders_verified` — passed alone, failed only
   under a combined run. Root cause found, and it was this test's setup: its `workspace`
   fixture moved `file_workspace` but not the workspace *registry*, and
@@ -5752,3 +5776,16 @@ fixed above. Two things would close the cost without changing the default's inte
    phase13 fixture now does per-test.
 
 Left alone deliberately: the four files are pre-existing and not mine to delete.
+
+### The full-suite numbers, before and after this pass
+
+| run | result |
+| --- | --- |
+| start of session | 19 failed / 5763 passed / 41 skipped |
+| after the two defect fixes and the stale-pin repairs | 3 failed / 5787 passed / 41 skipped (800.6 s) |
+| after the database isolation fix | see the final entry below |
+
+The 3 that survived the second run were exactly the shared-database ones, which is what
+pointed at isolation rather than at any remaining product defect. The 24-test increase in
+the pass count is this session's added tests (`test_command_stream_real`,
+`test_client_routes_served`, `test_theme_tokens`) plus the repaired ones coming back green.
