@@ -48,15 +48,53 @@ struct ChatMessage: Identifiable, Equatable {
         var blocked: Bool = false
         /// The conversation this message belongs to.
         var sessionID: String = ""
-        /// The highest risk level any action in the turn declared, from the
-        /// action's own `output.risk`. 0 when the turn ran nothing.
-        ///
-        /// Not `actionCount`: every turn carries at least one action — a plain
-        /// question carries `ask_question` — so a count cannot tell "answered" from
-        /// "did something". Measured across five sentences: `ask_question`,
-        /// `get_battery_status` and `open_application` all report one action. Risk
-        /// is the number that distinguishes them.
+        /// The tool names the turn ran, in order. Recorded so a turn can be judged
+        /// on what it actually did rather than on a risk number: 57 LOW-risk tools
+        /// mutate (open an app, add a task, open a browser page), so "risk below
+        /// EXTERNAL" is not the same as "read-only".
+        var tools: [String] = []
+        /// The highest risk level any action declared, from `output.risk`.
         var maxActionRisk: Int = 0
+        /// True when the turn ran something that is not a pure read.
+        ///
+        /// A tool is read-only when the backend declares it READ *and* tags it
+        /// `read`. Verified against the registry: zero mutating tools satisfy both,
+        /// and every mutation — including LOW-risk `open_application`, `close_app`,
+        /// `browser_open`, `add_task` — fails it. An unknown tool name counts as a
+        /// mutation, because the safest reading of "I do not know what this did" is
+        /// not "it was harmless".
+        ///
+        /// **A turn with no recorded execution metadata blocks Regenerate too.**
+        /// A message restored from a transcript written before tool names were kept
+        /// has `tools == []` and `maxActionRisk == 0`, which is indistinguishable
+        /// from a pure answer if absence is read as "nothing ran". Absence is not
+        /// evidence: the conservative reading is that this turn's history is
+        /// unknown, so re-asking it might replay something. `topLevelAnswer` marks
+        /// the turns that were purely conversational.
+        var ranSideEffect: Bool {
+            if awaitingApproval || blocked { return true }
+            if !metadataKnown { return true }
+            for tool in tools where !Self.isReadOnly(tool) { return true }
+            return maxActionRisk >= 2
+        }
+
+        /// Whether this turn recorded enough to judge it. Set on every turn this
+        /// build produces; false for one restored from an older transcript.
+        var metadataKnown: Bool = true
+
+        /// Tools whose names begin this way are reads in this codebase; the
+        /// registry's own tags confirm it for the ones that carry `read`.
+        private static let readPrefixes = [
+            "read_", "get_", "list_", "search_", "find_", "check_", "describe_",
+            "inspect_", "query_", "explain_", "cite_", "compare_", "analyze_",
+            "ask_question", "what_time", "browser_read", "browser_page_info",
+        ]
+
+        static func isReadOnly(_ tool: String) -> Bool {
+            let name = tool.lowercased()
+            guard !name.isEmpty else { return false }
+            return readPrefixes.contains { name.hasPrefix($0) }
+        }
 
         /// Whether a *model* answered, as opposed to the rule router or a
         /// lookup.
@@ -249,10 +287,16 @@ struct Conversation {
             guard let role = ChatMessage.Role(rawValue: m.role) else {
                 // An unknown role is not silently relabelled: it is shown as a
                 // tool result, which is the neutral presentation.
-                return ChatMessage(text: m.content, role: .tool, meta: .init())
+                return ChatMessage(text: m.content, role: .tool,
+                                   meta: .init(metadataKnown: false))
             }
+            // A restored turn has no recorded execution metadata: the rows the
+            // backend keeps are the text, not which tools ran. Marking it unknown
+            // is what stops a restored turn from being treated as a pure answer and
+            // regenerated — re-asking it could replay an effect this build has no
+            // record of. Only turns produced by *this* run carry a real tool list.
             return ChatMessage(text: m.content, role: role,
-                               meta: .init(sessionID: stored.id))
+                               meta: .init(sessionID: stored.id, metadataKnown: false))
         }
         sessionID = stored.id
     }

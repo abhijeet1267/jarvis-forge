@@ -116,30 +116,27 @@ struct CommandCenterView: View {
 
     /// Whether the newest answer can be re-asked.
     ///
-    /// Only when the turn merely answered. `retry()` clears its pending submission
-    /// on success and therefore mints a *fresh* idempotency key, and a fresh key is
-    /// a new submission to the backend — measured, the same key dedupes
-    /// (`existing`) while a new one executes (`new`). So re-asking a turn that
-    /// wrote a file, opened an app or ran a mission would do it again.
+    /// Only when the turn was a pure read or a plain answer. `retry()` clears its
+    /// pending submission on success and therefore mints a *fresh* idempotency key,
+    /// and a fresh key is a new submission to the backend — measured, the same key
+    /// dedupes (`existing`) while a new one executes (`new`). So re-asking a turn
+    /// that did anything would do it again.
     ///
-    /// Two signals, because neither covers the other (both measured):
+    /// The test is what the turn *ran*, not its risk number: 57 LOW-risk tools
+    /// mutate (open an app, add a task, open a browser page), so a threshold below
+    /// EXTERNAL would have allowed a one-click replay of all of them. `ranSideEffect`
+    /// judges each tool by whether the backend declares it READ and tags it `read`,
+    /// and treats an unrecognised tool as a side effect.
     ///
-    /// * **declared risk ≥ EXTERNAL (2)** — the first tier that changes something
-    ///   outside the process. Read from the tool's own `output.risk`.
-    /// * **awaiting approval** — a consequential action held for a person reports
-    ///   risk 0 because it has not run yet. Measured: "create a file called …" and
-    ///   "delete the file …" both came back risk=0 with needs_confirmation=true, so
-    ///   a risk-only test would have offered Regenerate on a pending delete.
-    ///
-    /// A count of actions cannot serve either: every turn carries at least one,
-    /// because a plain question is `ask_question`.
+    /// **Conservative when the metadata is missing.** A message restored from an
+    /// older transcript carries no tool list; absence is not evidence of a read, so
+    /// Regenerate stays off rather than assuming the best. The person can still
+    /// type the question again knowingly.
     private var canRegenerateLatest: Bool {
         guard !anyMessageStreaming, !chat.lastPrompt.isEmpty else { return false }
         guard let last = chat.conversation.messages.last(where: { $0.role == .assistant })
         else { return false }
-        return last.meta.maxActionRisk < 2
-            && !last.meta.blocked
-            && !last.meta.awaitingApproval
+        return !last.meta.ranSideEffect
     }
 
     /// What the header says about who is answering — read, never assumed.

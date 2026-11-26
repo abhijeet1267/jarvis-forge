@@ -659,11 +659,9 @@ final class ConversationService: ObservableObject {
                 awaitingApproval: response.needs_confirmation == true,
                 blocked: response.decision == "BLOCK",
                 sessionID: response.session_id ?? "",
-                // The highest risk any action declared. Regenerate is gated on
-                // it: re-asking is only safe when the turn merely answered, and a
-                // count of actions cannot tell that — a plain question carries
-                // `ask_question` too. `output.risk` is the number the tool itself
-                // reported, so no client-side guess is involved.
+                // What the turn actually ran. A risk number cannot answer "was
+                // this read-only": 57 LOW-risk tools mutate. Tool names can.
+                tools: Self.toolNames(in: response.actions),
                 maxActionRisk: Self.maxRisk(in: response.actions),
                 memory: response.memory_context
             )
@@ -687,6 +685,16 @@ final class ConversationService: ObservableObject {
             lastError = reason
             conversation.appendError(reason)
             return nil
+        }
+    }
+
+    /// The tool names a turn ran, in order.
+    static func toolNames(in actions: [AnyCodable]?) -> [String] {
+        (actions ?? []).compactMap { action in
+            guard let dict = action.value as? [String: Any],
+                  let name = dict["tool"] as? String, !name.isEmpty
+            else { return nil }
+            return name
         }
     }
 
