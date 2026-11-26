@@ -64,6 +64,24 @@ struct SettingsView: View {
         case .privacy:    PrivacySettings()
         case .permissions: PermissionsSettings()
         case .voice:      VoiceSettings()
+        case .providers:  SettingsLinkSection(
+            title: "AI Providers",
+            detail: "Which models answer, and whether each is configured. Provider "
+                + "setup is its own screen because it has per-provider tabs and a "
+                + "live test for every entry — duplicating it here would be a second "
+                + "implementation to keep in step.",
+            destination: .providers)
+        case .memory:     SettingsLinkSection(
+            title: "Memory",
+            detail: "What Vantage remembers, by category, with search and Forget. "
+                + "The Memory Centre owns editing; this points at it rather than "
+                + "growing a second copy.",
+            destination: .memory)
+        case .integrations: SettingsLinkSection(
+            title: "Integrations",
+            detail: "Calendars, Google, MCP servers and messaging connections, each "
+                + "showing whether it is currently reachable.",
+            destination: .connections)
         case .answers:    AnswersSettingsSection()
         case .advanced:   AdvancedSettingsSection()
         case .about:      AboutSettings()
@@ -74,7 +92,8 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, appearance, sessions, privacy, permissions, answers, voice, advanced, about
+    case connection, appearance, sessions, privacy, permissions, answers, voice,
+         providers, memory, integrations, advanced, about
 
     var id: String { rawValue }
 
@@ -87,6 +106,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "Permissions"
         case .answers:    return "Answers"
         case .voice:      return "Voice"
+        case .providers:  return "AI Providers"
+        case .memory:     return "Memory"
+        case .integrations: return "Integrations"
         case .advanced:   return "Advanced"
         case .about:      return "About"
         }
@@ -101,6 +123,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "checkmark.shield.fill"
         case .answers:    return "text.alignleft"
         case .voice:      return "speaker.wave.2.fill"
+        case .providers:  return "brain"
+        case .memory:     return "tray.full.fill"
+        case .integrations: return "link"
         case .advanced:   return "slider.horizontal.3"
         case .about:      return "info.circle"
         }
@@ -163,8 +188,14 @@ private struct SettingsSectionPicker: View {
     @Binding var selection: SettingsTab
 
     var body: some View {
-        HStack(spacing: V.Space.xxs) {
-            ForEach(SettingsTab.allCases) { tab in
+        // Twelve sections do not fit one row at any useful window width, and the
+        // previous approach — shrinking each label — was already truncating at
+        // eight (recorded above: "Conne…", "Sessio…"). Scrolling keeps every label
+        // whole and every section reachable; a segmented control that hides its
+        // own tabs is worse than one you have to scroll.
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: V.Space.xxs) {
+                ForEach(SettingsTab.allCases) { tab in
                 let isSelected = selection == tab
                 Button {
                     guard !isSelected else { return }
@@ -204,6 +235,7 @@ private struct SettingsSectionPicker: View {
                 .help("Show \(tab.title) settings")
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                }
             }
         }
         .padding(V.Space.xs)
@@ -1550,5 +1582,48 @@ struct PermissionsSettings: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+// MARK: - Links to dedicated screens
+
+/// A settings section that points at the screen which actually owns the setting.
+///
+/// Section 23 asks for Providers, Memory and Integrations in Settings *and* says
+/// not to duplicate dedicated screens. Those three already exist as full screens
+/// with their own state, tab structure and live tests; a second implementation
+/// inside Settings would drift from them and each would slowly become half-true.
+///
+/// So this is a real, working control — it navigates — rather than a decorative
+/// row that looks like a setting and changes nothing. The description says what
+/// the destination holds, so the row is informative on its own.
+struct SettingsLinkSection: View {
+    let title: String
+    let detail: String
+    let destination: NavItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(title: title, subtitle: "Opens the screen that owns this setting.")
+            Card {
+                VStack(alignment: .leading, spacing: V.Space.m) {
+                    Text(detail)
+                        .font(V.Font.body)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        AppNavigation.shared.go(destination)
+                    } label: {
+                        Label("Open \(destination.title)", systemImage: destination.symbol)
+                            .font(V.Font.label)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(V.accent)
+                    .accessibilityLabel("Open \(destination.title)")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: 720, alignment: .leading)
     }
 }
