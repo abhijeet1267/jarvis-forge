@@ -8,13 +8,61 @@ final class BackendManager: ObservableObject {
 
     static let shared = BackendManager()
 
+    deinit {
+        // A supervised manager must not outlive its supervision. The shared
+        // instance lives for the process, but tests create throwaway managers
+        // and a leaked dispatch source would keep firing into a dead object.
+        recoveryTask?.cancel()
+        retryBackoffTask?.cancel()
+    }
+
+    init() {
+        // Supervision respawns through exactly the same spawn as a first launch.
+        // Assigning it here (rather than as a property default) keeps one code
+        // path: a recovery start and a person's Restart produce the same process.
+        spawnForRecovery = { [weak self] in
+            guard let self else { return }
+            await self.startBackend()
+        }
+    }
+
     enum State: Equatable {
         case unknown
         case checking
         case running
         case starting
+        /// The app-owned backend died unexpectedly and supervision is bringing it
+        /// back. Distinct from `.starting` (a first launch or a person's restart)
+        /// because the honest sentence differs: this one says the backend *crashed*.
+        case recovering(attempt: Int)
         case stopped(reason: String)
         case error(String)
+    }
+
+    /// Why supervision gave up. Recovery must be bounded: an endless respawn of a
+    /// backend that dies on every start would spin forever, so after
+    /// `maxRecoveryAttempts` the state settles here and waits for a person.
+    ///
+    /// One entry per crash the app-owned child had in this session.
+    struct Supervision {
+        /// Crash-retry budget. Three covers a transient kill without turning a
+        /// genuinely broken install into a respawn loop.
+        static let maxAttempts = 3
+        var attemptsUsed = 0
+        /// A crash-recovers only count toward the budget while they fall inside
+        /// this window of each other; a backend that ran for hours and then died
+        /// starts a fresh budget rather than inheriting an old one.
+        static let attemptWindow: TimeInterval = 120
+        var lastAttemptAt: Date?
+        /// When the last crash happened, for reporting. Not state: the UI reads
+        /// `state` and `lastRecoveryFailure`.
+        var lastCrashAt: Date?
+        var lastExitStatus: Int32?
+        var lastOutputTail: String = ""
+        /// True only between an unexpected exit and the spawn that answers it.
+        /// This is what makes a second crash during recovery either consume
+        /// another attempt or stop — never start a second child.
+        var isRecovering = false
     }
 
     @Published var state: State = .unknown
@@ -90,6 +138,105 @@ final class BackendManager: ObservableObject {
 
     private var process: Process?
     private var companionProcess: Process?
+
+    // MARK: - Crash supervision
+
+    /// Supervision bookkeeping. `private(set)` so tests can assert that an
+    /// intentional stop did *not* consume the crash budget.
+    internal private(set) var supervision = Supervision()
+
+    /// True when the last identity check refused the backend (wrong profile,
+    /// another checkout, or a service that is not Vantage). `/health` can answer
+    /// perfectly while identity has already decided this is not our backend, and
+    /// a later healthy poll must not overwrite that verdict — which is exactly
+    /// what happened during isolated recovery testing: a spawned backend bound
+    /// its port, `/health` said ok, and `refreshHealth` replaced the refusal
+    /// sentence with `.running`.
+    private var identityRefused = false
+
+    /// True when this manager spawned the running backend, so a death of that
+    /// process is the app's to answer. A backend the app *adopted* (already
+    /// listening when the app launched) is surfaced as unreachable and left
+    /// alone: restarting something we did not start is how an app takes over a
+    /// process that belongs to something else.
+    private(set) var ownsRunningBackend = false
+
+    /// Set while an intentional shutdown is in progress, so the termination
+    /// handler can tell "we stopped it" from "it crashed".
+    private var intentionalStop = false
+
+    /// Whether the next spawn is supervision's answer to a crash (as opposed to
+    /// a first launch or a person pressing Restart). Only a crash-recovery uses
+    /// the bounded retry budget.
+    private var recoveryInFlight = false
+
+    /// Seam: how long to wait before respawning after a crash. Backoff grows per
+    /// attempt so a crashloop does not become a busy loop. Tests set it to 0.
+    var recoveryDelay: @MainActor (Int) -> TimeInterval = { attempt in
+        Double(min(1 << max(0, attempt - 1), 8))    // 1s, 2s, 4s, 8s…
+    }
+
+    /// Seam: the exact spawn used by supervision. Production is `startBackend`;
+    /// an isolated test substitutes a stub so no real process is launched, while
+    /// the retry/loop-guard logic being tested is the real one. Set by `init`.
+    var spawnForRecovery: @MainActor () async -> Void = {}
+
+    /// The sentence shown when supervision has exhausted its budget. `nil` while
+    /// recovery is possible.
+    @Published var lastRecoveryFailure: String?
+
+    /// Why supervision is in its current episode, for the verification path to
+    /// assert on. A transient `.recovering` can be missed by polling when a
+    /// spawn connects within the same tick, so the episode itself is recorded.
+    /// `nil` when no recovery has run.
+    @Published var lastRecoveryTransition: String?
+
+    /// The in-flight crash-recovery task, so a second crash or an intentional
+    /// stop can cancel it instead of racing a new one.
+    private var recoveryTask: Task<Void, Never>?
+    /// The pending backoff sleep between a crash and its respawn.
+    private var retryBackoffTask: Task<Void, Never>?
+
+    /// Whether supervision may act. Production: yes always — this instance
+    /// launched the backend, so supervision is what makes the app usable again
+    /// after a crash. An isolated harness sets it false, so the real decision
+    /// logic runs against a fake spawn with no chance of touching a live port.
+    var supervisionEnabled = true
+
+    /// The running app-owned backend's pid, for the isolated recovery harness to
+    /// kill deliberately. `nil` when the app did not spawn one.
+    var appOwnedBackendPID: Int32? {
+        guard ownsRunningBackend, let p = process, p.isRunning else { return nil }
+        return p.processIdentifier
+    }
+
+    /// Kill the app-owned backend as a crash test.
+    ///
+    /// SIGKILL, so the exit is unambiguous — a signal, not a clean shutdown. Only
+    /// the process this manager spawned is ever signalled; there is no pid lookup
+    /// and no fallback to "whatever holds the port", so this cannot touch a
+    /// backend the app did not start.
+    @discardableResult
+    func crashBackendForTesting() -> Bool {
+        guard let pid = appOwnedBackendPID else { return false }
+        return kill(pid, SIGKILL) == 0
+    }
+
+    /// Drive one crash decision as if `spawnForRecovery` had been reached with no
+    /// process behind it. `--verify-recovery` uses this to exercise the bounded
+    /// budget without launching anything; it changes only the supervision
+    /// bookkeeping a real crash would change.
+    func simulateCrashForTesting(status: Int32 = 1, tail: String = "") {
+        intentionalStop = false
+        ownsRunningBackend = true
+        supervision.isRecovering = false
+        recoveryInFlight = false
+        handleBackendTermination(status: status, outputTail: tail)
+    }
+
+    /// State of the bounded budget after `simulateCrashForTesting` runs, read by
+    /// the verification path without exposing a settable property.
+    var supervisionAttemptsUsedForTesting: Int { supervision.attemptsUsed }
 
     /// The backend's base URL. Production is `http://127.0.0.1:8765`. An
     /// internal `JARVIS_BACKEND_PORT` env override lets an isolated test target
@@ -425,6 +572,25 @@ final class BackendManager: ObservableObject {
             health = try await healthFetcher()
             trace("HEALTH_FETCHED", "status=\(health?.status ?? "nil")")
             if health?.status == "ok" {
+                // `/health` answering is not a verdict about who is answering.
+                // When identity has already refused this backend, a healthy
+                // poll must not paper over that refusal with `.running` — the
+                // app would then talk to a backend it had decided not to trust.
+                // Measured during isolated recovery testing: the spawned
+                // backend bound its port, /health said ok, and this branch
+                // replaced a profile refusal with `.running`.
+                if identityRefused {
+                    trace("HEALTH_OK_BUT_IDENTITY_REFUSED", "keeping the refusal")
+                    return false
+                }
+                // A recovery that finally answers ends that episode. Cleared here
+                // as well as in the recovery task: the task may already have
+                // returned, and a later crash must get a full budget.
+                if supervision.attemptsUsed > 0 {
+                    supervision.attemptsUsed = 0
+                    supervision.isRecovering = false
+                    lastRecoveryFailure = nil
+                }
                 state = .running
                 return true
             }
@@ -527,7 +693,7 @@ final class BackendManager: ObservableObject {
     /// with a `warning`, so it polls like any healthy connection.
     var canRecover: Bool {
         switch state {
-        case .running, .error:
+        case .running, .error, .recovering:
             return true
         default:
             return false
@@ -580,7 +746,9 @@ final class BackendManager: ObservableObject {
             // /health answered, the identity route did not: this is an older
             // Vantage build that predates the route. Not healthy — say so,
             // and name the restart command instead of a generic error.
+            trace("IDENTITY_FETCH_FAILED", "\(error)")
             identity = nil
+            identityRefused = true
             stale = false
             warning = nil
             state = .error("The backend on \(backendURL) is running an older Vantage build that "
@@ -594,6 +762,7 @@ final class BackendManager: ObservableObject {
             // A stranger that happens to understand the path is still not
             // this app's backend; do not call it healthy.
             identity = nil
+            identityRefused = true
             stale = false
             warning = nil
             state = .error("The service on \(backendURL) answered health checks but did not report "
@@ -604,10 +773,12 @@ final class BackendManager: ObservableObject {
 
         identity = id
         stale = response.code?.stale ?? false
+        trace("IDENTITY_ACCEPTED", "profile=\(id.profile ?? "nil") service=\(id.service) root=\(id.source_root ?? "nil")")
 
         guard id.service == "vantage-backend" else {
             // A different service entirely. Keep the identity visible in
             // Settings (it says what answered) but never call it running.
+            identityRefused = true
             warning = nil
             state = .error("The service on \(backendURL) is not a Vantage backend "
                            + "(it reports itself as \"\(id.service)\"). Nothing was started.")
@@ -621,6 +792,7 @@ final class BackendManager: ObservableObject {
         // `:8765` (same folder, different profile) and reading its credentials.
         // `identity` stays set so Settings can still show what answered.
         if let refusal = profileRefusal(for: id) {
+            identityRefused = true
             warning = nil
             state = .error(refusal)
             return
@@ -629,6 +801,7 @@ final class BackendManager: ObservableObject {
         if let sourceRoot = id.source_root, !sourceRoot.isEmpty {
             let expected = BackendManager.findProjectDir()
             if !Self.sameDirectory(sourceRoot, expected) {
+                identityRefused = true
                 warning = nil
                 state = .error("Connected to a Vantage backend from a different folder: \(sourceRoot). "
                                + "This app expects \(expected). Stop that backend, or start one from "
@@ -636,6 +809,9 @@ final class BackendManager: ObservableObject {
                 return
             }
         }
+
+        // Reaching here means this really is our backend for this profile.
+        identityRefused = false
 
         if stale {
             warning = "The running backend is older than the code on disk. Restart it to load "
@@ -860,6 +1036,16 @@ final class BackendManager: ObservableObject {
             if !chunk.isEmpty { captured.append(chunk) }
         }
 
+        // A spawn is a fresh episode: its exit is a crash unless a person stops
+        // it, and the crash budget must start clean for this child.
+        intentionalStop = false
+        ownsRunningBackend = false
+        supervision.lastExitStatus = nil
+        // A refusal recorded against the *previous* process says nothing about
+        // the one about to start. Leaving it set made a recovery spawn judge
+        // itself refused before its own identity could be read.
+        identityRefused = false
+
         do {
             try proc.run()
             trace("BACKEND_PROCESS_STARTED", "pid=\(proc.processIdentifier) port=\(port)")
@@ -869,6 +1055,7 @@ final class BackendManager: ObservableObject {
             return
         }
         process = proc
+        ownsRunningBackend = true
         proc.terminationHandler = { [weak self] finished in
             let tail = captured.tail()
             Task { @MainActor in
@@ -879,10 +1066,11 @@ final class BackendManager: ObservableObject {
                     self.process = nil
                     self.trace("BACKEND_PROCESS_EXITED",
                                "pid=\(finished.processIdentifier) status=\(finished.terminationStatus)")
-                    if finished.terminationStatus != 0 && !tail.isEmpty {
-                        self.state = .error("The backend exited (\(finished.terminationStatus)): "
-                                            + tail.suffix(300))
-                    }
+                    // Supervision decides what an exit means. An intentional stop
+                    // returns immediately; a crash counts against the bounded
+                    // budget and respawns through the same `startBackend`.
+                    self.handleBackendTermination(status: finished.terminationStatus,
+                                                  outputTail: String(tail.suffix(400)))
                 }
             }
         }
@@ -908,8 +1096,21 @@ final class BackendManager: ObservableObject {
     }
 
     private func stopBackend() {
+        // An intentional stop is not a crash. Cancel any recovery and set the
+        // flag *before* signalling, so the termination handler does not count
+        // this exit against the crash budget or respawn the backend the person
+        // (or Quit) just stopped.
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        retryBackoffTask?.cancel()
+        retryBackoffTask = nil
+        recoveryInFlight = false
+        supervision.isRecovering = false
+        ownsRunningBackend = false
+        intentionalStop = true
         guard let proc = process, proc.isRunning else {
             process = nil
+            intentionalStop = false
             return
         }
         proc.terminate()
@@ -927,9 +1128,150 @@ final class BackendManager: ObservableObject {
                 proc.interrupt()
             }
         }
+        // The flag has done its job: the handler reads it synchronously on the
+        // main queue after `terminate()`, which it already hoisted into
+        // `stopBackend`. Clearing it here would race that queued handler, so it
+        // is cleared by the handler itself once it has decided.
     }
 
-    // MARK: - Health polling
+    // MARK: - Crash supervision
+
+    /// The single entry point when the app-owned backend process ends.
+    ///
+    /// Called from the spawn's termination handler. The whole point of having
+    /// one place is that "the process we started is gone" is answered exactly
+    /// once, and differently depending on why it is gone:
+    ///
+    /// * intentional (`stopBackend` set `intentionalStop`) — do nothing; the
+    ///   caller is already moving the state to `.stopped`.
+    /// * the app does not own a running backend — nothing of ours died.
+    /// * already recovering — a crash *during* recovery consumes the next
+    ///   attempt (or stops), never a second concurrent spawn.
+    /// * otherwise — an unexpected crash: count it, and recover.
+    ///
+    /// Keeping the decision out of the closure is what makes it testable
+    /// without a process: tests call this with `status`/`tail` and assert on
+    /// `state` and `supervision`.
+    func handleBackendTermination(status: Int32, outputTail: String) {
+        // The handler's own decision is final; clear the flag so a later
+        // unrelated exit is not mistaken for this intentional one.
+        defer { intentionalStop = false }
+        guard !intentionalStop else {
+            trace("SUPERVISION_SKIPPED", "intentional stop")
+            return
+        }
+        guard ownsRunningBackend || recoveryInFlight else {
+            // An adopted backend died. We did not start it and do not own it:
+            // surface it and let the health poll notice if it comes back.
+            trace("SUPERVISION_SKIPPED", "backend was not spawned by this app")
+            return
+        }
+
+        supervision.lastCrashAt = Date()
+        supervision.lastExitStatus = status
+        supervision.lastOutputTail = outputTail
+
+        // A crash that arrives while a recovery spawn is in flight is the same
+        // episode, not a new one; `recoverFromCrash` already holds the budget.
+        if recoveryInFlight {
+            trace("SUPERVISION_CRASH_DURING_RECOVERY", "status=\(status) attempt=\(supervision.attemptsUsed)")
+            // Let the running recovery loop decide; it re-checks the child after
+            // its spawn returns. Nothing to start here.
+            return
+        }
+        beginRecovery()
+    }
+
+    /// Arm and run one recovery episode. Bounded by `Supervision.maxAttempts`
+    /// within `attemptWindow`; after that the state is `Recovery Failed` and
+    /// only a person's Retry/Restart continues.
+    private func beginRecovery() {
+        guard supervisionEnabled else {
+            trace("SUPERVISION_DISABLED", "no automatic action")
+            return
+        }
+        let now = Date()
+        // A crash after a long healthy run starts a fresh budget: three crashes
+        // in two minutes is a crashloop; three in a week is three incidents.
+        if let last = supervision.lastAttemptAt,
+           now.timeIntervalSince(last) > Supervision.attemptWindow {
+            supervision.attemptsUsed = 0
+        }
+        guard supervision.attemptsUsed < Supervision.maxAttempts else {
+            supervision.isRecovering = false
+            let status = supervision.lastExitStatus.map { " (exit \($0))" } ?? ""
+            lastRecoveryFailure =
+                "The backend stopped unexpectedly\(status) and did not come back after "
+                + "\(Supervision.maxAttempts) automatic attempts."
+            state = .error(lastRecoveryFailure ?? "The backend stopped unexpectedly.")
+            lastRecoveryTransition = "exhausted"
+            trace("SUPERVISION_EXHAUSTED", "attempts=\(supervision.attemptsUsed)")
+            stopHealthPolling()
+            return
+        }
+
+        supervision.attemptsUsed += 1
+        supervision.lastAttemptAt = now
+        supervision.isRecovering = true
+        recoveryInFlight = true
+        state = .recovering(attempt: supervision.attemptsUsed)
+        lastRecoveryTransition = "recovering"
+        trace("SUPERVISION_RECOVERING", "attempt=\(supervision.attemptsUsed)")
+
+        recoveryTask?.cancel()
+        recoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let attempt = self.supervision.attemptsUsed
+            // Back off before respawning. Cancellable so an intentional stop
+            // during the wait does not start a backend the person just stopped.
+            let delay = self.recoveryDelay(attempt)
+            if delay > 0 {
+                self.retryBackoffTask = Task { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                await self.retryBackoffTask?.value
+                self.retryBackoffTask = nil
+            }
+            guard !Task.isCancelled else { return }
+            // If a person stopped or disconnected in the meantime, their state
+            // wins: do not overwrite it with a spawn.
+            if case .stopped = self.state { return }
+            await self.spawnForRecovery()
+            self.recoveryInFlight = false
+            self.supervision.isRecovering = false
+            // Judge the spawn by what the app can actually prove, not by the
+            // state variable alone. Three outcomes matter:
+            //
+            //   .running            — a healthy backend this app trusts.
+            //   .error, refused     — a process came up but identity rejected it
+            //                         (wrong profile / not Vantage). Retrying
+            //                         cannot fix that, so stop instead of burning
+            //                         the budget on it.
+            //   anything else       — genuinely still down: leave the episode
+            //                         open for the next crash or the poll.
+            if case .running = self.state {
+                self.supervision.attemptsUsed = 0
+                self.lastRecoveryFailure = nil
+                self.startHealthPolling()
+                self.lastRecoveryTransition = "recovered"
+                self.trace("SUPERVISION_RECOVERED", "attempt=\(attempt)")
+            } else if self.identityRefused {
+                // A live backend we will not attach to. More spawns cannot help
+                // and would pile processes on a port that is already answering.
+                // Mark the budget as spent AND stop the episode here: setting the
+                // count alone left this task alive, and the next crash re-entered
+                // recovery (measured: STOPPED, then RECOVERING attempt=1 again).
+                self.supervision.attemptsUsed = Supervision.maxAttempts
+                self.supervision.isRecovering = false
+                self.recoveryInFlight = false
+                if case .error(let message) = self.state {
+                    self.lastRecoveryFailure = message
+                }
+                self.trace("SUPERVISION_STOPPED", "identity refused; not retrying")
+                return
+            } else {
+                self.trace("SUPERVISION_STILL_DOWN", "attempt=\(attempt) state=\(self.state)")
+            }
+        }
+    }
 
     /// Background poll: calls `/health` every `pollInterval` seconds so the
     /// connection badge reflects reality when the backend goes away.

@@ -337,7 +337,7 @@ struct HomeView: View {
     private var backendStatus: StatusCard.Status {
         switch backend.state {
         case .running: return .ok
-        case .starting, .checking: return .warn
+        case .starting, .checking, .recovering: return .warn
         case .error, .stopped: return .bad
         case .unknown: return .off
         }
@@ -364,6 +364,9 @@ struct HomeView: View {
         // would sit next to a red dot and read as stuck.
         switch backend.state {
         case .checking, .starting, .unknown: return "Connecting…"
+        case .recovering(let attempt):
+            return "Recovering — restarting the backend (attempt \(attempt) of "
+                + "\(BackendManager.Supervision.maxAttempts))"
         case .error(let message): return message.isEmpty ? "Backend unreachable" : message
         case .stopped(let reason): return "Stopped — \(reason)"
         case .running: return "Connecting…"

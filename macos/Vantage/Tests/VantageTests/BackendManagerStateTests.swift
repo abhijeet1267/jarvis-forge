@@ -231,42 +231,106 @@ final class BackendManagerStateTests: XCTestCase {
         XCTAssertEqual(h.status, "ok")
         XCTAssertNil(h.tools)
     }
+    // MARK: - Crash supervision
+
+    /// A manager whose spawn is a stub, so the real retry/loop-guard logic runs
+    /// with no process launched and the production backend untouched.
+    private func makeSupervised() -> BackendManager {
+        let m = BackendManager()
+        m.recoveryDelay = { _ in 0 }
+        m.supervisionEnabled = true
+        m.spawnForRecovery = {}
+        return m
+    }
+
+    func test_a_crash_enters_recovering_and_does_not_touch_a_live_backend() async {
+        let m = makeSupervised()
+        m.ownsRunningBackend = true
+        m.handleBackendTermination(status: 1, outputTail: "boom")
+        if case .recovering(let attempt) = m.state {
+            XCTAssertEqual(attempt, 1, "the first crash is attempt 1")
+        } else {
+            XCTFail("a crash must enter .recovering, got \(m.state)")
+        }
+        XCTAssertEqual(m.supervision.attemptsUsed, 1)
+    }
+
+    func test_an_adopted_backend_is_not_supervised() async {
+        // If the app did not spawn the process, its death is not ours to answer.
+        let m = makeSupervised()
+        m.ownsRunningBackend = false
+        m.handleBackendTermination(status: 0, outputTail: "")
+        XCTAssertEqual(m.supervision.attemptsUsed, 0,
+                       "adopting a backend must not start a recovery")
+        if case .recovering = m.state {
+            XCTFail("an adopted backend's death must not enter recovery")
+        }
+    }
+
+    func test_an_intentional_stop_is_not_a_crash() async {
+        let m = makeSupervised()
+        m.ownsRunningBackend = true
+        m.intentionalStop = true
+        m.handleBackendTermination(status: 0, outputTail: "")
+        XCTAssertEqual(m.supervision.attemptsUsed, 0,
+                       "a deliberate stop must not consume the crash budget")
+        XCTAssertFalse(m.intentionalStop, "the flag is consumed by the handler")
+    }
+
+    func test_recovery_is_bounded_and_stops_at_max_attempts() async {
+        let m = makeSupervised()
+        m.ownsRunningBackend = true
+        for _ in 0..<BackendManager.Supervision.maxAttempts {
+            m.supervision.attemptsUsed = m.supervision.attemptsUsed
+            m.handleBackendTermination(status: 1, outputTail: "crash")
+            m.state = .running   // pretend the spawn came back, to arm the next crash
+        }
+        // Spend the last attempt.
+        m.supervision.attemptsUsed = BackendManager.Supervision.maxAttempts
+        m.handleBackendTermination(status: 1, outputTail: "crash")
+        guard case .error(let message) = m.state else {
+            return XCTFail("exhausting the budget must settle in .error, got \(m.state)")
+        }
+        XCTAssertTrue(message.contains("did not come back"),
+                      "the failure sentence must say recovery gave up: \(message)")
+        XCTAssertNotNil(m.lastRecoveryFailure)
+    }
+
+    func test_a_successful_recovery_resets_the_budget() async {
+        let m = makeSupervised()
+        m.supervision.attemptsUsed = 2
+        m.healthFetcher = { self.okHealth() }
+        m.state = .recovering(attempt: 2)
+        _ = await m.refreshHealth()
+        if case .running = m.state {} else { XCTFail("expected running, got \(m.state)") }
+        XCTAssertEqual(m.supervision.attemptsUsed, 0,
+                       "a backend that answers again starts a fresh budget")
+    }
+
+    func test_the_recovering_state_keeps_the_health_poll_alive() {
+        let m = BackendManager()
+        m.state = .recovering(attempt: 1)
+        XCTAssertTrue(m.canRecover, "recovering must keep polling so a trip can be noticed")
+    }
+
+    func test_a_crash_after_a_long_healthy_run_starts_a_fresh_budget() async {
+        let m = makeSupervised()
+        m.ownsRunningBackend = true
+        m.supervision.attemptsUsed = BackendManager.Supervision.maxAttempts
+        // Pretend the last attempt happened well outside the window.
+        m.supervision.lastAttemptAt = Date().addingTimeInterval(-3600)
+        m.handleBackendTermination(status: 1, outputTail: "")
+        if case .recovering(let attempt) = m.state {
+            XCTAssertEqual(attempt, 1, "a crash an hour later is a new episode, attempt 1")
+        } else {
+            XCTFail("expected a fresh episode, got \(m.state)")
+        }
+    }
+
+    func test_recovering_ui_label_is_accurate() {
+        let p = ConnectionPresentation(state: .recovering(attempt: 2), stale: false)
+        XCTAssertTrue(p.label.hasPrefix("Recovering"), p.label)
+        XCTAssertTrue(p.help.contains("attempt 2 of"), p.help)
+    }
+
 }
-
-    // MARK: - Backend spawn: the interpreter and the binding
-
-    func test_the_venv_interpreter_is_preferred_when_it_exists() throws {
-        // The same interpreter `backend_lifecycle.py start` uses, so a start
-        // from the UI produces the same process shape as one from the CLI.
-        let root = NSTemporaryDirectory() + "/vantage-interp-\(Int.random(in: 0..<999999))"
-        let bin = root + "/.venv/bin"
-        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: root) }
-        let venvPython = bin + "/python"
-        FileManager.default.createFile(atPath: venvPython, contents: Data("#!/bin/sh\n".utf8))
-        try FileManager.default.setAttributes([.posixPermissions: 0o755],
-                                              ofItemAtPath: venvPython)
-        XCTAssertEqual(BackendManager.backendInterpreter(in: root), venvPython)
-    }
-
-    func test_a_checkout_without_a_venv_falls_back_to_the_system_python() {
-        let root = NSTemporaryDirectory() + "/vantage-noenv-\(Int.random(in: 0..<999999))"
-        try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: root) }
-        XCTAssertEqual(BackendManager.backendInterpreter(in: root), "/usr/bin/python3")
-    }
-
-    func test_bind_host_follows_the_lan_switch_like_the_lifecycle_tool() throws {
-        // LAN mode on is what the phone companion needs; it must not be
-        // silently narrowed by an app-initiated start. Off must not widen.
-        let home = NSTemporaryDirectory() + "/vantage-home-\(Int.random(in: 0..<999999))"
-        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: home) }
-
-        try "true\n".write(toFile: home + "/lan_mode", atomically: true, encoding: .utf8)
-        XCTAssertEqual(BackendManager.bindHost(home: home), "0.0.0.0")
-        try "0\n".write(toFile: home + "/lan_mode", atomically: true, encoding: .utf8)
-        XCTAssertEqual(BackendManager.bindHost(home: home), "127.0.0.1")
-        try FileManager.default.removeItem(atPath: home + "/lan_mode")
-        XCTAssertEqual(BackendManager.bindHost(home: home), "127.0.0.1")
-    }

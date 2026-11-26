@@ -687,7 +687,7 @@ struct ConnectionSettings: View {
 
     private var isBusy: Bool {
         switch backend.state {
-        case .checking, .starting: return true
+        case .checking, .starting, .recovering: return true
         default: return false
         }
     }
@@ -705,6 +705,7 @@ struct ConnectionSettings: View {
         case .checking:  return .setup
         case .running:   return .connected
         case .starting:  return .pending
+        case .recovering: return .pending
         case .stopped:   return .idle
         case .error:     return .error
         }
@@ -717,6 +718,8 @@ struct ConnectionSettings: View {
         case .checking: return "Checking…"
         case .running:  return "Connected"
         case .starting: return "Starting…"
+        case .recovering(let attempt):
+            return "Recovering — attempt \(attempt) of \(BackendManager.Supervision.maxAttempts)"
         case .stopped:  return "Disconnected"
         case .error:    return "Error"
         }
@@ -735,6 +738,9 @@ struct ConnectionSettings: View {
             LoadingRow(text: "Looking for a running backend…")
         case .starting:
             LoadingRow(text: "Starting the backend…")
+        case .recovering(let attempt):
+            LoadingRow(text: "Recovering — the backend stopped unexpectedly and is being "
+                        + "restarted (attempt \(attempt) of \(BackendManager.Supervision.maxAttempts))…")
         case .running:
             if backend.health == nil {
                 Text("Connected, but the health details have not loaded yet. Use Refresh.")

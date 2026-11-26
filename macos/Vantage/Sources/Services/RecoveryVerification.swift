@@ -1,0 +1,145 @@
+import Foundation
+
+/// The crash-supervision verification path: `Vantage --verify-recovery`.
+///
+/// Exits before any window opens and before `AppDelegate` starts anything, so it
+/// cannot disturb a running instance. It never uses the production port or
+/// profile — the caller must set `JARVIS_BACKEND_PORT` and `JARVIS_HOME` to a
+/// throwaway pair, and the guard below refuses to run otherwise.
+///
+/// This is the verification vehicle because XCTest is not installed with this
+/// machine's Command Line Tools, so `swift test` cannot run. It drives the real
+/// `BackendManager`, not a copy of its logic, and asserts the four properties
+/// the repair claims:
+///
+///   1. an unexpected crash is detected and the backend comes back, new pid;
+///   2. an intentional stop is not a crash and is not respawned;
+///   3. recovery is bounded (no infinite restart loop);
+///   4. a backend the app did not spawn is not taken over.
+@MainActor
+enum RecoveryVerification {
+
+    private static var failures = 0
+
+    private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+        print("\(ok ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : " — \(detail)")")
+        if !ok { failures += 1 }
+    }
+
+    private static func waitUntil(_ seconds: Double,
+                                  _ predicate: @MainActor () async -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if await predicate() { return true }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return false
+    }
+
+    static func run() -> Int32 {
+        // Refuse to touch the production port or profile. This is a hard guard,
+        // not a convention: a verification run that used 8765 or ~/.jarvis-forge
+        // would be testing on the user's working application.
+        let env = ProcessInfo.processInfo.environment
+        let port = env["JARVIS_BACKEND_PORT"] ?? ""
+        let home = env["JARVIS_HOME"] ?? ""
+        guard !port.isEmpty, port != "8765" else {
+            print("REFUSED: set JARVIS_BACKEND_PORT to an unused port (not 8765).")
+            return 2
+        }
+        guard !home.isEmpty, !home.hasSuffix("/.jarvis-forge") else {
+            print("REFUSED: set JARVIS_HOME to a throwaway profile (not the production home).")
+            return 2
+        }
+        print("verify-recovery: port=\(port) home=\(home)")
+
+        // Run the async work on the main run loop and exit from inside it.
+        // Blocking the main thread on a semaphore deadlocks: the work is
+        // @MainActor, so waiting for it here would stop the queue that runs it.
+        Task { @MainActor in
+            let status = await self.exercise()
+            print(status == 0 ? "RECOVERY VERIFY OK" : "RECOVERY VERIFY FAILED")
+            fflush(stdout)
+            exit(status)
+        }
+        RunLoop.main.run()
+        return 1    // unreachable: the task exits the process
+    }
+
+    private static func exercise() async -> Int32 {
+        let m = BackendManager()
+        m.recoveryDelay = { _ in 0 }
+        m.pollInterval = 1
+
+        // ---- 1. A crash is detected and the backend is recovered --------------
+        await m.connect()
+        let cameUp = await waitUntil(45) { m.state == .running }
+        check("initial backend starts and connects", cameUp, "state=\(m.state)")
+        guard cameUp else { return 1 }
+        let firstPID = m.identity?.pid ?? -1
+
+        let crashed = m.crashBackendForTesting()
+        check("the crash test signalled the app-owned backend", crashed, "pid=\(firstPID)")
+
+        // Assert on the recorded transition, not on catching the transient
+        // `.recovering` by polling: a spawned backend can connect within one
+        // poll tick, so the state itself is gone before a 200ms poll sees it.
+        // The episode record is the durable evidence that recovery ran.
+        let sawRecovering = await waitUntil(20) { m.lastRecoveryTransition == "recovering" }
+        check("an unexpected exit enters recovery", sawRecovering,
+              "transition=\(m.lastRecoveryTransition ?? "nil") state=\(m.state)")
+
+        let recovered = await waitUntil(45) { m.state == .running }
+        // Identity is only refreshed once the health poll settles; read the pid
+        // after the state is `.running`, not while it is still `.starting`.
+        let secondPID = m.identity?.pid ?? -1
+        check("the backend is restarted automatically", recovered, "state=\(m.state)")
+        check("the recovered backend is a new process",
+              recovered && secondPID != firstPID && secondPID > 0,
+              "first=\(firstPID) second=\(secondPID)")
+
+        // ---- 2. An intentional stop is not a crash ---------------------------
+        let attemptsBefore = m.supervision.attemptsUsed
+        m.disconnect()
+        // `disconnect()` sets `.stopped` synchronously, but the health poll may
+        // still be finishing a tick; wait for the state it promises.
+        _ = await waitUntil(5) {
+            if case .stopped = m.state { return true }
+            return false
+        }
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        check("an intentional stop is not respawned",
+              m.supervision.attemptsUsed == attemptsBefore && m.state != .running,
+              "state=\(m.state) attempts=\(m.supervision.attemptsUsed)")
+
+        // ---- 3. Recovery is bounded -----------------------------------------
+        let bounded = BackendManager()
+        bounded.recoveryDelay = { _ in 0 }
+        bounded.spawnForRecovery = {}      // a spawn that never brings anything up
+        for _ in 0..<(BackendManager.Supervision.maxAttempts + 3) {
+            bounded.simulateCrashForTesting(status: 1, tail: "loop")
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        if case .error(let message) = bounded.state,
+           message.contains("did not come back"),
+           bounded.supervisionAttemptsUsedForTesting <= BackendManager.Supervision.maxAttempts {
+            check("recovery stops after the bounded budget", true,
+                  "attempts=\(bounded.supervisionAttemptsUsedForTesting)")
+        } else {
+            check("recovery stops after the bounded budget", false,
+                  "attempts=\(bounded.supervisionAttemptsUsedForTesting) state=\(bounded.state)")
+        }
+
+        // ---- 4. An adopted backend is not taken over -------------------------
+        let adopted = BackendManager()
+        adopted.recoveryDelay = { _ in 0 }
+        adopted.spawnForRecovery = {}
+        adopted.handleBackendTermination(status: 0, outputTail: "")
+        check("a backend the app did not spawn is not supervised",
+              adopted.supervisionAttemptsUsedForTesting == 0,
+              "attempts=\(adopted.supervisionAttemptsUsedForTesting)")
+
+        m.disconnect()
+        return failures == 0 ? 0 : 1
+    }
+}

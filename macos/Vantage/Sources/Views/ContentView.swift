@@ -697,6 +697,11 @@ struct ConnectionPresentation {
             label = "Starting…"
             help = "The backend process is coming up."
             colour = V.azure
+        case .recovering(let attempt):
+            label = "Recovering…"
+            help = "The backend stopped unexpectedly; restarting it (attempt \(attempt) of "
+                + "\(BackendManager.Supervision.maxAttempts))."
+            colour = V.warning
         case .unknown:
             label = "Not checked"
             help = "Connection state has not been established yet."
@@ -750,7 +755,7 @@ private struct StatusFooter: View {
         if backend.stale && backend.state == .running { return .pending }
         switch backend.state {
         case .running: return .connected
-        case .starting, .checking, .unknown: return .pending
+        case .starting, .checking, .unknown, .recovering: return .pending
         case .error: return .error
         case .stopped: return .idle
         }
@@ -763,6 +768,8 @@ private struct StatusFooter: View {
         case .unknown, .checking: return "Checking…"
         case .running: return "Backend connected"
         case .starting: return "Starting…"
+        case .recovering(let attempt):
+            return "Recovering — attempt \(attempt) of \(BackendManager.Supervision.maxAttempts)"
         case .stopped(let reason): return reason.isEmpty ? "Disconnected" : reason
         case .error(let message): return message.isEmpty ? "Error" : message
         }

@@ -34,6 +34,11 @@ struct VantageApp: App {
         if arguments.contains("--print-voice-permissions") {
             VoicePermissionReporter.run()
         }
+        // Crash-supervision verification. Exits before any window or backend
+        // starts, and refuses to run against the production port or profile.
+        if arguments.contains("--verify-recovery") {
+            exit(RecoveryVerification.run())
+        }
     }
 
     var body: some Scene {
