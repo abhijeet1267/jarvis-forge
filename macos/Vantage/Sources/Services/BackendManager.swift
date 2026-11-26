@@ -266,6 +266,88 @@ final class BackendManager: ObservableObject {
         }
     }
 
+    /// Restart the backend on purpose, whatever its code age.
+    ///
+    /// `migrateOrRestart()` forbids this while the code is current ("no restart
+    /// needed"), which is right for its job — noticing a stale build — but it
+    /// leaves no way to restart a backend that is current on disk yet unhealthy,
+    /// wedged, or started from a different profile. This is that deliberate act.
+    ///
+    /// It still does not signal blindly: a `free` port is a plain start; an
+    /// `ours` backend may be stopped and started; a proven-legacy one goes
+    /// through migration; and `foreign` / another checkout / unknown is refused
+    /// with the script's own evidence. `backend_lifecycle.py restart` proves
+    /// ownership again at the moment it signals, so this cannot widen what is
+    /// safe — it only supplies the request.
+    @discardableResult
+    func restartBackend() async -> String {
+        guard !isLifecycleBusy else { return "A backend lifecycle operation is already running." }
+        isLifecycleBusy = true
+        lifecycleBusyLabel = "Checking the backend…"
+        lastLifecycleOutcome = nil
+        defer {
+            isLifecycleBusy = false
+            lifecycleBusyLabel = nil
+        }
+
+        let repo = BackendManager.findProjectDir()
+
+        func refuse(_ message: String) -> String {
+            lastLifecycleOutcome = message
+            return message
+        }
+
+        let action: BackendLifecycle.Action
+        do {
+            let prior = try await lifecycle.status(port: lifecyclePort, repo: repo)
+            lifecycleState = prior
+            switch prior.kind {
+            case .free:
+                action = .start
+            case .ours:
+                action = .restart
+            case .legacy where prior.migratable:
+                action = .migrate
+            case .legacy:
+                return refuse("The older backend on port \(port) could not be proven safe to replace: "
+                              + prior.legacyReason + ". Nothing was changed.")
+            case .foreign, .otherVantageCheckout, .unknown:
+                return refuse(Self.refusal(for: prior, port: lifecyclePort))
+            }
+        } catch {
+            let message = error.localizedDescription
+            lifecycleError = message
+            return refuse(message)
+        }
+
+        lifecycleBusyLabel = action == .start ? "Starting the backend…" : "Restarting the backend…"
+        do {
+            let result = try await lifecycle.perform(action, port: lifecyclePort, repo: repo)
+            await refreshLifecycle()
+            await refresh()
+            let verb = action == .start ? "Backend started" : "Backend restarted"
+            let message: String
+            if result.ok {
+                if let after = lifecycleState, after.kind == .ours {
+                    message = "\(verb) — new instance \(after.instanceID ?? "unknown"), "
+                        + (after.stale == true ? "code is older than disk" : "code current")
+                } else {
+                    message = "\(verb) — \(result.message)"
+                }
+            } else {
+                message = result.message
+            }
+            lastLifecycleOutcome = message
+            return message
+        } catch {
+            let message = error.localizedDescription
+            lifecycleError = message
+            lastLifecycleOutcome = message
+            await refreshLifecycle()
+            return message
+        }
+    }
+
     /// The sentence shown when the port is owned by something this app cannot
     /// prove is its own. Names the evidence and the exact manual command.
     static func refusal(for status: BackendLifecycle.Status, port: Int) -> String {

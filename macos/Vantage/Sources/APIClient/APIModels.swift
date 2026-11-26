@@ -572,7 +572,11 @@ enum APIModels {
         let source_type: String?
         let status: String?
         let confidence: Double?
-        let importance: String?
+        //: The server sends a number (0.5). Declared `String?` here, so every
+        //: decode failed with "items.Index 0.importance has an unexpected type"
+        //: and the whole Memory screen showed an error instead of the list.
+        //: Verified against a live payload: `importance :: float :: 0.5`.
+        let importance: Double?
         let pinned: Bool?
         let summary: String?
         let conversation_id: String?

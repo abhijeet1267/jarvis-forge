@@ -3637,7 +3637,16 @@ class RulePlanner:
             return Intent("cite_paper", tool="cite_paper", params={"paper_id": paper_id})
 
         # --- list ----------------------------------------------------------
-        if re.search(r"\b(list|show|what)\b.*\b(papers?|references?)\b", text):
+        # Only an *inventory* request: list/show the papers, or a plain "what
+        # papers do I have". The old pattern was `\b(list|show|what)\b.*\b(papers?)\b`,
+        # and that `.*` made "what is my next paper" and "what is this paper about"
+        # answer "6 reference(s) stored." — a content question answered with a
+        # shelf count, from the rules path with no model and no memory. Measured
+        # against the live backend on the user's own "what is my next paper".
+        if re.search(r"\b(list|show)\b[^?!.]*\b(papers?|references?)\b", text):
+            return Intent("list_papers", tool="list_papers", params={})
+        if re.search(r"\bwhat\s+(papers?|references?)\s+(do\s+i|have\s+i)\b", text) \
+                or re.search(r"\bwhat\s+(papers?|references?)\s+are\s+(stored|saved|in)\b", text):
             return Intent("list_papers", tool="list_papers", params={})
 
         # --- search --------------------------------------------------------
@@ -3649,6 +3658,13 @@ class RulePlanner:
             r"\b(?:research|find work on|look up|papers? on|papers? about|find papers? about)\b\s*(.*)",
             raw)
         if not topic:
+            # A question *about* something ("what is my next paper", "what is this
+            # paper about") is not a request to search arXiv, and answering it with
+            # "What should I research?" replaces a real answer with a prompt. Decline
+            # so the conversation path (model + memory) handles it. Only a genuine
+            # search verb with no topic earns the clarification.
+            if re.search(r"\b(what|which|who)\b", text):
+                return None
             return Intent("search_papers", note="What should I research?")
 
         return Intent(

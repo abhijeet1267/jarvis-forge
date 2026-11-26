@@ -394,6 +394,7 @@ struct VoiceSettings: View {
 struct ConnectionSettings: View {
     @ObservedObject var backend: BackendManager
     @State private var tokenLoaded = APIClient.shared.hasToken
+    @State private var confirmingRestart = false
     private let api = APIClient.shared
 
     var body: some View {
@@ -419,9 +420,26 @@ struct ConnectionSettings: View {
                                 .buttonStyle(VSecondaryButtonStyle())
                                 .disabled(isBusy)
                                 .help("Re-read the backend's health and identity reports")
+                            // Always offered, not only when the code is stale: a backend
+                            // that is current on disk can still be wedged, unhealthy, or
+                            // started from a different profile, and there was no way to
+                            // restart it from the app. The confirmation names exactly what
+                            // is stopped; the script re-proves ownership before signalling.
+                            Button("Restart…") { confirmingRestart = true }
+                                .buttonStyle(VSecondaryButtonStyle())
+                                .disabled(isBusy || backend.isLifecycleBusy)
+                                .help("Stop this checkout's backend and start the current build")
                         }
 
                         statusDetail
+
+                        if backend.isLifecycleBusy || backend.lastLifecycleOutcome != nil {
+                            if backend.isLifecycleBusy {
+                                LoadingRow(text: backend.lifecycleBusyLabel ?? "Restarting…")
+                            } else if let outcome = backend.lastLifecycleOutcome {
+                                Notice(kind: lifecycleOutcomeKind(outcome), message: outcome)
+                            }
+                        }
 
                         Divider().overlay(V.divider)
 
@@ -457,6 +475,20 @@ struct ConnectionSettings: View {
                             }
                         }
                     }
+                }
+                .vConfirm(
+                    backend.lifecycleState?.kind == .free ? "Start the backend?" : "Restart the backend?",
+                    message: backend.lifecycleState?.kind == .free
+                        ? "Nothing is listening on port \(backend.lifecyclePort). This starts the "
+                            + "current build and waits for it to answer as this checkout's backend."
+                        : "This stops the Vantage backend on port \(backend.lifecyclePort) "
+                            + "(only if it is provably this checkout's) and starts the current build. "
+                            + "In-flight requests fail; the app reconnects when the new instance answers.",
+                    confirm: backend.lifecycleState?.kind == .free ? "Start" : "Restart",
+                    isPresented: $confirmingRestart,
+                    destructive: false
+                ) {
+                    Task { await backend.restartBackend() }
                 }
             }
 

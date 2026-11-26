@@ -85,6 +85,11 @@ struct VantageApp: App {
                     Task { await backend.connect() }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Restart Backend…") {
+                    Task { await backend.restartBackend() }
+                }
+                .help("Stop this checkout's backend and start the current build. "
+                      + "Refused when the port is not provably Vantage's own.")
                 Button("Disconnect") {
                     backend.disconnect()
                 }
@@ -246,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !flag { revealMainWindow() }
         return false
     }
+
 
     @objc private func runRecent(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }

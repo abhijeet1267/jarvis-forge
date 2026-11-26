@@ -483,6 +483,29 @@ def test_paper_tool_routes_do_not_steal_neighbours(
     assert first_tool(planner.parse(text)) == expected_tool, text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "what is my next paper",
+        "what is my next paper DBMS",
+        "which paper should I read next",
+    ],
+)
+def test_a_question_about_a_paper_is_not_a_shelf_count(
+    planner: RulePlanner, text: str
+) -> None:
+    """"what is my next paper" asks about content, not the size of the library.
+
+    The list route used to be `\\b(list|show|what)\\b.*\\b(papers?)\\b`, and that
+    `.*` matched the whole sentence, so this question answered "6 reference(s)
+    stored." from the rules path — no model, no memory. It must now decline and
+    let the conversational path answer.
+    """
+    plan = planner.parse(text)
+    assert first_tool(plan) != "list_papers", text
+    assert first_tool(plan) != "search_papers", text
+
+
 def test_a_persistence_word_does_not_steal_a_memory_store(planner: RulePlanner) -> None:
     """"the workspace persistence bug" is an ordinary word, not a host query."""
     plan = planner.parse("remember that the workspace persistence bug is fixed today")
