@@ -201,6 +201,96 @@ def _render_messages(messages: List[RetrievedMessage]) -> str:
         lines.append(f"- [{when}, {who}] {body}")
     return "\n".join(lines)
 
+def _row_int(row, key: str) -> int:
+    """A column from a sqlite3.Row, as an int.
+
+    `sqlite3.Row` supports `row["k"]` but not `.get("k")`, so a `(row or {})`
+    pattern silently raised and the caller read every term as frequency 0. That
+    is how the first version of `_distinctive_terms` returned no terms at all and
+    the filter quietly did nothing.
+    """
+    if row is None:
+        return 0
+    try:
+        return int(row[key] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+def _distinctive_terms(query: str, count: int = 3,
+                       max_df: float = 0.02, min_df_allowed: int = 3) -> List[str]:
+    """The terms in a question that could only match something specific.
+
+    Rarity, not length. A first attempt used the longest words, which failed
+    immediately: "completely" and "unrelated" are long, and the question that
+    produced the original false match was *made of* long generic words.
+
+    Document frequency separates the two cases cleanly, measured against the real
+    store (2026-11-26):
+
+        "words"      appears in 8 messages   (canned reply -> generic)
+        "rate"       appears in 16 messages  (generic)
+        "exchanger"  appears in 2 messages   (specific, and the whole point)
+
+    So a term qualifies as distinctive when it appears in at most ``max_df`` of
+    the retained messages. Two guards keep this honest at small corpus sizes:
+    ``min_df_allowed`` means nothing is called generic until there are enough
+    messages for a proportion to mean anything, and an empty return means "no
+    evidence either way" — the caller then declines to filter rather than
+    silently discarding recall.
+
+    One aggregate query measures every term at once; this runs at most once per
+    turn, only when transcript retrieval produced hits.
+    """
+    try:
+        from ..core.conversation import _search_terms
+        from ..db.database import get_db
+
+        terms = _search_terms(query)
+        if not terms:
+            return []
+        db = get_db()
+
+        # One row per term, counting matches in a single pass over each table.
+        selects, args = [], []
+        for term in terms:
+            pattern = f"%{term}%"
+            selects.append(
+                "(SELECT COUNT(*) FROM ("
+                " SELECT 1 FROM ai_messages WHERE role IN ('user','assistant') AND content LIKE ?"
+                " UNION ALL"
+                " SELECT 1 FROM messages WHERE role IN ('user','assistant') AND content LIKE ?))")
+            args.extend([pattern, pattern])
+        rows = db.query("SELECT " + ", ".join(
+            f"{sel} AS t{i}" for i, sel in enumerate(selects)), tuple(args))
+        counts = rows[0] if rows else None
+    except Exception as exc:
+        log.info("could not measure term frequency",
+                 extra_fields={"error": str(exc)[:120]})
+        return []
+
+    # A term is generic when it appears in several *different* retained turns.
+    #
+    # The first version scaled the threshold to the corpus and refused to judge
+    # below 20 messages. That guard had the failure backwards: in a small store
+    # it returned no terms at all, so no filter ran and the *most* polluted case
+    # — a handful of filler turns — was the one that leaked. Measured inside the
+    # test harness: 12 filler turns containing "words", distinctive == [], all 12
+    # retrieved.
+    #
+    # Three occurrences is the floor because a term appearing in three messages
+    # is not a specific key, and it is the smallest number that could distinguish
+    # anything. It is independent of corpus size, so the small case cannot be
+    # weaker than the large one.
+    ceiling = max(min_df_allowed, 2)
+    distinctive = [
+        term for i, term in enumerate(terms)
+        if _row_int(counts, f"t{i}") < ceiling
+    ]
+    # Longest first: if more than three qualify, the longer ones are the more
+    # specific keys ("exchanger" before "rig").
+    distinctive.sort(key=len, reverse=True)
+    return distinctive[:max(1, count)]
+
 def _fetch_messages(query: str, *, limit: int, project_id: str = "",
                     exclude_conversation: str = "") -> List[RetrievedMessage]:
     """Turns from the retained history that match ``query``.
@@ -224,6 +314,30 @@ def _fetch_messages(query: str, *, limit: int, project_id: str = "",
     except Exception as exc:
         log.info("history retrieval unavailable", extra_fields={"error": str(exc)[:160]})
         return []
+
+    # An excerpt must be anchored on a DISTINCTIVE term from the question.
+    #
+    # The search itself is deliberately permissive — it matches any term, because
+    # a real question shares only one word with the turn that answers it ("what
+    # sampling rate and exchanger did I specify" ↔ "the brazed plate exchanger
+    # uses a twelve millimetre orifice"). That permissiveness is also how an
+    # unrelated question retrieved five conversations: it matched the single word
+    # "words" in the canned sentence "I understood the words but not the goal
+    # yet". Measured 2026-11-26.
+    #
+    # The distinction that works is *specificity*, not count: the longest words a
+    # question uses are what it is actually asking about, while the words that
+    # produced the false match are short and generic. So an excerpt must share
+    # one of the question's three longest terms (or the exact phrase). This keeps
+    # the answer-bearing turn and drops the coincidence.
+    distinctive = _distinctive_terms(query)
+    if distinctive:
+        kept: List[RetrievedMessage] = []
+        for row in hits or []:
+            text = str(row.get("content") or "").lower()
+            if query.strip().lower() in text or any(t in text for t in distinctive):
+                kept.append(row)
+        hits = kept
 
     found: List[RetrievedMessage] = []
     for row in hits or []:

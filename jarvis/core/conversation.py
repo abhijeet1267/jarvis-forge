@@ -744,8 +744,17 @@ class ConversationService:
         if not terms:
             return _exact_search(self.db, needle, limit=limit, project_id=pid)
 
-        def _run(join: str, terms_for_clause: List[str]) -> List[Any]:
-            """One query with the terms joined by ``join``."""
+        def _run(join: str, terms_for_clause: List[str],
+                 min_score: int = 1) -> List[Any]:
+            """One query with the terms joined by ``join``.
+
+            ``min_score`` is the number of terms a row must actually match. It
+            exists because the looser OR pass had no floor at all: "zzz
+            completely unrelated words zzz" matched a canned reply containing
+            the single word "words", so an unrelated question retrieved five
+            conversations and fed them to the model as "relevant context".
+            Measured 2026-11-26 against the real store.
+            """
             clause = "".join(
                 (f" {join} " if i else "") + "content LIKE ? ESCAPE '\\'"
                 for i in range(len(terms_for_clause)))
@@ -773,13 +782,13 @@ class ConversationService:
                     FROM messages
                     WHERE role IN ('user', 'assistant') AND ({clause})
                 ) AS hits
-                WHERE NOT EXISTS (
+                WHERE score >= ? AND NOT EXISTS (
                     SELECT 1 FROM ai_chats c
                     WHERE c.id = hits.conversation_id AND c.deleted_at IS NOT NULL
                 )
             """
             args: List[Any] = (list(score_args) + clause_args
-                               + list(score_args) + clause_args)
+                               + list(score_args) + clause_args + [min_score])
             if pid:
                 statement += """
                   AND EXISTS (
@@ -807,6 +816,18 @@ class ConversationService:
         # not, and never claims the looser result was an exact match.
         rows = _run("AND", terms)
         if not rows and len(terms) > 1:
+            # Loose pass: any term matches, ranked by how many did. The floor is
+            # deliberately 1, not a fraction of the question.
+            #
+            # I first tried requiring half the terms, to stop an unrelated query
+            # matching a single common word. It broke a case that matters more:
+            # "what sampling rate and exchanger did I specify for the thermal
+            # rig" shares exactly ONE term ("exchanger") with the turn that holds
+            # the answer, and that turn is the whole point of transcript
+            # retrieval. No count-based threshold can separate one salient term
+            # from one common one, so the filtering belongs where the evidence is
+            # decisive — see `_fetch_messages`, which drops a hit that shares no
+            # distinctive term with the question.
             rows = _run("OR", terms)
         if not rows:
             return self._rows_to_hits([], needle)
