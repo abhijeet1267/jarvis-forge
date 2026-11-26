@@ -6564,3 +6564,38 @@ Sentinel regression: `--verify-recovery` still **20/20**, exit 0.
 Physical Dock clicks, Minimize/Hide/⌘W/⌘Q and streaming-during-reopen (brief
 items A–J) require a real GUI session. Left for manual acceptance after install.
 No synthesised input or screen capture was used.
+
+### Window-lifecycle candidate installed — 2026-11-26 23:50
+
+Authorized by the user. Installed via `installers/macos/install_app.sh`
+(validates source → backs up → stages → swaps → restores on failure).
+
+| Check | Result |
+|---|---|
+| Source | `1d5df95` |
+| Installed binary | 2026-11-26 23:50, window fix string present |
+| Signature | `codesign --verify --strict` passes |
+| Nesting / staging | none |
+| Rollback | `~/Vantage-rollback-20261126-235018.app` and `/Applications/Vantage.app.backup-20261126-235045` |
+
+Shutdown was clean: SIGTERM to the previous app exited in 1s and released
+:8765 (verified FREE, no orphans) before the swap.
+
+After relaunch (plain `open -n`): app **46826**, backend **46829** as its direct
+child, packaged interpreter, `source_root` `/Applications/Vantage.app/Contents/Resources`,
+profile `~/.jarvis-forge`, `stale: False`.
+
+Production data unchanged: **92 memories, 340 messages, 120 ai_chats** —
+identical to the pre-install baseline.
+
+`--verify-window` run against the **installed** binary: **12/12, exit 0**,
+including "show() restores a closed window to visible". The run exited before
+starting a window or backend and did not disturb the running app (same PIDs
+before and after, health 200).
+
+### Manual acceptance still required
+
+Brief items A–J need a real GUI session and were not performed: physical Dock
+click after closing, Minimize restore, Hide/reactivate, ⌘W, repeated reopen with
+no duplicate windows or backends, close/reopen during streaming, close/reopen
+during recovery, ⌘Q, relaunch, and reopen with the backend unavailable.
