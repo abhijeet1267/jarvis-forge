@@ -6116,3 +6116,45 @@ version 0.2.0, bundle `com.jarvisforge.vantage`, binary sha256 beginning
 `a80d27e127bc67d0`, no `BUILD_PROVENANCE.txt` → **exact revision unknown**. It is no
 longer running (PID 28412 has exited); this session did not terminate it. It was not
 replaced.
+
+## 36. Release handover — 2026-11-27
+
+### Correction to the previous handover: semantic retrieval is available
+
+The earlier note said the active embedder was the lexical `HashingEmbedder` and
+called genuine embeddings an external prerequisite. **That was measured against a
+scratch test profile, not the real one, and was wrong.**
+
+Read without touching any secret (values never printed — only whether set):
+
+    llm_source=env   ai_provider=openai_compatible   llm_enabled=True
+    llm_base_url set=True   llm_api_key set=True   llm_model=groq/openai/gpt-oss-120b
+    embedder=RemoteEmbedder
+
+So a provider *is* configured. The embedder was selected but its call returned
+**HTTP 400**. Diagnosed without reading credentials:
+
+| | |
+| --- | --- |
+| gateway | `127.0.0.1:20128`, up (`/v1/models` → 200), serves 1,025 models |
+| embedding models offered | `ali/text-embedding-v4`, `ali/text-embedding-v3`, `ali/qwen3.7-text-embedding`, `log/embeddinggemma-300m`, `log/plamo-embedding-1b`, `log/qwen3-embedding-0.6b` |
+| configured default | `text-embedding-3-small` → **"No credentials for provider: openai"** |
+
+A configuration mismatch, not a software defect: Vantage asks for an OpenAI model
+the gateway has no openai credential for. Setting `JARVIS_LLM_EMBED_MODEL` to a
+model the gateway serves fixes it, verified:
+
+    ali/text-embedding-v4 -> embed OK, dims=1024
+    retrieval on a real store -> mode=hybrid, keyword=1, vector=2
+
+**Genuine semantic retrieval works once the embed model matches the gateway.**
+
+### Final state
+
+| field | value |
+| --- | --- |
+| source revision | `22ceeb4` |
+| candidate | `macos/Vantage/Vantage.app` |
+| provenance | Python from committed source; **Swift binary includes the uncommitted Restart control** (28 matching strings) |
+| installed app | 0.2.0, `com.jarvisforge.vantage`, sha256 `a80d27e127bc67d0…`, no provenance record → revision **unknown**, not replaced |
+| consolidation scalability | per-row progress; 4,000 rows all processed past a permanent gap; steady state 0 rows / 3 ms |
