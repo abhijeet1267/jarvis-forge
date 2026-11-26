@@ -5444,3 +5444,59 @@ independently below rather than by their disappearance.
   embedder is unreachable the hybrid layer degrades to keyword-only, and when it
   is reachable a stored digest can clear the 0.25 similarity floor for a nonsense
   query. That is a pre-existing retrieval characteristic, not introduced here.
+
+## Genuine streaming (2026-11-26)
+
+`/command/stream` awaited the whole turn then split the finished string into
+word-sized "token" frames. Replaced with real provider streaming.
+
+Measured on the configured provider through the real endpoint:
+
+| | |
+| --- | --- |
+| First token | **0.659 s** |
+| Final | **1.263 s** |
+| Tokens before completion | 283 |
+| Assembled deltas == final reply | **true** (155-token answer with a table, 5 newlines) |
+
+`OpenAIProvider.stream_chat` reuses `_chat_request` with `stream: true`, so the
+payload cannot drift from the non-streaming path; it enforces the same egress
+firewall, runs the blocking read on a worker thread, closes the socket on
+cancellation, and never emits `reasoning`/`reasoning_content` as answer text.
+`JarvisCore.handle_stream` plans first and streams only a conversational turn —
+a tool-backed sentence runs the ordinary path and emits one `final` frame, since
+a battery reading has no tokens to stream. Client disconnect mid-stream leaves
+the backend healthy with no logged errors.
+
+A second defect surfaced while testing: *"Write a two-row Markdown table
+comparing C and Rust …, then one sentence on when to pick each"* was routed to
+`schedule_task` and answered "When should I do that?" — it never reached a model.
+The trigger was the pronoun **"each"**. A cadence word now counts only when it
+introduces a time expression. Four real schedule phrasings still route correctly
+and the planner failure set is byte-identical to baseline.
+
+## Memory consolidation (implemented this pass)
+
+`grep -rn consolidate jarvis/` returned one hit: a comment saying things "are not
+consolidated". The Mnemosyne requirement had never been implemented. Added to the
+existing memory module — one checkpoint table, one summary table, no new store.
+
+Measured on an isolated backend: first pass 3 memories scanned, 1 duplicate
+superseded, 18 summaries written, 0 errors; **second pass 0 / 0 / 0**. Properties
+tested rather than assumed: word order is not duplication, a forgotten record is
+not resurrected, source rows are never deleted, an unchanged conversation is not
+re-summarised. 7 regression tests.
+
+## Mission experience memory — already correct
+
+`remember_mission` / `recall_mission_memory` were already implemented and wired
+into the mission path. Verified with a realistic mission: the stored content
+carries `[Q3 Planning] write the quarterly report into the reports folder ->
+Confirmed: the file reports/q3.md exists (found 2.1 kB)`, verdict `verified`,
+confidence `1.0`; an unverified mission stores `Ran, but nothing was
+independently verified` at confidence `0.5`.
+
+I first reported this as a thin record ("a mission -> Ran, but nothing was
+independently verified") — that was my fake fixture having no `request` or
+`scope`, not the builder. Recorded because the same mistake appeared three times
+this session: reading a defect into code that was already right.
