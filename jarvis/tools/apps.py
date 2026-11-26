@@ -847,7 +847,11 @@ SPECS = [
             #: alias because permissions, confirmations, audit rows and stored job
             #: steps all reference it -- see ToolSpec.aliases.
             aliases=("list_apps",),
-            description="List applications available to launch on this machine.",
+            description=(
+                "List the applications Vantage knows how to launch -- the catalogue, "
+                "not the processes that are running. Ask `get_app_status` for what is "
+                "actually running now."
+            ),
             risk=RiskLevel.READ,
             parameters={},
             required_parameters=[],

@@ -47,6 +47,13 @@ _EXPLICIT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
 _WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
 
+#: Capabilities that must not be reachable by a sentence at all, not even through the
+#: confirmation card. `jarvis/tools/persistence.py` states the rule for these two: a
+#: login item changes what runs when nobody is watching, and "there is deliberately no
+#: planner route to either write". The unambiguous commands ("install the login item")
+#: still have their own gated route; this only keeps a *name match* from reaching them.
+_NO_PLANNER_ROUTE = frozenset({"enable_host_persistence", "disable_host_persistence"})
+
 #: The only sequence markers this planner will decompose on. A bare "then" is
 #: deliberately excluded -- it appears inside the content a user asks to be
 #: written ("containing: first line then second line"), and splitting there would
@@ -1170,6 +1177,14 @@ class RulePlanner:
         # each app's process and names the ones actually running, which is what
         # the sentence asked. Only the running/open wording takes this branch;
         # "list my apps" still means the catalogue.
+        #
+        # "the CURRENT application" is neither: it asks about one app, the one in
+        # front. This rule runs before `_frontmost_app`, so without the exclusion
+        # below it claimed "show the current application" and answered with the
+        # catalogue -- the frontmost route was unreachable for that phrasing.
+        if re.search(r"\b(current|front|frontmost)\s+(application|app|window)\b", text) \
+                or re.search(r"\bwhich\s+(app|application)\s+(is\s+)?in\s+front\b", text):
+            return None
         if re.search(r"\b(running|open|open right now|active|up)\b", text):
             return Intent("app_status", tool="get_app_status")
         return Intent("list_apps", tool="get_running_applications")
@@ -2907,7 +2922,7 @@ class RulePlanner:
                     # the sentence is excluded outright.
                     not re.match(r"\s*(remember|note|keep\s+in\s+mind)\b", raw, re.I)
                     and re.search(r"\bpersistence\b", text)
-                    and re.search(r"\b(vantage|app|laptop|login|log\s+in|startup|"
+                    and re.search(r"\b(vantage|app|laptop|host|login|log\s+in|startup|"
                                   r"boot|keep\s+running|survive|relaunch|restart|window)\b",
                                   text)
                 ):
@@ -5671,6 +5686,21 @@ class RulePlanner:
         cannot repeat Phase 29's defect of claiming an action it cannot fill.
         """
         matches = self._capability_matches(text)
+        # A name match is not a request. The words "enable host persistence" are the
+        # tool's own name, so this fallback matched it verbatim and emitted the write.
+        # That is the one gated capability the registry says must never have a planner
+        # route at all -- `jarvis/tools/persistence.py`: "There is deliberately no
+        # planner route to either write. A mis-parsed sentence should not be able to
+        # install something that runs unattended." A login item is the one capability
+        # whose effect is running when nobody is watching, so for these two the route
+        # does not exist even though the card would still stand in front of it.
+        #
+        # Every other gated capability keeps its route: naming `approve_pairing` reaches
+        # it and the permission engine still stops it (Phase 30 pins exactly that), so
+        # this is deliberately a two-name exclusion and not a blanket `requires_confirmation`
+        # filter -- that filter was tried here and broke Phase 30's promise.
+        matches = [s for s in matches
+                   if s.name not in _NO_PLANNER_ROUTE]
         if not matches:
             return None
         if len(matches) > 1:

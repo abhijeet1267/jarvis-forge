@@ -450,7 +450,17 @@ def test_a_run_attempt_cannot_erase_a_denial(tmp_path, spy):
     assert _step(denied.json(), "S1")["detail"] == "denied by the operator"
 
     attempt = client.post(f"/missions/{mission_id}/run", headers=HEADERS, json={})
-    assert attempt.status_code == 404, attempt.text
+    # The refusal is a **readable** refusal now, not a bare 404. The runner
+    # deliberately returns the mission in `blocked` with the denial as its
+    # reason: "raising would turn the refusal into a 404 with no body, so a
+    # caller could not read the record it was refused against". The security
+    # property this test exists for is unchanged and asserted below — the
+    # denial survives the attempt, and no fresh confirmation is minted. Only
+    # the transport changed, and 200-with-a-blocked-mission is the richer one.
+    assert attempt.status_code == 200, attempt.text
+    assert attempt.json()["state"] == "blocked", attempt.json()
+    assert "denied by the operator" in (attempt.json().get("reason") or ""), (
+        "the refusal must say why it was refused")
 
     after = _step(_state(mission_id), "S1")
     assert after["status"] == "failed", (

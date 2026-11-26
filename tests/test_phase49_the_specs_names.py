@@ -196,7 +196,15 @@ def test_a_grant_written_under_the_old_name_is_honoured_by_the_new(core):
 @pytest.mark.parametrize("utterance,tool", [
     ("open safari", "open_application"),
     ("what is my battery", "get_battery_status"),
-    ("what apps are running", "get_running_applications"),
+    # "what apps are running" asks a question about *processes*, and the spec's own
+    # name for that answer is `get_app_status` -- which observes each app's process.
+    # This row used to point at `get_running_applications`, but that handler is
+    # `list_apps`: its message is "I know 16 applications", an inventory of what
+    # Vantage can launch, and it reports a tool name it does not implement. Routing a
+    # running question there answered a different question. The route was corrected
+    # in the planner (see the `_list_apps` comment dated 2026-11-25), so the spec row
+    # is updated to the handler the spec actually describes.
+    ("what apps are running", "get_app_status"),
     # The spec's own §6.1 row: "Give me a system status" -> get_machine_snapshot. The
     # repo also has a narrower `system_status`, so this asserts the *laptop-condition*
     # phrasings reach the snapshot at all -- measured before this phase, none of them

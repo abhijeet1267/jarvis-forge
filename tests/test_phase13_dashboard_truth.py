@@ -80,7 +80,25 @@ def workspace(tmp_area, monkeypatch) -> Path:
     The route refuses absolute paths outside the workspace by design (Phase 12),
     so a test that hands it ``/tmp/...`` gets a refusal, not an action. Naming
     files relative to the workspace is what the user-facing path actually does.
+
+    Setting ``file_workspace`` alone is not enough. ``_resolve_workspace`` gives an
+    open workspace precedence over that default -- deliberately, and its own
+    docstring says why: "with exactly one project open and nothing selected, that
+    project is the one they mean". Any test anywhere in the session that ran
+    ``open_workspace`` leaves its directory registered process-wide, so under a
+    combined run this test's relative write followed that leftover project
+    instead. The file was written, verified, and simply not where this fixture
+    said. Reproduced: `test_phase39`'s workspace test next to this file fails it,
+    while it passes alone.
+
+    An empty registry is what this fixture actually needs -- a scratch directory
+    and no project claiming the sentence.
     """
+    from jarvis.coding.workspace import get_workspace_registry
+
+    registry = get_workspace_registry()
+    monkeypatch.setattr(registry, "all", lambda *a, **k: [])
+    monkeypatch.setattr(registry, "resolve", lambda *a, **k: None)
     monkeypatch.setattr(get_settings(), "file_workspace", str(tmp_area))
     return tmp_area
 
@@ -243,17 +261,31 @@ async def test_simulated_actuation_is_not_shown_as_verified(core, monkeypatch, s
 
 
 async def test_partial_forget_renders_unknown_not_verified(core, state_of):
-    """A memory deletion that left a copy behind must not read as done."""
-    # Through the pipeline, not the tool: the spoken path is what writes the
-    # second copy (the session echo), and a single-row fact really does forget
-    # cleanly -- asserting UNKNOWN on that would be testing the wrong thing.
+    """A memory deletion that left a copy behind must not read as done.
+
+    This used to rely on the spoken path writing a second row (a session echo
+    quoting the request), and asserted `len(rows) >= 2`. That duplication is
+    gone — `_MEMORY_TOOLS` now suppresses it, because every recall returned the
+    same content in two voices. The test's own failure message invited exactly
+    this rewrite; the property it guards has not changed, so the leftover copy
+    is now created deliberately instead of relying on a bug that was fixed.
+    """
     await core.handle(CommandRequest(
         text="remember that phase13 canary fact QK72ZZ", source="test"))
     rows = core.db.query(
         "SELECT id, scope FROM memories WHERE content LIKE '%QK72ZZ%' ORDER BY rowid")
-    assert len(rows) >= 2, (
-        f"expected the fact row plus an echo, got {len(rows)} -- the duplication "
-        "this test guards against may no longer happen, so simplify it")
+    assert len(rows) == 1, (
+        f"the fact should be stored once; got {len(rows)} rows -- if the echo is "
+        "back, that is the two-voices defect returning")
+
+    # A second copy of the same fact, the way a duplicate would arise in real
+    # use: same content, separate row. Forgetting only the first must not read
+    # as though the fact is gone.
+    core.memory.remember("phase13 canary fact QK72ZZ", scope="long_term")
+    rows = core.db.query(
+        "SELECT id, scope FROM memories WHERE content LIKE '%QK72ZZ%' ORDER BY rowid")
+    assert len(rows) >= 2, "the leftover copy was not created, so this proves nothing"
+
     named = [r for r in rows if r["scope"] == "long_term"] or rows
     try:
         forgotten = await core.tools.handler("forget_memory")(

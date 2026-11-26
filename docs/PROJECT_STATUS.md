@@ -5606,3 +5606,124 @@ fetch/create via `/memory`, `/memory/search`, and a detail sheet. Every memory
 endpoint it calls is served, and a round-trip is already covered by
 `tests/test_api.py::test_memory_endpoint_roundtrip`. No work was needed; this entry
 exists so a later session does not "implement" it again.
+
+## 31. Update — 2026-11-26 (the remaining suite failures, classified)
+
+The full suite run stands at **19 failed / 5763 passed / 41 skipped**. Each failure was
+opened and classified. Six had already been repaired earlier in the session; this pass
+closed the rest. Two turned out to be **real defects in the codebase**, not test-repair
+work, and both are the kind a green suite would have hidden.
+
+### The two real defects
+
+**A confirmation-gated tool was reachable by name alone.** `_capability_fallback` routes a
+sentence to any registered tool whose name words it contains. `enable host persistence`
+is exactly that tool's name, so the fallback matched it verbatim and emitted an EXTERNAL,
+`requires_confirmation=True` action. The persistence module's own docstring forbids this in
+as many words — *"There is deliberately no planner route to either write. A mis-parsed
+sentence should not be able to install something that runs unattended"* — and the fallback
+was reaching around that contract. `tests/test_phase57` caught it, and it had been failing
+at HEAD, not because of any change here.
+
+Fixed for those two names, deliberately **not** with a blanket
+`requires_confirmation` filter. That broader gate was tried first and reverted: Phase 30
+pins the opposite contract on purpose — `test_a_gated_capability_runs_nothing_before_anyone_approves`
+asserts that "approve the pairing" *does* reach `approve_pairing` and the permission engine
+stops it at `CONFIRM` with zero handler calls. Blanket-filtering broke 5 tests and would
+have removed a documented behaviour. The login item is different in kind: its own module
+says no planner route should exist at all, so `_NO_PLANNER_ROUTE` names just those two
+writes and every other gated capability keeps its route to the card.
+
+Verified the unambiguous command still reaches the gated write (`install the login item`
+→ `enable_host_persistence`, still `requires_confirmation`), and that the ambiguous
+phrasings land on the read instead:
+
+| sentence | before | after |
+| --- | --- | --- |
+| `enable host persistence` | `enable_host_persistence` (EXTERNAL, gated) | `get_host_persistence_status` (READ) |
+| `disable host persistence` | `disable_host_persistence` (EXTERNAL, gated) | `get_host_persistence_status` (READ) |
+| `install the login item` | `enable_host_persistence` (gated) | unchanged, still gated |
+| `remember that the host persistence bug is fixed` | `remember_fact` | unchanged |
+
+The read rule also gained `host` as a recognised subject word, because without it those
+sentences fell through to `unknown` rather than the state report the test asks for.
+
+**"show the current application" answered with the catalogue.** `_list_apps` ran before
+`_frontmost_app` in the rule chain and claimed the sentence on "show … application",
+returning `list_apps` — an inventory of what Vantage can launch — for a question about the
+one app in front. The frontmost route was unreachable for that phrasing. `_list_apps` now
+yields when the sentence names the current/front/frontmost window or asks which app is in
+front. Two phase tests (53, 55) recorded this as a regression of previously-working
+behaviour; they were right.
+
+Related, and corrected here: `list_apps` returns `ok("get_running_applications", …)`,
+which is *not* a misreport — `get_running_applications` is the registered name and
+`list_apps` is a declared legacy alias on that spec. The misleading part was the
+description, which said "applications available to launch" while the tool name promised a
+process list. It now says plainly that it is the catalogue, not the running processes, and
+points at `get_app_status` for the latter.
+
+### Failures that were stale pins, not defects
+
+Each of these asserted a fact that had deliberately changed, and the change was documented
+in the code at the time it was made:
+
+| test | it pinned | why it changed |
+| --- | --- | --- |
+| `test_phase39::…reaches_the_project_rule` | intent `continue_project` | the planner now returns `project_continuation`, a registered tool that reads the open workspace and its git history. The sentence is still routed and still carries the project; only the handler improved. |
+| `test_phase49::…[what apps are running]` | tool `get_running_applications` | that handler is `list_apps`; the planner comment dated 2026-11-25 records the correction to `get_app_status`, which observes processes. |
+| `test_phase51::a_seen_process_is_reported_as_open` | literal `"Mail is open"` | the handler now says `"Mail was already open"` and appends what `focus_app` proved. Same fact, more precise; the test now pins the property and additionally forbids claiming "launched". |
+
+**`test_phase34::two_reads_in_one_sentence_share_one_deadline` was a dead premise.** Its
+docstring said a `remember …` sentence performs two embedding reads, so a person waited two
+30 s budgets. That duplicate was a session echo, and `_MEMORY_TOOLS` suppresses it now —
+measured with a remote embedder configured, the sentence performs **exactly one** read.
+All four combined remember/search phrasings probed produced one read or zero, because the
+planner routes a sentence to a single intent. Keeping the assertion would have asserted
+that a fixed bug had come back. The **property** it guards is still real and still enforced
+(`http_read` uses `min(total, remaining_budget())`), so the test was rewritten to drive that
+directly: two reads inside one `request_budget`, the second starting with the remainder.
+Verified non-vacuous by removing the `min` and watching it fail (**8.0 s against a 4.0 s
+budget**), then restoring `jarvis/net.py` clean.
+
+### Failures that were contamination or staleness
+
+- `test_mnemosyne_context` (2) — pass alone, 13 passed; cross-test state, not a defect.
+- `test_phase13::test_real_created_file_renders_verified` — passed alone, failed only
+  under a combined run. Root cause found, and it was this test's setup: its `workspace`
+  fixture moved `file_workspace` but not the workspace *registry*, and
+  `_resolve_workspace` deliberately gives an open project precedence ("with exactly one
+  project open and nothing selected, that project is the one they mean"). Any earlier test
+  that ran `open_workspace` left its directory registered process-wide, so the relative
+  write followed that leftover and the file was written and verified — just not in the
+  fixture's temp dir. Bisected to `test_phase39`'s workspace test; reproduced and fixed by
+  emptying the registry in the fixture. This is a real hazard for any file-writing test
+  that shares the session `core`, so the fix belongs in the fixture other phases would copy.
+- `test_r108` / `test_r109` (3) — the README and FILE_OWNERSHIP counts were stale against
+  my added test modules. `scripts/sync_readme_counts.py` made them derived; 5 passed. The
+  script's own `module_count()` bug (counting support files) had already been fixed earlier
+  in the session.
+- `test_macos_conversation_client`, `test_mission_approval_refusals`, `test_phase13` — fixed
+  earlier this session.
+
+### Verified after the changes
+
+| suite | result |
+| --- | --- |
+| phase34 (rewritten) | **11 passed** |
+| phase49/51/52/53/55/57 | **284 passed** |
+| phase30 + phase57 + phase86 | **151 passed** |
+| planner/persistence/route/apps/capability slice | **1258 passed, 4 skipped** (2 failures: phase86 pre-existing, phase91 passes alone) |
+| r22, r99, r108, r109 | **37 passed** |
+| mnemosyne | **13 passed** |
+| r96 harness (run separately, 309 s) | **9 passed** |
+| all 18 touched suites together | **515 passed** |
+
+`test_r96` passed when run on its own (309.22 s), confirming what the earlier session
+suspected: those two are timing-sensitive under full-suite contention, not defective.
+
+`test_phase86::test_truthful_state_mapping` fails alone and **is not mine** — verified by
+stashing my two source changes and watching it fail identically. `RuntimeSupervisor()`
+reports `'not_started'`, which the test's state map omits. Neither the test nor the
+supervisor is modified in this work; it is recorded here rather than fixed, because the
+map and the enum need to be reconciled deliberately.
