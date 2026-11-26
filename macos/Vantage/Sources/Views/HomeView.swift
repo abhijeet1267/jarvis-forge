@@ -164,6 +164,12 @@ struct HomeView: View {
                     detail: backendDetail
                 )
 
+                // The one recovery surface. Shown by the same rule everywhere:
+                // the shared ConnectionPresentation decides, so Home cannot
+                // disagree with Settings or the footer about whether something
+                // is wrong or which controls apply.
+                BackendRecoveryCard(backend: backend)
+
                 // Needs attention — the first thing a person should see is a
                 // problem, not a metric. Shown only when there are items; a
                 // failed fetch is a section error, never "all clear".
@@ -334,25 +340,35 @@ struct HomeView: View {
         sectionErrors[section] == nil ? knownValue : "—"
     }
 
+    /// Home's status pill, driven by the shared presentation so it cannot
+    /// disagree with the toolbar, Settings or the recovery card.
+    private var connection: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
+    }
+
     private var backendStatus: StatusCard.Status {
-        switch backend.state {
-        case .running: return .ok
-        case .starting, .checking, .recovering: return .warn
-        case .error, .stopped: return .bad
-        case .unknown: return .off
+        switch connection.kind {
+        case .connected: return .ok
+        case .starting, .reconnecting, .recovering: return .warn
+        case .restartRequired, .backendConflict: return .warn
+        case .recoveryFailed, .authenticationFailed: return .bad
+        case .stopped: return .off
         }
     }
 
     private var backendDetail: String {
-        // The state outranks the health payload. `/health` can answer while
-        // identity resolution has already rejected the backend -- a foreign
-        // profile, another checkout, a service that is not Vantage at all --
-        // and this used to print "201 tools · Provider: openai" underneath a red
-        // Down pill with no explanation anywhere in the window. When the state
-        // is an error, that error *is* the detail; the health numbers are only
-        // a description of a backend this app has decided not to trust.
-        if case .error(let message) = backend.state {
-            return message.isEmpty ? "Backend unreachable" : message
+        // Identity outranks health. `/health` can answer while identity has
+        // already refused the backend, and this used to print "201 tools ·
+        // Provider: openai" under a red pill with no explanation. When the
+        // presentation is a failure or conflict, its own sentence is the detail.
+        switch connection.kind {
+        case .recoveryFailed, .backendConflict, .authenticationFailed,
+             .restartRequired, .stopped:
+            return connection.help
+        case .starting, .reconnecting, .recovering:
+            return connection.help
+        case .connected:
+            break
         }
         if let h = backend.health {
             var parts: [String] = ["\(h.tools ?? 0) tools"]
@@ -360,17 +376,7 @@ struct HomeView: View {
             if let prov = h.ai_provider { parts.append("Provider: \(prov)") }
             return parts.joined(separator: " · ")
         }
-        // health is nil: the state tells the truth, not a bare "Loading…" that
-        // would sit next to a red dot and read as stuck.
-        switch backend.state {
-        case .checking, .starting, .unknown: return "Connecting…"
-        case .recovering(let attempt):
-            return "Recovering — restarting the backend (attempt \(attempt) of "
-                + "\(BackendManager.Supervision.maxAttempts))"
-        case .error(let message): return message.isEmpty ? "Backend unreachable" : message
-        case .stopped(let reason): return "Stopped — \(reason)"
-        case .running: return "Connecting…"
-        }
+        return connection.help
     }
 
     // MARK: - Data loading

@@ -49,11 +49,19 @@ enum BackendLifecycleState: String, Codable, CaseIterable {
 /// second click is a no-op rather than a second process.
 actor BackendLifecycle {
 
-    /// The script's actions. `stop` is intentionally not exposed to the UI.
+    /// The script's actions.
+    ///
+    /// `stop` is exposed to the UI now, but only behind the same ownership proof
+    /// every other action uses: the script refuses to signal anything it cannot
+    /// prove is this checkout's or this bundle's backend, so offering the button
+    /// cannot widen what is safe. It is offered where the product says "Stop
+    /// Backend, where supported" — a foreign or other-checkout owner shows no
+    /// stop control at all.
     enum Action: String {
         case status
         case start
         case restart
+        case stop
         case migrate
     }
 

@@ -648,13 +648,12 @@ private struct VantageToolbar: View {
     /// token from an absent server because those need different fixes.
     @ViewBuilder
     private var connectionState: some View {
-        let presentation = ConnectionPresentation(state: backend.state,
-                                                  stale: backend.stale)
+        let presentation = ConnectionPresentation(backend: backend)
         HStack(spacing: V.Space.xs) {
             Circle()
                 .fill(presentation.colour)
                 .frame(width: 6, height: 6)
-            Text(presentation.label)
+            Text(presentation.shortLabel)
                 .font(V.Font.caption)
                 .foregroundStyle(V.textSecondary)
                 .lineLimit(1)
@@ -666,166 +665,37 @@ private struct VantageToolbar: View {
     }
 }
 
-/// Maps the backend state to the one sentence the toolbar shows.
-///
-/// Kept as a value type so it is testable without a running backend, and so a
-/// future state addition fails to compile here rather than silently rendering a
-/// blank chip.
-struct ConnectionPresentation {
-    let label: String
-    let help: String
-    let colour: Color
-
-    init(state: BackendManager.State, stale: Bool) {
-        if stale {
-            // Stale is a warning, not an outage: the app stays usable.
-            label = "Restart needed"
-            help = "The running backend is older than the code on disk."
-            colour = V.warning
-            return
-        }
-        switch state {
-        case .running:
-            label = "Connected"
-            help = "Authenticated against the local backend."
-            colour = V.jade
-        case .checking:
-            label = "Checking…"
-            help = "Looking for a running backend."
-            colour = V.azure
-        case .starting:
-            label = "Starting…"
-            help = "The backend process is coming up."
-            colour = V.azure
-        case .recovering(let attempt):
-            label = "Recovering…"
-            help = "The backend stopped unexpectedly; restarting it (attempt \(attempt) of "
-                + "\(BackendManager.Supervision.maxAttempts))."
-            colour = V.warning
-        case .unknown:
-            label = "Not checked"
-            help = "Connection state has not been established yet."
-            colour = V.textTertiary
-        case .stopped(let reason):
-            label = "Offline"
-            help = reason.isEmpty ? "The backend is not running." : reason
-            colour = V.textTertiary
-        case .error(let message):
-            label = "Error"
-            help = message
-            colour = V.danger
-        }
-    }
-}
-
 private struct StatusFooter: View {
     @ObservedObject var backend: BackendManager
 
-    /// Set when the person asks for the recovery the footer offers, so the
-    /// confirmation is anchored to the same control that named the problem.
-    @State private var confirmingRecovery = false
-
-    private var isLegacy: Bool {
-        backend.lifecycleState?.kind == .legacy
-    }
-
-    /// The recovery this state permits, or nil when nothing is offered. Mirrors
-    /// the Settings rule: only a provably-ours stale backend, or a proven-legacy
-    /// one, or a free port may be acted on. A foreign owner, another checkout or
-    /// an unknown state shows none — those need a person, not a button.
-    private var recoveryTitle: String? {
-        guard let status = backend.lifecycleState else { return nil }
-        switch status.kind {
-        case .ours where status.stale == true: return "Restart Backend…"
-        case .legacy where status.migratable: return "Upgrade Backend…"
-        case .free: return "Start Backend"
-        default: return nil
-        }
-    }
-
-    private var kind: StatusKind {
-        // An older Vantage backend from this checkout is serving traffic but
-        // predates /health/identity: usable, but an upgrade is available, so
-        // amber "pending" rather than the red of a dead backend.
-        if isLegacy { return .pending }
-        // A stale backend is connected but running older code than is on
-        // disk. It is usable, so the dot is amber (pending) — but the text
-        // must not read plain "Backend connected", which is how a stale
-        // process went unnoticed.
-        if backend.stale && backend.state == .running { return .pending }
-        switch backend.state {
-        case .running: return .connected
-        case .starting, .checking, .unknown, .recovering: return .pending
-        case .error: return .error
-        case .stopped: return .idle
-        }
-    }
-
-    private var text: String {
-        if isLegacy { return "Older backend — upgrade available" }
-        if backend.stale && backend.state == .running { return "Connected — restart needed" }
-        switch backend.state {
-        case .unknown, .checking: return "Checking…"
-        case .running: return "Backend connected"
-        case .starting: return "Starting…"
-        case .recovering(let attempt):
-            return "Recovering — attempt \(attempt) of \(BackendManager.Supervision.maxAttempts)"
-        case .stopped(let reason): return reason.isEmpty ? "Disconnected" : reason
-        case .error(let message): return message.isEmpty ? "Error" : message
-        }
+    private var presentation: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.xs) {
             Rectangle().fill(V.divider).frame(height: 1)
             HStack(spacing: V.Space.s) {
-                Image(systemName: kind.symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(kind.colour)
-                Text(text)
+                Circle()
+                    .fill(presentation.colour)
+                    .frame(width: 6, height: 6)
+                Text(presentation.shortLabel)
                     .font(V.Font.caption)
                     .foregroundStyle(V.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            // The recovery gets its own row: the sidebar is 208pt, and sharing
-            // one row with the status truncated the sentence this control
-            // exists to explain ("Conn…eeded") and squeezed the button into a
-            // wrapped two-line stub.
-            if let title = recoveryTitle {
-                Button(title) {
-                    if backend.lifecycleState?.kind == .free {
-                        // Starting nothing is a no-op: no confirmation.
-                        Task { await backend.migrateOrRestart() }
-                    } else {
-                        confirmingRecovery = true
-                    }
-                }
-                .buttonStyle(VSecondaryButtonStyle())
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(backend.isLifecycleBusy)
-                .help("Uses backend_lifecycle.py, which acts only on a backend it can prove is this checkout's.")
-            }
+            // The same recovery surface the rest of the app shows. It renders
+            // only while something needs attention, so a healthy backend leaves
+            // the footer to its one status line.
+            BackendRecoveryCard(backend: backend)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, V.Space.l)
         .padding(.vertical, V.Space.s + 2)
         .background(V.sidebar)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Backend status: \(text)")
-        .vConfirm(
-            recoveryTitle ?? "",
-            message: "Vantage stops the backend it can prove is this checkout's, waits for the "
-                + "port to close, then starts the current build and checks its identity. "
-                + "Nothing else on the machine is signalled.",
-            confirm: "Continue",
-            isPresented: $confirmingRecovery,
-            destructive: false
-        ) {
-            Task { await backend.migrateOrRestart() }
-        }
+        .accessibilityLabel("Backend status: \(presentation.label)")
     }
 }
 

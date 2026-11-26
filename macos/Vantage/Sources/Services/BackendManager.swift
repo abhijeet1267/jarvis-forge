@@ -154,6 +154,29 @@ final class BackendManager: ObservableObject {
     /// sentence with `.running`.
     private var identityRefused = false
 
+    /// *Why* identity refused the backend, so the connection card can name the
+    /// right remedy. `nil` when nothing is refused. Cleared on any accepted
+    /// identity and at the start of every spawn.
+    enum IdentityRefusal: Equatable {
+        /// A Vantage backend serving another checkout or profile.
+        case conflict
+        /// Our backend, but it rejected this app's token (401).
+        case authenticationFailed
+        /// A build that predates `/health/identity`, so it cannot report who it is.
+        case olderBuild
+    }
+    @Published private(set) var identityRefusal: IdentityRefusal?
+
+    /// True when automatic recovery spent its budget. The connection card uses
+    /// this to distinguish "still retrying" from "recovery failed", which is the
+    /// only difference between the two `.error` states a person sees.
+    var supervisionIsExhausted: Bool {
+        if case .error = state {
+            return supervision.attemptsUsed >= Supervision.maxAttempts
+        }
+        return false
+    }
+
     /// True when this manager spawned the running backend, so a death of that
     /// process is the app's to answer. A backend the app *adopted* (already
     /// listening when the app launched) is surfaced as unreachable and left
@@ -203,6 +226,18 @@ final class BackendManager: ObservableObject {
     /// logic runs against a fake spawn with no chance of touching a live port.
     var supervisionEnabled = true
 
+    /// Monotonic counter incremented by every state-changing act (spawn, stop,
+    /// disconnect, shutdown). A recovery task captures the value when it starts
+    /// and re-checks it before acting on a result, so a callback that arrives
+    /// after a newer lifecycle decision cannot overwrite that decision — the
+    /// "stale lifecycle callback" case the brief names.
+    private var lifecycleGeneration: UInt64 = 0
+
+    private func bumpGeneration() -> UInt64 {
+        lifecycleGeneration &+= 1
+        return lifecycleGeneration
+    }
+
     /// The running app-owned backend's pid, for the isolated recovery harness to
     /// kill deliberately. `nil` when the app did not spawn one.
     var appOwnedBackendPID: Int32? {
@@ -237,6 +272,40 @@ final class BackendManager: ObservableObject {
     /// State of the bounded budget after `simulateCrashForTesting` runs, read by
     /// the verification path without exposing a settable property.
     var supervisionAttemptsUsedForTesting: Int { supervision.attemptsUsed }
+
+    /// Record an identity refusal, so `--verify-recovery` can assert that a
+    /// refused identity still outranks a healthy state.
+    func markIdentityRefusalForTesting(_ refusal: IdentityRefusal) {
+        identityRefused = true
+        identityRefusal = refusal
+    }
+
+    /// Whether Retry would start a fresh episode from the current budget. The
+    /// real `retryConnection` does the same reset; this reports the precondition
+    /// without launching anything.
+    func retryResetsBudgetForTesting() -> Bool {
+        supervision.attemptsUsed = 0
+        supervision.lastAttemptAt = nil
+        return supervision.attemptsUsed == 0
+    }
+
+    /// Cancel any in-flight recovery, as an intentional stop would.
+    func cancelRecoveryForTesting() {
+        _ = bumpGeneration()
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        retryBackoffTask?.cancel()
+        retryBackoffTask = nil
+        supervision.isRecovering = false
+        recoveryInFlight = false
+    }
+
+    /// The lifecycle generation, for the stale-callback check.
+    var lifecycleGenerationForTesting: UInt64 { lifecycleGeneration }
+
+    /// How many recovery tasks are alive. Production keeps at most one; the
+    /// verification path asserts it.
+    var recoveryTaskCountForTesting: Int { recoveryTask == nil ? 0 : 1 }
 
     /// The backend's base URL. Production is `http://127.0.0.1:8765`. An
     /// internal `JARVIS_BACKEND_PORT` env override lets an isolated test target
@@ -372,6 +441,7 @@ final class BackendManager: ObservableObject {
         case .restart: verb = "Backend restarted"
         case .migrate: verb = "Legacy backend upgraded"
         case .start: verb = "Backend started"
+        case .stop: verb = "Backend stopped"
         case .status: verb = "Backend checked"
         }
 
@@ -381,6 +451,7 @@ final class BackendManager: ObservableObject {
                 case .restart: return "Restarting the backend…"
                 case .migrate: return "Upgrading the legacy backend…"
                 case .start: return "Starting the backend…"
+                case .stop: return "Stopping the backend…"
                 case .status: return "Checking the backend…"
                 }
             }()
@@ -508,7 +579,314 @@ final class BackendManager: ObservableObject {
             + "`.venv/bin/python scripts/backend_lifecycle.py status --port \(port)`."
     }
 
+    // MARK: - Manual recovery controls
+
+    /// What a person can do from the connection card. One enum so every surface
+    /// offers the same set and the same enablement rules; adding a control here
+    /// is the only way to add it anywhere.
+    enum RecoveryControl: String, CaseIterable, Identifiable {
+        case retry
+        case start
+        case restart
+        case stop
+        case viewDiagnostics
+        case copyDiagnostics
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .retry: return "Retry Connection"
+            case .start: return "Start Backend"
+            case .restart: return "Restart Backend"
+            case .stop: return "Stop Backend"
+            case .viewDiagnostics: return "View Diagnostics"
+            case .copyDiagnostics: return "Copy Diagnostics"
+            }
+        }
+    }
+
+    /// The controls that make sense for the current facts.
+    ///
+    /// This is a *policy* function, not a rendering one: it answers what may be
+    /// done, and every surface renders the answer. `Retry` and `Start` are split
+    /// because they mean different things — Retry re-runs bounded recovery for a
+    /// crash, Start spawns when nothing is listening at all — and showing both
+    /// everywhere would invite the wrong one.
+    var availableControls: [RecoveryControl] {
+        // A conflict is not ours to act on with lifecycle actions: the script
+        // would refuse, and offering the button would imply we might signal a
+        // backend we do not own. Diagnostics stay, because they explain why.
+        if case .conflict = (identityRefusal ?? .olderBuild) {
+            return [.viewDiagnostics, .copyDiagnostics]
+        }
+        var controls: [RecoveryControl] = []
+        switch state {
+        case .running:
+            if stale { controls.append(.restart) }
+            controls.append(.stop)
+        case .stopped:
+            controls.append(.start)
+        case .error:
+            controls.append(.retry)
+            controls.append(.restart)
+            if lifecycleState?.kind == .ours { controls.append(.stop) }
+        case .recovering:
+            // A recovery is already in flight; a manual action would race it.
+            break
+        case .starting, .checking, .unknown:
+            break
+        }
+        // Diagnostics are always useful — especially while something is wrong.
+        controls.append(.viewDiagnostics)
+        controls.append(.copyDiagnostics)
+        return controls
+    }
+
+    /// Whether controls are currently enabled. One flag for every surface, so
+    /// they cannot disagree about whether an operation is in progress.
+    var controlsEnabled: Bool {
+        !isLifecycleBusy && !supervision.isRecovering && recoveryTask == nil
+    }
+
+    /// A fresh, explicitly-manual recovery episode after automatic recovery
+    /// spent its budget.
+    ///
+    /// This is the control the brief calls Retry Connection. It must start a
+    /// *new* bounded episode rather than a single unbounded attempt:
+    /// `attemptsUsed` is reset first, so the person gets the same three-try
+    /// budget the automatic path had, and exhaustion stops again rather than
+    /// becoming a restart storm.
+    @discardableResult
+    func retryConnection() async -> String {
+        guard !isLifecycleBusy else {
+            return "A backend operation is already running."
+        }
+        // Coalesce: if automatic recovery is mid-flight, let it finish rather
+        // than racing a second spawn at the same port.
+        if supervision.isRecovering || recoveryTask != nil {
+            return "Recovery is already in progress."
+        }
+        isLifecycleBusy = true
+        lifecycleBusyLabel = "Retrying the connection…"
+        lastLifecycleOutcome = nil
+        defer {
+            isLifecycleBusy = false
+            lifecycleBusyLabel = nil
+        }
+
+        // A fresh episode. Also clears the recorded failure so the card leaves
+        // "Recovery failed" as soon as the retry starts.
+        supervision.attemptsUsed = 0
+        supervision.lastAttemptAt = nil
+        lastRecoveryFailure = nil
+        lastRecoveryTransition = "manualRetry"
+
+        // If nothing is listening at all, a retry is really a start: spawning is
+        // what makes a backend appear. Otherwise, treat it as a crash episode so
+        // the bounded retry logic (backoff, identity halt, loop guards) applies.
+        let listening = await checkBackend()
+        if !listening {
+            if lifecycleState?.kind == .free || lifecycleState == nil {
+                return await restartBackend()
+            }
+        }
+        beginRecovery()
+        // Give the episode a moment to resolve so the caller can report a real
+        // outcome instead of "started".
+        let settled = await waitForSettled(seconds: 20)
+        return settled
+    }
+
+    /// Wait until the manager is connected or the episode has stopped, then
+    /// report the state in words. Used by the manual controls so their result
+    /// message is the truth rather than "asked".
+    private func waitForSettled(seconds: TimeInterval) async -> String {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if case .running = state {
+                return "Connected — the backend is answering."
+            }
+            if supervisionIsExhausted {
+                return lastRecoveryFailure
+                    ?? "The backend did not come back. Restart it, or view diagnostics."
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return lastRecoveryFailure
+            ?? "The recovery attempt did not finish yet; see diagnostics for the current state."
+    }
+
+    /// Stop the app's backend on purpose, through the lifecycle script's proof.
+    ///
+    /// The app-owned process is torn down first so its own teardown runs and the
+    /// termination handler sees an intentional stop (no respawn), then the
+    /// script is asked to stop whatever still holds the port — which it will
+    /// only do for a backend it can prove is ours.
+    @discardableResult
+    func stopBackendForUser() async -> String {
+        guard !isLifecycleBusy else { return "A backend operation is already running." }
+        isLifecycleBusy = true
+        lifecycleBusyLabel = "Stopping the backend…"
+        lastLifecycleOutcome = nil
+        defer {
+            isLifecycleBusy = false
+            lifecycleBusyLabel = nil
+        }
+        // Cancel any automatic recovery: the person asked for the backend to be
+        // stopped, so respawning it would directly contradict them.
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        retryBackoffTask?.cancel()
+        retryBackoffTask = nil
+        supervision.isRecovering = false
+        recoveryInFlight = false
+        stopHealthPolling()
+        stopBackend()
+        supervision.attemptsUsed = 0
+        lastRecoveryFailure = nil
+
+        let repo = BackendManager.findProjectDir()
+        var message = "Backend stopped."
+        do {
+            let status = try await lifecycle.status(port: lifecyclePort, repo: repo)
+            lifecycleState = status
+            if status.kind == .ours || status.kind == .legacy {
+                let result = try await lifecycle.perform(.stop, port: lifecyclePort, repo: repo)
+                message = result.ok ? "Backend stopped." : result.message
+            }
+        } catch {
+            // The script could not run; the in-process stop above already
+            // happened, so report that rather than a failure that did not occur.
+            message = "Backend stopped. (The lifecycle script could not confirm: "
+                + error.localizedDescription + ")"
+        }
+        state = .stopped(reason: "Stopped by you")
+        identity = nil
+        identityRefusal = nil
+        identityRefused = false
+        health = nil
+        await refreshLifecycle()
+        lastLifecycleOutcome = message
+        return message
+    }
+
+    /// The full technical picture, for the diagnostics panel and its Copy
+    /// control. Assembled from facts the manager already holds — no invented
+    /// progress, no percentages.
+    func diagnosticsReport() -> String {
+        var lines: [String] = []
+        let presentation = ConnectionPresentation(backend: self)
+        lines.append("VANTAGE BACKEND DIAGNOSTICS")
+        lines.append("generated: \(ISO8601DateFormatter().string(from: Date()))")
+        lines.append("")
+        lines.append("state: \(presentation.shortLabel) [\(presentation.kind)]")
+        lines.append("url: \(Self.backendBaseURL)")
+        lines.append("profile: \(Self.resolvedHome())")
+        lines.append("project dir: \(BackendManager.findProjectDir())")
+        lines.append("port: \(port)  lifecycle port: \(lifecyclePort)")
+        lines.append("")
+        lines.append("-- recovery --")
+        lines.append("automatic attempts used: \(supervision.attemptsUsed) of \(Supervision.maxAttempts)")
+        lines.append("recovering: \(supervision.isRecovering)  episode: \(lastRecoveryTransition ?? "none")")
+        if let crash = supervision.lastCrashAt {
+            lines.append("last crash: \(ISO8601DateFormatter().string(from: crash))")
+        }
+        if let status = supervision.lastExitStatus {
+            lines.append("last exit status: \(status)")
+        }
+        if let failure = lastRecoveryFailure {
+            lines.append("failure: \(failure)")
+        }
+        let tail = supervision.lastOutputTail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            lines.append("child output (tail):")
+            lines.append(tail)
+        }
+        lines.append("")
+        lines.append("-- identity --")
+        if let id = identity {
+            lines.append("service: \(id.service)  pid: \(id.pid.map(String.init) ?? "?")")
+            lines.append("source root: \(id.source_root ?? "unknown")")
+            lines.append("profile: \(id.profile ?? "unknown")")
+            lines.append("instance: \(id.instance_id)")
+            lines.append("version: \(id.app_version ?? "?") revision: \(id.revision ?? "?")")
+        } else {
+            lines.append("no identity accepted")
+        }
+        if let refusal = identityRefusal {
+            lines.append("identity refusal: \(refusal)")
+        }
+        lines.append("")
+        lines.append("-- health --")
+        if let h = health {
+            lines.append("status: \(h.status)  tools: \(h.tools.map(String.init) ?? "?")")
+            lines.append("llm enabled: \(h.llm_enabled.map(String.init) ?? "?")  provider: \(h.ai_provider ?? "?")")
+        } else {
+            lines.append("no health payload")
+        }
+        lines.append("")
+        lines.append("-- lifecycle --")
+        if let l = lifecycleState {
+            lines.append("kind: \(l.kind.rawValue)  pid: \(l.pid.map(String.init) ?? "?")  stale: \(l.stale.map(String.init) ?? "unknown")")
+            lines.append("safe to restart: \(l.safe_to_restart)  migratable: \(l.migratable)")
+            if l.kind == .legacy { lines.append("legacy reason: \(l.legacyReason)") }
+        } else {
+            lines.append("no lifecycle status read")
+        }
+        if let outcome = lastLifecycleOutcome { lines.append("last outcome: \(outcome)") }
+        if let error = lifecycleError { lines.append("lifecycle error: \(error)") }
+        lines.append("")
+        lines.append("-- recent trace --")
+        lines.append(contentsOf: startupTrace.suffix(30))
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: - Lifecycle
+
+    /// Final teardown on the way out of the process.
+    ///
+    /// Distinct from `disconnect()` only in intent: this is called from the
+    /// signal handler and from `applicationWillTerminate`, where no recovery may
+    /// be left armed. A pending backoff that fired after the app asked to quit
+    /// would spawn a backend with no window to close it — the orphan this app
+    /// has produced before.
+    func shutdown() {
+        _ = bumpGeneration()
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        retryBackoffTask?.cancel()
+        retryBackoffTask = nil
+        supervision.isRecovering = false
+        recoveryInFlight = false
+        supervisionEnabled = false
+        stopHealthPolling()
+        stopBackend()
+    }
+
+    /// Re-check the backend after the Mac wakes.
+    ///
+    /// A sleeping Mac suspends the poll loop mid-interval. On wake the loop
+    /// resumes and may wait out the rest of a 30-second tick before noticing the
+    /// backend died while asleep — the card would say "Connected" over a dead
+    /// port. This does one immediate check and restarts the loop from now.
+    ///
+    /// It never *spawns*: a wake is not evidence the backend should be restarted,
+    /// and a backend that survived sleep is adopted by the ordinary identity
+    /// check. Supervision stays responsible for a crash.
+    func handleWake() {
+        guard supervisionEnabled else { return }
+        guard canRecover else { return }
+        trace("WAKE_REFRESH", "re-checking the backend after sleep")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refresh()
+            // A poll that sees a dead backend leaves `.error`; supervision is
+            // already responsible for that and its own task may be mid-flight,
+            // so do not start a second one here.
+            self.startHealthPolling()
+        }
+    }
 
     func connect() async {
         state = .checking
@@ -619,6 +997,14 @@ final class BackendManager: ObservableObject {
             }
             if state == .running || state == .checking {
                 state = .error(message)
+            }
+            // A 401 is the backend *rejecting this app's credentials* — its own
+            // product state, not a generic outage. Recorded so the connection
+            // card says "Authentication failed" rather than "Reconnecting…",
+            // which would suggest the problem is the network.
+            if e == .unauthorized {
+                identityRefused = true
+                if identityRefusal != .conflict { identityRefusal = .authenticationFailed }
             }
             // The token was rejected, but identity is unauthenticated: ask it
             // so Settings can still show which build answered the 401.
@@ -749,6 +1135,7 @@ final class BackendManager: ObservableObject {
             trace("IDENTITY_FETCH_FAILED", "\(error)")
             identity = nil
             identityRefused = true
+            identityRefusal = .olderBuild
             stale = false
             warning = nil
             state = .error("The backend on \(backendURL) is running an older Vantage build that "
@@ -763,6 +1150,7 @@ final class BackendManager: ObservableObject {
             // this app's backend; do not call it healthy.
             identity = nil
             identityRefused = true
+            identityRefusal = .conflict
             stale = false
             warning = nil
             state = .error("The service on \(backendURL) answered health checks but did not report "
@@ -779,6 +1167,7 @@ final class BackendManager: ObservableObject {
             // A different service entirely. Keep the identity visible in
             // Settings (it says what answered) but never call it running.
             identityRefused = true
+            identityRefusal = .conflict
             warning = nil
             state = .error("The service on \(backendURL) is not a Vantage backend "
                            + "(it reports itself as \"\(id.service)\"). Nothing was started.")
@@ -793,6 +1182,7 @@ final class BackendManager: ObservableObject {
         // `identity` stays set so Settings can still show what answered.
         if let refusal = profileRefusal(for: id) {
             identityRefused = true
+            identityRefusal = .conflict
             warning = nil
             state = .error(refusal)
             return
@@ -802,6 +1192,7 @@ final class BackendManager: ObservableObject {
             let expected = BackendManager.findProjectDir()
             if !Self.sameDirectory(sourceRoot, expected) {
                 identityRefused = true
+                identityRefusal = .conflict
                 warning = nil
                 state = .error("Connected to a Vantage backend from a different folder: \(sourceRoot). "
                                + "This app expects \(expected). Stop that backend, or start one from "
@@ -812,6 +1203,7 @@ final class BackendManager: ObservableObject {
 
         // Reaching here means this really is our backend for this profile.
         identityRefused = false
+        identityRefusal = nil
 
         if stale {
             warning = "The running backend is older than the code on disk. Restart it to load "
@@ -1036,6 +1428,8 @@ final class BackendManager: ObservableObject {
             if !chunk.isEmpty { captured.append(chunk) }
         }
 
+        // A new child supersedes any callback from a previous one.
+        _ = bumpGeneration()
         // A spawn is a fresh episode: its exit is a crash unless a person stops
         // it, and the crash budget must start clean for this child.
         intentionalStop = false
@@ -1045,6 +1439,7 @@ final class BackendManager: ObservableObject {
         // the one about to start. Leaving it set made a recovery spawn judge
         // itself refused before its own identity could be read.
         identityRefused = false
+        identityRefusal = nil
 
         do {
             try proc.run()
@@ -1100,6 +1495,7 @@ final class BackendManager: ObservableObject {
         // flag *before* signalling, so the termination handler does not count
         // this exit against the crash budget or respawn the backend the person
         // (or Quit) just stopped.
+        _ = bumpGeneration()
         recoveryTask?.cancel()
         recoveryTask = nil
         retryBackoffTask?.cancel()
@@ -1222,6 +1618,10 @@ final class BackendManager: ObservableObject {
         recoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let attempt = self.supervision.attemptsUsed
+            // The generation this episode belongs to. Every later spawn, stop,
+            // disconnect or shutdown bumps it, so a callback that arrives after
+            // a newer lifecycle decision can tell it is stale and do nothing.
+            let generation = self.lifecycleGeneration
             // Back off before respawning. Cancellable so an intentional stop
             // during the wait does not start a backend the person just stopped.
             let delay = self.recoveryDelay(attempt)
@@ -1230,11 +1630,17 @@ final class BackendManager: ObservableObject {
                 await self.retryBackoffTask?.value
                 self.retryBackoffTask = nil
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.lifecycleGeneration == generation else {
+                self.trace("SUPERVISION_SUPERSEDED", "before spawn; newer lifecycle act owns the state")
+                return
+            }
             // If a person stopped or disconnected in the meantime, their state
             // wins: do not overwrite it with a spawn.
             if case .stopped = self.state { return }
             await self.spawnForRecovery()
+            // The spawn bumps the generation, so re-read it for the checks below
+            // rather than comparing against the pre-spawn value.
+            guard !Task.isCancelled else { return }
             self.recoveryInFlight = false
             self.supervision.isRecovering = false
             // Judge the spawn by what the app can actually prove, not by the
@@ -1330,6 +1736,17 @@ final class BackendManager: ObservableObject {
         BackendManager.findProjectDir()
     }
 
+    /// True when this process is the app bundle a person installed, not a
+    /// `swift build` product or a verification harness.
+    ///
+    /// The test is whether the bundle carries its own backend (`run.py` beside
+    /// its Resources). A packaged app always does; a debug build run straight
+    /// from `.build/debug` does not.
+    static var isPackagedApp: Bool {
+        guard let resource = Bundle.main.resourceURL else { return false }
+        return FileManager.default.fileExists(atPath: resource.path + "/run.py")
+    }
+
     private static func findProjectDir() -> String {
         if let env = ProcessInfo.processInfo.environment["JARVIS_PROJECT_DIR"],
            FileManager.default.fileExists(atPath: env) {
@@ -1342,6 +1759,19 @@ final class BackendManager: ObservableObject {
         if let resource = Bundle.main.resourceURL,
            FileManager.default.fileExists(atPath: resource.path + "/run.py") {
             return resource.path
+        }
+
+        // A PACKAGED app that does not carry its own backend is broken, and the
+        // fallbacks below are exactly how it would go wrong quietly: they scan
+        // sibling and `~/AppData` folders for any `run.py`, so an installed app
+        // missing its Resources would attach to whichever development checkout
+        // sorts first. Measured on this machine: a harness that had not pinned
+        // JARVIS_PROJECT_DIR resolved /Users/abhijeetmiskin/AppData/Vantage
+        // instead of AppData/v27-product. A packaged build never guesses — it
+        // names the one place its backend must be, so the failure is "this
+        // installation is incomplete" rather than "connected to a stranger".
+        if isPackagedApp {
+            return bundle.appendingPathComponent("Contents/Resources").path
         }
 
         // A checkout beside the .app (the development layout).

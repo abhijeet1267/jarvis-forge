@@ -181,6 +181,13 @@ struct CommandCenterView: View {
             VStack(spacing: 0) {
             header
 
+            // The shared recovery surface, in the conversation where a person
+            // notices the backend is gone. Drawn only while something needs
+            // attention, so a healthy backend leaves the transcript untouched.
+            BackendRecoveryCard(backend: backend)
+                .padding(.horizontal, V.Space.l)
+                .padding(.top, V.Space.s)
+
             ScrollViewReader { proxy in
                 GeometryReader { geo in
                     ScrollView {
@@ -814,6 +821,17 @@ struct CommandCenterView: View {
             if answer.role == .assistant, !answer.text.isEmpty {
                 voice.speak(answer.text)
             }
+        } else if chat.lastError != nil {
+            // The turn did not complete — the backend was down, recovering, or
+            // the stream broke. `inputText` was cleared before the turn, so put
+            // the person's own words back: losing a drafted message because the
+            // backend restarted underneath it is exactly the continuity failure
+            // this is meant to avoid. The error marker stays in the transcript
+            // next to it, so the text is visibly unsent rather than replayed.
+            if inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                inputText = text
+            }
+            pendingAttachment = attachment
         }
     }
 

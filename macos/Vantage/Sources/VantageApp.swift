@@ -169,6 +169,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AnywhereController.shared.start()
         installMenuBarItem()
         installTerminationSignals()
+        installWakeObserver()
+    }
+
+    /// Re-check the backend when the Mac wakes.
+    ///
+    /// The health poll is suspended while the machine sleeps, so without this a
+    /// backend that died during sleep could keep reading "Connected" for up to
+    /// one poll interval after wake. The observer only asks for a check; it
+    /// never spawns, and supervision remains the only thing that restarts a
+    /// crashed backend.
+    private func installWakeObserver() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.didWakeNotification,
+                           object: nil, queue: .main) { _ in
+            Task { @MainActor in BackendManager.shared.handleWake() }
+        }
     }
 
     /// Tear down on SIGTERM and SIGINT as well as on a normal Quit.
@@ -186,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signal(number, SIG_IGN)          // stop the default "die now" behaviour
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
-                BackendManager.shared.disconnect()
+                BackendManager.shared.shutdown()
                 AnywhereController.shared.stop()
                 exit(0)
             }
@@ -278,6 +294,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
         }
-        BackendManager.shared.disconnect()
+        BackendManager.shared.shutdown()
     }
 }

@@ -433,6 +433,9 @@ struct ConnectionSettings: View {
 
                         statusDetail
 
+                        // The same recovery surface every other screen uses.
+                        BackendRecoveryCard(backend: backend)
+
                         if backend.isLifecycleBusy || backend.lastLifecycleOutcome != nil {
                             if backend.isLifecycleBusy {
                                 LoadingRow(text: backend.lifecycleBusyLabel ?? "Restarting…")
@@ -696,33 +699,24 @@ struct ConnectionSettings: View {
         backend.state == .running
     }
 
+    /// Settings reads the shared presentation, so its pill and sentence are the
+    /// same ones Home and the sidebar show for the same backend.
+    private var connection: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
+    }
+
     private var stateKind: StatusKind {
-        // A stale backend is still a running backend: the app can talk to it,
-        // so the pill is pending (amber) rather than the red of a dead one.
-        if backend.stale && backend.state == .running { return .pending }
-        switch backend.state {
-        case .unknown:   return .setup
-        case .checking:  return .setup
-        case .running:   return .connected
-        case .starting:  return .pending
-        case .recovering: return .pending
-        case .stopped:   return .idle
-        case .error:     return .error
+        switch connection.kind {
+        case .connected: return .connected
+        case .starting, .reconnecting, .recovering: return .pending
+        case .restartRequired, .backendConflict: return .pending
+        case .recoveryFailed, .authenticationFailed: return .error
+        case .stopped: return .idle
         }
     }
 
     private var stateText: String {
-        if backend.stale && backend.state == .running { return "Connected — restart needed" }
-        switch backend.state {
-        case .unknown:  return "Unknown"
-        case .checking: return "Checking…"
-        case .running:  return "Connected"
-        case .starting: return "Starting…"
-        case .recovering(let attempt):
-            return "Recovering — attempt \(attempt) of \(BackendManager.Supervision.maxAttempts)"
-        case .stopped:  return "Disconnected"
-        case .error:    return "Error"
-        }
+        connection.shortLabel
     }
 
     @ViewBuilder
@@ -738,9 +732,10 @@ struct ConnectionSettings: View {
             LoadingRow(text: "Looking for a running backend…")
         case .starting:
             LoadingRow(text: "Starting the backend…")
-        case .recovering(let attempt):
-            LoadingRow(text: "Recovering — the backend stopped unexpectedly and is being "
-                        + "restarted (attempt \(attempt) of \(BackendManager.Supervision.maxAttempts))…")
+        case .recovering:
+            // The shared card below carries the attempt count and the controls;
+            // a second spinner here would be two descriptions of one process.
+            EmptyView()
         case .running:
             if backend.health == nil {
                 Text("Connected, but the health details have not loaded yet. Use Refresh.")

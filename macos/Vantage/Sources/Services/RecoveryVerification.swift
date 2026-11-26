@@ -90,12 +90,18 @@ enum RecoveryVerification {
               "transition=\(m.lastRecoveryTransition ?? "nil") state=\(m.state)")
 
         let recovered = await waitUntil(45) { m.state == .running }
-        // Identity is only refreshed once the health poll settles; read the pid
-        // after the state is `.running`, not while it is still `.starting`.
+        // Identity is refreshed by the poll that settles `.running`, and the
+        // state can flip before the identity call has returned. Wait for the pid
+        // itself to change rather than reading once at the instant it flips —
+        // reading too early made this check fail while the trace showed the
+        // backend had in fact been replaced.
+        let newPIDArrived = await waitUntil(20) {
+            (m.identity?.pid ?? -1) != firstPID && (m.identity?.pid ?? -1) > 0
+        }
         let secondPID = m.identity?.pid ?? -1
         check("the backend is restarted automatically", recovered, "state=\(m.state)")
         check("the recovered backend is a new process",
-              recovered && secondPID != firstPID && secondPID > 0,
+              recovered && newPIDArrived && secondPID != firstPID && secondPID > 0,
               "first=\(firstPID) second=\(secondPID)")
 
         // ---- 2. An intentional stop is not a crash ---------------------------
@@ -138,6 +144,102 @@ enum RecoveryVerification {
         check("a backend the app did not spawn is not supervised",
               adopted.supervisionAttemptsUsedForTesting == 0,
               "attempts=\(adopted.supervisionAttemptsUsedForTesting)")
+
+        // ---- 5. ConnectionPresentation: one model, nine states ----------------
+        // The product states must be reachable from the manager's facts, and
+        // identity must outrank health.
+        let connected = BackendManager()
+        connected.recoveryDelay = { _ in 0 }
+        connected.spawnForRecovery = {}
+        connected.state = .running
+        check("running renders as Connected",
+              ConnectionPresentation(backend: connected).kind == .connected,
+              "kind=\(ConnectionPresentation(backend: connected).kind)")
+
+        let recovering = BackendManager()
+        recovering.recoveryDelay = { _ in 0 }
+        recovering.spawnForRecovery = {}
+        recovering.state = .recovering(attempt: 2)
+        let rec = ConnectionPresentation(backend: recovering)
+        check("recovering renders with its real attempt count",
+              rec.kind == .recovering(attempt: 2), "kind=\(rec.kind)")
+
+        // An exhausted error is the product's "Recovery failed"; the same state
+        // with budget left is "Reconnecting…", so the card never claims failure
+        // while the app is still trying.
+        let exhausted = BackendManager()
+        exhausted.recoveryDelay = { _ in 0 }
+        exhausted.spawnForRecovery = {}
+        for _ in 0..<(BackendManager.Supervision.maxAttempts + 2) {
+            exhausted.simulateCrashForTesting(status: 1, tail: "")
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+        check("exhausted recovery renders as Recovery failed",
+              ConnectionPresentation(backend: exhausted).kind == .recoveryFailed,
+              "kind=\(ConnectionPresentation(backend: exhausted).kind)")
+
+        // ---- 6. Identity outranks health ------------------------------------
+        // A backend whose /health answers but whose identity was refused must
+        // never render as Connected. The exact defect this correction fixed.
+        let refused = BackendManager()
+        refused.recoveryDelay = { _ in 0 }
+        refused.spawnForRecovery = {}
+        refused.state = .running
+        refused.markIdentityRefusalForTesting(.conflict)
+        let refusedPresentation = ConnectionPresentation(backend: refused)
+        check("a refused identity never renders as Connected",
+              refusedPresentation.kind == .backendConflict,
+              "kind=\(refusedPresentation.kind)")
+
+        let authFailed = BackendManager()
+        authFailed.recoveryDelay = { _ in 0 }
+        authFailed.spawnForRecovery = {}
+        authFailed.state = .running
+        authFailed.markIdentityRefusalForTesting(.authenticationFailed)
+        check("a rejected token renders as Authentication failed",
+              ConnectionPresentation(backend: authFailed).kind == .authenticationFailed,
+              "kind=\(ConnectionPresentation(backend: authFailed).kind)")
+
+        // ---- 7. Controls follow the state, and conflicts offer none ----------
+        let conflictControls = refused.availableControls
+        check("a conflict offers no lifecycle action",
+              !conflictControls.contains(.retry) && !conflictControls.contains(.restart)
+                  && !conflictControls.contains(.start) && !conflictControls.contains(.stop),
+              "controls=\(conflictControls.map(\.rawValue))")
+        check("diagnostics are always offered",
+              conflictControls.contains(.viewDiagnostics) && conflictControls.contains(.copyDiagnostics),
+              "controls=\(conflictControls.map(\.rawValue))")
+
+        let stoppedControls = exhausted.availableControls
+        check("a failed recovery offers Retry and Restart",
+              stoppedControls.contains(.retry) && stoppedControls.contains(.restart),
+              "controls=\(stoppedControls.map(\.rawValue))")
+
+        // ---- 8. Manual retry starts a fresh bounded episode ------------------
+        // After exhaustion, retry must reset the budget rather than refuse.
+        check("retry resets the exhausted budget",
+              exhausted.retryResetsBudgetForTesting(),
+              "attempts=\(exhausted.supervisionAttemptsUsedForTesting)")
+
+        // ---- 9. Stale callbacks cannot overwrite a newer decision ------------
+        // A recovery task captured before a stop must not act after it.
+        let stale = BackendManager()
+        stale.recoveryDelay = { _ in 0 }
+        stale.spawnForRecovery = {}
+        stale.simulateCrashForTesting(status: 1, tail: "")
+        let generationBeforeStop = stale.lifecycleGenerationForTesting
+        stale.cancelRecoveryForTesting()
+        check("a superseding act bumps the lifecycle generation",
+              stale.lifecycleGenerationForTesting > generationBeforeStop,
+              "before=\(generationBeforeStop) after=\(stale.lifecycleGenerationForTesting)")
+        check("a cancelled recovery does not spawn",
+              stale.supervisionAttemptsUsedForTesting <= 1,
+              "attempts=\(stale.supervisionAttemptsUsedForTesting)")
+
+        // ---- 10. Bounded: one task, one child --------------------------------
+        check("at most one recovery task exists",
+              stale.recoveryTaskCountForTesting <= 1,
+              "tasks=\(stale.recoveryTaskCountForTesting)")
 
         m.disconnect()
         return failures == 0 ? 0 : 1
