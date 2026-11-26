@@ -970,6 +970,14 @@ class RulePlanner:
         if found:
             return Intent("read_design_asset", tool="read_design_asset",
                           params={"asset_id": found.group(1)}, confidence=0.95)
+        # A sentence that names a real file is a file operation, not an artifact
+        # lookup. "open report.pdf in Preview" matched the bare word "report"
+        # here and was answered "Which artifact?" -- so a perfectly clear request
+        # to open a file produced no action at all. The extension is what makes
+        # this decidable: "open the report" is still an artifact (there is no
+        # file named), while "report.pdf" is unambiguously a filename.
+        if self._READ_FILE_SPACED.search(text) or self._READ_FILE.search(text):
+            return None
         if re.search(r"\b(?:open|show|read|view)\b.{0,16}\b(?:artifact|report|brief)\b",
                      text, re.I):
             return Intent("read_design_asset",
