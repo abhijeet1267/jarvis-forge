@@ -23,7 +23,8 @@ SRV=$!
 # harness silently stop compiling.
 SOURCES=$(find "$APP/Sources" -name '*.swift' ! -name 'VantageApp.swift' | sort)
 # shellcheck disable=SC2086
-swiftc -O -o "$OUT/harness" $SOURCES "$OUT/main.swift"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftc_dependencies.sh"
+swiftc -O -o "$OUT/harness" $SOURCES "$OUT/main.swift" $SWIFTC_DEPENDENCY_FLAGS
 ( "$OUT/harness" > "$OUT/result.log" 2>&1 ) &
 H=$!
 ok=1
