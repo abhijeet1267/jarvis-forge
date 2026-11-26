@@ -114,6 +114,34 @@ struct CommandCenterView: View {
         chat.conversation.messages.contains { $0.isStreaming }
     }
 
+    /// Whether the newest answer can be re-asked.
+    ///
+    /// Only when the turn merely answered. `retry()` clears its pending submission
+    /// on success and therefore mints a *fresh* idempotency key, and a fresh key is
+    /// a new submission to the backend — measured, the same key dedupes
+    /// (`existing`) while a new one executes (`new`). So re-asking a turn that
+    /// wrote a file, opened an app or ran a mission would do it again.
+    ///
+    /// Two signals, because neither covers the other (both measured):
+    ///
+    /// * **declared risk ≥ EXTERNAL (2)** — the first tier that changes something
+    ///   outside the process. Read from the tool's own `output.risk`.
+    /// * **awaiting approval** — a consequential action held for a person reports
+    ///   risk 0 because it has not run yet. Measured: "create a file called …" and
+    ///   "delete the file …" both came back risk=0 with needs_confirmation=true, so
+    ///   a risk-only test would have offered Regenerate on a pending delete.
+    ///
+    /// A count of actions cannot serve either: every turn carries at least one,
+    /// because a plain question is `ask_question`.
+    private var canRegenerateLatest: Bool {
+        guard !anyMessageStreaming, !chat.lastPrompt.isEmpty else { return false }
+        guard let last = chat.conversation.messages.last(where: { $0.role == .assistant })
+        else { return false }
+        return last.meta.maxActionRisk < 2
+            && !last.meta.blocked
+            && !last.meta.awaitingApproval
+    }
+
     /// What the header says about who is answering — read, never assumed.
     private var providerSubtitle: String {
         guard chat.capabilityKnown else { return "Checking the AI provider…" }
@@ -383,7 +411,7 @@ struct CommandCenterView: View {
                     // two disagree after a failed turn is removed.
                     isLatestAssistant: msg.id == lastAssistantID,
                     onRegenerate: { Task { await chat.retry() } },
-                    canRegenerate: !anyMessageStreaming && !chat.lastPrompt.isEmpty)
+                    canRegenerate: canRegenerateLatest)
                     .id(msg.id)
             }
 

@@ -659,6 +659,12 @@ final class ConversationService: ObservableObject {
                 awaitingApproval: response.needs_confirmation == true,
                 blocked: response.decision == "BLOCK",
                 sessionID: response.session_id ?? "",
+                // The highest risk any action declared. Regenerate is gated on
+                // it: re-asking is only safe when the turn merely answered, and a
+                // count of actions cannot tell that — a plain question carries
+                // `ask_question` too. `output.risk` is the number the tool itself
+                // reported, so no client-side guess is involved.
+                maxActionRisk: Self.maxRisk(in: response.actions),
                 memory: response.memory_context
             )
             let answer = response.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -682,6 +688,24 @@ final class ConversationService: ObservableObject {
             conversation.appendError(reason)
             return nil
         }
+    }
+
+    /// The highest risk tier the turn's actions declared.
+    ///
+    /// Read from each action's own `output.risk`, which the tool reports — this
+    /// does not re-derive risk on the client. Tiers are the backend's:
+    /// READ 0, LOW 1, EXTERNAL 2, DESTRUCTIVE 3, PHYSICAL 4.
+    static func maxRisk(in actions: [AnyCodable]?) -> Int {
+        var highest = 0
+        for action in actions ?? [] {
+            guard let dict = action.value as? [String: Any] else { continue }
+            let output = dict["output"] as? [String: Any]
+            let raw = (output?["risk"] as? NSNumber)?.intValue
+                ?? (dict["risk"] as? NSNumber)?.intValue
+                ?? 0
+            highest = max(highest, raw)
+        }
+        return highest
     }
 
     /// Read the mission a `/command` response named and record its verdict.

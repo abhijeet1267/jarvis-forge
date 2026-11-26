@@ -48,6 +48,15 @@ struct ChatMessage: Identifiable, Equatable {
         var blocked: Bool = false
         /// The conversation this message belongs to.
         var sessionID: String = ""
+        /// The highest risk level any action in the turn declared, from the
+        /// action's own `output.risk`. 0 when the turn ran nothing.
+        ///
+        /// Not `actionCount`: every turn carries at least one action — a plain
+        /// question carries `ask_question` — so a count cannot tell "answered" from
+        /// "did something". Measured across five sentences: `ask_question`,
+        /// `get_battery_status` and `open_application` all report one action. Risk
+        /// is the number that distinguishes them.
+        var maxActionRisk: Int = 0
 
         /// Whether a *model* answered, as opposed to the rule router or a
         /// lookup.
