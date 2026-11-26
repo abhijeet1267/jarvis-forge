@@ -55,6 +55,9 @@ CONVERSATIONS = "conversations"
 #: deleted. `rowid` cannot do that — see `next_seq`.
 SEQ_COUNTER = "memories_seq"
 
+#: The same counter for `messages.seq`, the conversation-summary cursor.
+MESSAGES_SEQ = "messages_seq"
+
 #: Methods that will not be regenerated once done.
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -165,7 +168,31 @@ class Consolidator:
             "last_rowid = excluded.last_rowid, updated_at = excluded.updated_at",
             (collection, int(rowid), _now()))
 
-    def next_seq(self) -> int:
+    def _assign_missing_seq(self, table: str, counter: str, id_column: str) -> None:
+        """Give every row at `seq = 0` a real sequence value, in insertion order.
+
+        Rows arrive at 0 from writers that predate the column or bypass it. A
+        pass that ignored them would leave them permanently below the checkpoint
+        — silently unprocessed forever. Idempotent: after one pass there is
+        nothing at 0 to find.
+        """
+        try:
+            pending = self.db.query(
+                f"SELECT {id_column} AS row_id FROM {table} "
+                "WHERE seq = 0 OR seq IS NULL ORDER BY rowid")
+        except Exception:
+            return
+        for row in pending:
+            try:
+                self.db.execute(
+                    f"UPDATE {table} SET seq = ? WHERE {id_column} = ?",
+                    (self.next_seq(counter), row["row_id"]))
+            except Exception as exc:
+                log.info("could not assign seq",
+                         extra_fields={"table": table, "error": str(exc)[:120]})
+                return
+
+    def next_seq(self, key: str = SEQ_COUNTER) -> int:
         """The next value of the never-reused memory sequence.
 
         `memories.rowid` cannot serve as the consolidation cursor: SQLite reuses a
@@ -186,7 +213,6 @@ class Consolidator:
         and ``UPDATE ... RETURNING`` returns the row this statement just wrote, so
         there is no window between the two.
         """
-        key = SEQ_COUNTER
         with self.db.cursor() as cur:
             cur.execute(
                 "INSERT OR IGNORE INTO consolidation_state "
@@ -211,6 +237,10 @@ class Consolidator:
         rather than a scan of the whole store.
         """
         start = self.checkpoint(MEMORIES)
+        # Rows written before the column existed, or by a writer that bypassed
+        # `MemoryStore.remember`, start at 0 and would sit below the checkpoint
+        # forever. Assigning them here makes the cursor correct for every writer.
+        self._assign_missing_seq("memories", SEQ_COUNTER, "id")
         rows = self.db.query(
             "SELECT seq, * FROM memories WHERE seq > ? ORDER BY seq LIMIT ?",
             (start, limit))
@@ -299,24 +329,31 @@ class Consolidator:
         skipped rather than re-summarised.
         """
         start = self.checkpoint(CONVERSATIONS)
+        # A row with `seq = 0` was written by something that does not go through
+        # `ConversationService.append` — a migration, a test fixture, or a future
+        # writer. Assigning one here keeps the cursor honest for every writer
+        # instead of only the ones that remember to set it. Without this such a
+        # row is permanently below the checkpoint and never summarised, which is
+        # the same class of silent skip this cursor exists to remove.
+        self._assign_missing_seq("messages", MESSAGES_SEQ, "message_id")
         rows = self.db.query(
-            "SELECT rowid, session_id AS conversation_id, role, content "
-            "FROM messages WHERE rowid > ? ORDER BY rowid LIMIT ?", (start, limit * 20))
+            "SELECT seq, session_id AS conversation_id, role, content "
+            "FROM messages WHERE seq > ? ORDER BY seq LIMIT ?", (start, limit * 20))
         if not rows:
             return
 
         by_conversation: Dict[str, List[Any]] = {}
         highest = start
         for row in rows:
-            highest = max(highest, int(row["rowid"]))
+            highest = max(highest, int(row["seq"] or 0))
             by_conversation.setdefault(str(row["conversation_id"] or ""), []).append(row)
 
         for conversation_id, turns in by_conversation.items():
             if not conversation_id:
                 continue
             report.conversations_scanned += 1
-            first_rowid = int(turns[0]["rowid"])
-            last_rowid = int(turns[-1]["rowid"])
+            first_rowid = int(turns[0]["seq"] or 0)
+            last_rowid = int(turns[-1]["seq"] or 0)
             existing = self.db.query(
                 "SELECT last_rowid FROM conversation_summaries WHERE conversation_id = ?",
                 (conversation_id,))

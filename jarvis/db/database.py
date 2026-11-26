@@ -663,6 +663,15 @@ class Database:
                 "relationships": "TEXT DEFAULT '{}'",
                 "seq": "INTEGER DEFAULT 0",
             },
+            # `messages.seq` is the conversation-summary cursor, added for the same
+            # reason as `memories.seq`: `messages.rowid` is reused once a
+            # conversation is deleted, so after "delete a conversation, have a new
+            # one" the new turns get rowids at or below the recorded checkpoint and
+            # the summariser never sees them. Measured: pass 2 summarised 0
+            # conversations and the new session got no summary at all.
+            "messages": {
+                "seq": "INTEGER DEFAULT 0",
+            },
             "scheduled_jobs": {
                 "owner": "TEXT DEFAULT 'user'",
                 "action": "TEXT DEFAULT ''",
@@ -739,6 +748,25 @@ class Database:
                         "UPDATE memories SET seq = ? WHERE id = ?",
                         (int(highest) + offset, row[0]))
                 log.info("memories seq backfilled",
+                         extra_fields={"rows": len(rows), "from": int(highest) + 1})
+        except sqlite3.Error:
+            pass
+
+        # Same backfill for `messages.seq`, the conversation-summary cursor.
+        try:
+            pending = self._conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE seq = 0 OR seq IS NULL").fetchone()[0]
+            if pending:
+                highest = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0] or 0
+                rows = self._conn.execute(
+                    "SELECT message_id FROM messages WHERE seq = 0 OR seq IS NULL "
+                    "ORDER BY rowid").fetchall()
+                for offset, row in enumerate(rows, start=1):
+                    self._conn.execute(
+                        "UPDATE messages SET seq = ? WHERE message_id = ?",
+                        (int(highest) + offset, row[0]))
+                log.info("messages seq backfilled",
                          extra_fields={"rows": len(rows), "from": int(highest) + 1})
         except sqlite3.Error:
             pass

@@ -280,10 +280,21 @@ class ConversationService:
 
         if session_id:
             try:
+                # `seq` is the summariser's cursor; see Consolidator.next_seq.
+                # `rowid` is reused after a conversation is deleted, so a turn
+                # recorded after that could sit below the checkpoint and never be
+                # summarised. Best effort like the insert itself — a turn must not
+                # be lost because the counter could not be read.
+                try:
+                    from ..memory.consolidate import Consolidator, MESSAGES_SEQ
+
+                    seq = Consolidator(db=self.db).next_seq(MESSAGES_SEQ)
+                except Exception:
+                    seq = 0
                 self.db.execute(
-                    "INSERT INTO messages (message_id, session_id, role, content, intent) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (_new_message_id(), session_id, role, content, intent),
+                    "INSERT INTO messages (message_id, session_id, role, content, intent, seq) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (_new_message_id(), session_id, role, content, intent, seq),
                 )
             except Exception as exc:
                 log.info("could not record session turn",
