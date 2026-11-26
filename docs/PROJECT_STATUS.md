@@ -6337,3 +6337,76 @@ inherited guardian from another process kills the child), which also means the
 backend has no watchdog of its own, so nothing restarts it either. Adequate for
 launch/recovery-from-error, **not** for "recovers automatically from a crash".
 Worth fixing next: a supervised restart on repeated failed polls.
+
+## 40. Backend crash recovery — 2026-11-26
+
+Closes the gap recorded in §39: nothing restarted a crashed backend.
+
+### What it does
+
+`handleBackendTermination` is the single place an app-owned child's exit is
+answered, and it distinguishes three cases:
+
+| Case | Action |
+|---|---|
+| intentional (`stopBackend`/Quit set the flag first) | nothing; the caller already moved to `.stopped` |
+| not spawned by this app (adopted backend) | nothing; it is not ours to restart |
+| unexpected crash | `.recovering(attempt:)`, then respawn via the same `startBackend` |
+
+Loop guards: at most **3** attempts inside a **2-minute** window (a backend that
+ran for hours starts a fresh budget); a crash during a recovery spawn is the same
+episode, not a second child; a spawn that produces a live backend identity
+refuses stops the episode instead of burning the budget.
+
+`identityRefused` is now remembered and **outranks a healthy `/health` poll**.
+That was a real defect found while testing: a spawned backend bound its port,
+`/health` said ok, and the poll replaced a profile refusal with `.running` — the
+app would then talk to a backend it had decided not to trust.
+
+### Verification (isolated; production untouched)
+
+`Vantage --verify-recovery` drives the real `BackendManager` against a throwaway
+port and profile, and refuses to run on 8765 or `~/.jarvis-forge`. It is the
+vehicle used because **XCTest is not installed** with this machine's Command
+Line Tools (`swift test` cannot run; only swift-testing is present).
+
+Final run, port 8803, exit 0 — **8/8**:
+
+```
+PASS  initial backend starts and connects — state=running
+PASS  the crash test signalled the app-owned backend — pid=41099
+PASS  an unexpected exit enters recovery — transition=recovering
+PASS  the backend is restarted automatically — state=running
+PASS  the recovered backend is a new process — first=41099 second=41109
+PASS  an intentional stop is not respawned — attempts=0
+PASS  recovery stops after the bounded budget — attempts=3
+PASS  a backend the app did not spawn is not supervised — attempts=0
+RECOVERY VERIFY OK
+```
+
+Trace for the same run: `BACKEND_PROCESS_EXITED pid=41099 status=9` →
+`SUPERVISION_RECOVERING attempt=1` → `SUPERVISION_RECOVERED attempt=1`.
+
+The bounded-budget case is exercised deliberately (three attempts then
+`SUPERVISION_EXHAUSTED`), which is what proves there is no infinite restart loop.
+
+Python suite: `tests/test_backend_lifecycle.py` + `tests/test_release_pipeline.py`
+→ **48 passed**.
+
+### Two hazards found while testing (recorded, not defects)
+
+1. `findProjectDir()` falls back to a sorted listing of `~/AppData` when no bundle
+   and no `JARVIS_PROJECT_DIR` are set. On this machine that picks
+   `~/AppData/Vantage` (a different checkout) ahead of `v27-product`. The harness
+   must set `JARVIS_PROJECT_DIR`. Production is unaffected (the bundle's own
+   Resources win), but any *checkout-launched* app is subject to this order.
+2. The additional backend on **port 8899** is a dev-checkout backend from this
+   repo, profile `/private/tmp/vantage-iso`, PID 97193, started 10:27 today and
+   `stale: true`. It is not the app's, does not touch 8765, and was **not**
+   stopped — recorded for the owner to decide.
+
+### Candidate
+
+`macos/Vantage/Vantage.app` rebuilt and signed (272M, binary 20:32, recovery
+strings present). **Not installed** — the user's working app is untouched
+(app 38864 / backend 38866, healthy, `stale: false`).
