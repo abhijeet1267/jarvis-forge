@@ -261,6 +261,43 @@ def _fresh_ai_selection():
             _rh.reset_route_health()
         except Exception:
             pass
+        # Reset what retrieval can see. `MemoryStore()` reads the process-wide
+        # database, and `jarvis.memory.context.retrieve` searches *all* of it --
+        # both the stored memories and the transcript excerpts it charges against
+        # the same budget. So a row one test wrote was visible to every later
+        # test's retrieval, in two separate places:
+        #
+        #   * mnemosyne's "zzz completely unrelated words zzz" turned non-empty
+        #     once any earlier test had stored a memory containing those words;
+        #   * after that was fixed, it was still non-empty -- the block was
+        #     "excerpts from earlier conversations", i.e. `messages`, which is
+        #     fetched with `include_history` defaults on. Both had to go.
+        #
+        # Measured rather than assumed: one leftover row made `found.empty` False.
+        # The same class as the embedding cache above, and the reason these tests
+        # passed alone and failed in an 800 s full run.
+        #
+        # Deliberately *not* `ai_chats`: that table is what gives a session a
+        # listable identity, and clearing it would change the behaviour under test
+        # in r22 rather than isolate it.
+        #
+        # `consolidation_state` must go with `memories`, and this is the subtle one:
+        # the consolidator records "highest rowid processed" and only looks above it.
+        # SQLite reuses rowids after rows are deleted, so a fresh memory seeded by a
+        # later test can receive a rowid *below* the stale checkpoint and be skipped
+        # entirely. Caught by test_memory_consolidation, whose first pass then
+        # scanned 0 rows -- the reset has to remove the cursor along with the rows.
+        try:
+            from jarvis.db.database import get_db as _get_db
+
+            _db = _get_db()
+            for _table in ("memories", "messages", "ai_messages", "consolidation_state"):
+                try:
+                    _db.execute(f"DELETE FROM {_table}")
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     _clear()
     yield
