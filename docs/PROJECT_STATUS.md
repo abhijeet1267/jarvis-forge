@@ -5830,3 +5830,44 @@ Progression across this pass, all measured:
 | after the two defect fixes and stale-pin repairs | 3 failed / 5787 passed / 41 skipped |
 | after database isolation | 3 failed (different three) / 5789 passed / 40 skipped |
 | after the osascript fix, GUI tests deselected | **0 failed / 5789 passed / 40 skipped** |
+
+## 32. Final product completion — 2026-11-26
+
+Accepting the green suite (5789 passed) as given; this pass was product work only.
+
+### Fixed in this pass
+
+| area | change | evidence |
+| --- | --- | --- |
+| Consolidation checkpoint | **Production defect.** `memories.rowid` is reused by SQLite, so save → consolidate → forget → save gave the new memory a rowid at or below the checkpoint and the pass skipped it forever. Added `memories.seq` from a never-reused counter in `consolidation_state`; both memory passes order by it; migration backfills existing rows. | Reproduced against the real `Consolidator` (`pass2_scanned=0` with an unprocessed row), then `pass2_scanned=1`, seq 2 not a reused 1. Migration verified on a pre-migration DB: 3 old rows → seq 1,2,3, and a second `_migrate()` changes nothing. |
+| Memory provenance | `POST /memory` silently dropped `source`, so an answer saved from the transcript was stored as `"user"`. `MemoryBody.source` added, default preserved. | measured: assistant → "assistant", user → "user", omitted → "user" |
+| Conversation controls | Rename and Export existed in the backend with no UI. Added a rename sheet and Markdown/JSON/text export. | Swift builds |
+| Save as memory | New control on assistant responses; long_term, success shown only after the write returns. | Swift builds |
+| Memory Centre | Added Overview (real `stats`: total/pinned/projects/by-scope/by-category), Personal, Documents; Projects no longer doubles as Documents. | row counts from a real isolated backend |
+| Memory list depth | `/memory` defaults to 50 rows and the category tabs filter on the client, so past 50 a category could report "nothing" while rows existed. Now requests 200. | measured with 60 stored: default 50, limit=200 returns 60 |
+| Home | Added "Continue where you left off" using the existing `pendingConversationID` handoff. | `GET /conversations` verified to return a bare array, honour `limit=1`, newest first |
+| Regenerate | Newest-answer-only, routed through the existing `retry()`; idempotency already deduplicates. | Swift builds |
+| Settings | New Permissions tab reading the real `GET /permissions` payload incl. recovery / settings pane / answered_by. | payload shape verified field by field |
+
+### Startup (isolated profile, measured, no GUI)
+
+| phase | seconds |
+| --- | --- |
+| HTTP listening (source backend) | 0.457 |
+| authenticated `/health` 200 | 0.530 |
+| first `/command` answered | 0.546 |
+
+### Bundle
+
+`macos/Vantage/Vantage.app` rebuilt and verified: `--check` OK at `67f7b4e`, `codesign --verify --strict` valid, provenance stamped. Its **packaged backend** was started on an isolated profile and answered:
+
+| step | result |
+| --- | --- |
+| listening | 0.65 s |
+| `/health` | 200 |
+| `/command` reply | non-empty |
+| total | 0.74 s |
+
+One honest note about that verification: my first attempt failed with `No module named 'uvicorn'` because I launched `run.py` directly. The app sets `PYTHONPATH` to `Resources/site-packages` (`BackendManager`), and with that — the way the app actually runs it — everything works. So the bundle is sound, but `--check` certifying `Resources/site-packages` is not the same as the interpreter finding them; the app is what supplies the path. Recorded rather than changed, because altering it would touch the launch path that was just proven.
+
+**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The current candidate is `67f7b4e`. It was **not** replaced — that needs explicit authorization.
