@@ -5629,10 +5629,11 @@ Fixed for those two names, deliberately **not** with a blanket
 `requires_confirmation` filter. That broader gate was tried first and reverted: Phase 30
 pins the opposite contract on purpose — `test_a_gated_capability_runs_nothing_before_anyone_approves`
 asserts that "approve the pairing" *does* reach `approve_pairing` and the permission engine
-stops it at `CONFIRM` with zero handler calls. Blanket-filtering broke 5 tests and would
-have removed a documented behaviour. The login item is different in kind: its own module
-says no planner route should exist at all, so `_NO_PLANNER_ROUTE` names just those two
-writes and every other gated capability keeps its route to the card.
+stops it at `CONFIRM` with zero handler calls. Blanket-filtering broke **5 of phase30's
+tests** (the 6th failure in that run was phase86, which fails on its own regardless) and
+would have removed a documented behaviour. The login item is different in kind: its own
+module says no planner route should exist at all, so `_NO_PLANNER_ROUTE` names just those
+two writes and every other gated capability keeps its route to the card.
 
 Verified the unambiguous command still reaches the gated write (`install the login item`
 → `enable_host_persistence`, still `requires_confirmation`), and that the ambiguous
