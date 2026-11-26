@@ -5396,11 +5396,26 @@ Every item below was executed against the current tree, not inferred.
 
 ## Final verification (2026-11-26, clean runs, no concurrent edits)
 
-**Current tree: 5,748 passed, 18 failed, 42 skipped** (792 s). One of the 18 was
-my own regression test proving too much in the presence of another suite's data;
-that assertion was removed and the test now passes alone and with the email
-suites that write the competing memory (`40d9af5`). Every other failure was
-reproduced against `919fd47` before any Lumina change.
+**Current tree: 5,748 passed, 18 failed, 42 skipped** (792 s).
+**Baseline `919fd47`: 5,705 passed, 21 failed, 56 skipped, 2 errors** (789 s).
+
+Set difference of the failure lists, which is the only comparison that means
+anything:
+
+* **Introduced:** one — my own `test_retrieval_relevance` assertion, fixed in
+  `40d9af5` (that run predates the fix).
+* **Genuinely fixed:** two — `.env.example` coverage and the README route count.
+* **Not a fix, despite disappearing:** two `test_phase89_packaged_acceptance`
+  bundle tests. They assert `macos/Vantage/Vantage.app` exists; this worktree has
+  one and the baseline worktree did not. Attributing those to this work would
+  have been a false claim.
+* **Present in both, unchanged:** 15 pre-existing failures.
+* **The 2 baseline `ERROR`s** are `test_backend_lifecycle` fixtures in a fresh
+  worktree, not related to this work.
+
+The three `test_mnemosyne_context` failures appear in *both* lists — they are
+pre-existing suite-order pollution, and the retrieval fix is verified
+independently below rather than by their disappearance.
 
 ### Verified defects fixed in this pass
 
