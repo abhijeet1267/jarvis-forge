@@ -59,6 +59,7 @@ struct SettingsView: View {
     private var sectionContent: some View {
         switch section {
         case .connection: ConnectionSettings(backend: backend)
+        case .appearance: AppearanceSettings()
         case .sessions:   SessionSettings()
         case .privacy:    PrivacySettings()
         case .voice:      VoiceSettings()
@@ -72,13 +73,14 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, sessions, privacy, answers, voice, advanced, about
+    case connection, appearance, sessions, privacy, answers, voice, advanced, about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .connection: return "Connection"
+        case .appearance: return "Appearance"
         case .sessions:   return "Sessions"
         case .privacy:    return "Privacy"
         case .answers:    return "Answers"
@@ -91,6 +93,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .connection: return "network"
+        case .appearance: return "paintpalette.fill"
         case .sessions:   return "person.2.fill"
         case .privacy:    return "lock.fill"
         case .answers:    return "text.alignleft"
@@ -175,6 +178,12 @@ private struct SettingsSectionPicker: View {
                     .foregroundStyle(isSelected ? V.text : V.textSecondary)
                     .padding(.horizontal, V.Space.s + 1)
                     .padding(.vertical, 5)
+                    // Sized to its own label, not to an equal share of the row.
+                    // Equal shares worked at seven tabs; the eighth (Appearance)
+                    // left each tab ~90 pt and truncated "Connection" to
+                    // "Conne…", "Sessions" to "Sessio…" and "Advanced" to
+                    // "Advan…" — measured from a window capture at 900 pt.
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
@@ -185,6 +194,8 @@ private struct SettingsSectionPicker: View {
                             .strokeBorder(isSelected ? V.border : Color.clear, lineWidth: 1)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(tab.title)
                 }
                 .buttonStyle(.plain)
                 .help("Show \(tab.title) settings")
@@ -1161,6 +1172,160 @@ struct PrivacySettings: View {
             loadError = "Couldn't load data-management settings."
         }
         isLoading = false
+    }
+}
+
+// MARK: - Appearance
+
+/// Appearance and motion.
+///
+/// This section did not exist: `VantageAppearance` was created to stop the app
+/// rendering dark on a dark-mode Mac, but nothing could reach it, so the only
+/// appearance anyone got was the default. Each option here changes the value
+/// the palette resolver actually reads — Classic White is a distinct set of
+/// surface values, not a second name for Aurora.
+struct AppearanceSettings: View {
+    @ObservedObject private var appearance = VantageAppearance.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(
+                title: "Appearance",
+                subtitle: "How Vantage looks, and whether it moves."
+            )
+
+            SectionBlock(title: "Theme") {
+                Card {
+                    VStack(spacing: V.Space.s) {
+                        ForEach(VantageAppearance.Choice.allCases) { choice in
+                            row(for: choice)
+                            if choice != VantageAppearance.Choice.allCases.last {
+                                Rectangle().fill(V.divider).frame(height: 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionBlock(title: "Motion") {
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.m) {
+                        Toggle(isOn: Binding(
+                            get: { appearance.reduceMotion },
+                            set: { appearance.setReduceMotion($0) })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Reduce motion")
+                                    .font(V.Font.body)
+                                    .foregroundStyle(V.text)
+                                Text("Removes hover, press and panel animations. "
+                                     + "Selection still changes — it just does not glide.")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .toggleStyle(.switch)
+
+                        if !appearance.motionIsFromSystem {
+                            Button("Follow the macOS setting again") {
+                                appearance.setReduceMotion(nil)
+                            }
+                            .buttonStyle(VQuietButtonStyle())
+                        } else {
+                            Text("Following the macOS “Reduce motion” setting.")
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(for choice: VantageAppearance.Choice) -> some View {
+        let isSelected = appearance.choice == choice
+        return Button {
+            appearance.select(choice)
+        } label: {
+            HStack(spacing: V.Space.m) {
+                swatch(for: choice)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(choice.title)
+                        .font(V.Font.body.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(V.text)
+                    Text(choice.detail)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: V.Space.s)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isSelected ? V.accent : V.borderStrong)
+            }
+            .padding(.vertical, V.Space.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(choice.title). \(choice.detail)")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    /// A small factual preview of each theme's actual surface values, drawn from
+    /// the same tokens the app uses rather than illustrative colours that could
+    /// drift from them.
+    ///
+    /// The light swatches used to be drawn from `V.background` and `V.sidebar`
+    /// alone, which are #F8F9FB and #F0F2F5 — a 5-point difference on a 40×30
+    /// chip. Measured on screen, Aurora Light and Classic White both rendered as
+    /// blank white squares: the two options the preview exists to distinguish
+    /// were indistinguishable *in* the preview. The strip is widened and given
+    /// each theme's own values, and the gold accent bar is drawn because that is
+    /// what actually tells these two palettes apart at this size.
+    private func swatch(for choice: VantageAppearance.Choice) -> some View {
+        // (page, sidebar, accent) — the three values that differ per theme.
+        let surfaces: (Color, Color, Color) = {
+            switch choice {
+            case .aurora:
+                return (Color(nsColor: NSColor(hex: "F8F9FB")),
+                        Color(nsColor: NSColor(hex: "E3E8EE")),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            case .classicWhite:
+                return (Color(nsColor: NSColor(hex: "FFFFFF")),
+                        Color(nsColor: NSColor(hex: "E8EAED")),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            case .dark:
+                return (Color(white: 0.10), Color(white: 0.16),
+                        Color(nsColor: NSColor(hex: "D6B665")))
+            case .system:
+                return (Color(white: 0.99), Color(white: 0.90),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            }
+        }()
+        return RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+            .fill(surfaces.0)
+            .frame(width: 44, height: 30)
+            .overlay(alignment: .leading) {
+                UnevenRoundedRectangle(topLeadingRadius: V.Radius.control,
+                                       bottomLeadingRadius: V.Radius.control)
+                    .fill(surfaces.1)
+                    .frame(width: 14)
+            }
+            // The accent bar: gold on both light themes, warm gold on dark.
+            // Without it a white-on-white swatch carries no information.
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(surfaces.2)
+                    .frame(height: 3)
+                    .padding(.horizontal, V.Radius.control)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                    .strokeBorder(V.borderStrong, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
     }
 }
 

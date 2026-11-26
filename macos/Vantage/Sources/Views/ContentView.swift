@@ -18,6 +18,20 @@ struct ContentView: View {
     @ObservedObject private var flows = FlowStore.shared
     @ObservedObject private var engine = FlowRuntime.shared.engine
     @ObservedObject private var control = MacControlCoordinator.shared
+    /// Observed here as well as in the scene.
+    ///
+    /// This is what makes a theme change visible. The colour tokens are resolved
+    /// eagerly from the stored preference, so AppKit has nothing to invalidate on
+    /// its own, and the scene re-running is not enough: SwiftUI skips this body
+    /// when nothing it *observes* changed. Measured, with the scene observing
+    /// only: switching Aurora ↔ Classic White moved the checkmark and left three
+    /// sampled background pixels byte-identical.
+    ///
+    /// Observing it here invalidates this body, and SwiftUI re-evaluates the
+    /// subtree beneath it, so every `V.*` token resolves again. Unlike `.id()`,
+    /// it keeps view identity — a live Command Center conversation, the Settings
+    /// tab, and the scroll position all survive.
+    @ObservedObject private var appearance = VantageAppearance.shared
     @State private var selection: NavItem = .home
     /// Back/Forward over every destination change, however it arrived — a
     /// sidebar click, a palette handoff, or a mission opened from a briefing.

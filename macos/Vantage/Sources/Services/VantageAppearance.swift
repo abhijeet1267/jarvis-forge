@@ -59,16 +59,45 @@ final class VantageAppearance: ObservableObject {
         }
     }
 
-    private static let key = "vantage.appearance.choice"
+    nonisolated private static let key = "vantage.appearance.choice"
+
+    /// The stored preference, readable from anywhere including AppKit's colour
+    /// resolution. The source of truth is the same `UserDefaults` key
+    /// `select(_:)` writes, so a token and the scene's `preferredColorScheme`
+    /// can never disagree. An unknown or absent value is Aurora — a fresh
+    /// install on a dark-mode Mac must still show the designed interface.
+    nonisolated static var storedChoice: Choice {
+        Choice(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .aurora
+    }
+
+    nonisolated static var prefersNeutralWhite: Bool { storedChoice == .classicWhite }
+
+    /// An explicit override for motion, so a person can still the interface
+    /// for reasons the system-wide setting does not express. `nil` means
+    /// "follow macOS", which is what the theme already reads.
+    private static let motionKey = "vantage.appearance.reduceMotion"
 
     @Published private(set) var choice: Choice
+    /// `nil` follows `NSWorkspace`; otherwise it overrides it.
+    @Published private(set) var reduceMotionOverride: Bool?
 
     private init() {
         let stored = UserDefaults.standard.string(forKey: Self.key) ?? ""
         // An unknown or absent value is Aurora, not the system: a fresh install
         // on a dark-mode Mac must still show the designed interface.
         choice = Choice(rawValue: stored) ?? .aurora
+        if UserDefaults.standard.object(forKey: Self.motionKey) != nil {
+            reduceMotionOverride = UserDefaults.standard.bool(forKey: Self.motionKey)
+        }
     }
+
+    /// What motion actually does right now: the override if one is set, else
+    /// the system switch.
+    var reduceMotion: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    var motionIsFromSystem: Bool { reduceMotionOverride == nil }
 
     func select(_ choice: Choice) {
         guard choice != self.choice else { return }
@@ -79,5 +108,16 @@ final class VantageAppearance: ObservableObject {
         NSApp.appearance = choice.scheme == .dark
             ? NSAppearance(named: .darkAqua)
             : choice.scheme == .light ? NSAppearance(named: .aqua) : nil
+    }
+
+    /// `nil` returns to following macOS.
+    func setReduceMotion(_ value: Bool?) {
+        guard value != reduceMotionOverride else { return }
+        reduceMotionOverride = value
+        if let value {
+            UserDefaults.standard.set(value, forKey: Self.motionKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.motionKey)
+        }
     }
 }
