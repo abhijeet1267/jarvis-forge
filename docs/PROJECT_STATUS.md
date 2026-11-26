@@ -6219,3 +6219,58 @@ The leak is **historical, not ongoing**: `tests/conftest.py` forces
 controlled process resolves to the live profile. Verified by attempting it —
 blocked with `JARVIS_TEST_CONTROL=1` against `~/.jarvis-forge`. The Nov-14 task
 predates that guard.
+
+## 38. Backend handoff completed — 2026-11-27
+
+Authorized repair, executed and verified.
+
+| step | result |
+| --- | --- |
+| Reconfirmed target | PID 23471, `source_root=AppData/v27-product`, the stale dev backend |
+| Stop | `backend_lifecycle.py stop --port 8765` — "Stopped pid 23471 gracefully after SIGTERM. Port 8765 is free." |
+| Obsolete ownership record (pid 92030) | cleared with `clear_record(port, only_pid=92030)` after confirming that pid was dead |
+| Start | packaged backend from `/Applications/Vantage.app/Contents/Resources`, pid 35820, production profile `~/.jarvis-forge` |
+| Identity | `source_root=/Applications/Vantage.app/Contents/Resources` — **matches** what the app expects |
+| Auth | `/health` 200; `/conversations` and `/memory` readable |
+| Read-only command | "what is the time" → intent `time`, decision EXECUTE, answered |
+| Provider | `llm_enabled: True` |
+
+### Test residue removed (authorized, backed up)
+
+Backup first: `~/.jarvis-forge/jarvis.db.bak-testresidue-20261126-181244` (1.1 MB).
+
+The canary was not only a memory row. Previewing found **two message rows and an
+`ai_chats` row** in session `SESS-166f980fd4f7` — that session contained *only* the
+canary exchange — and deleting the memory alone would have left the fact
+recoverable through historical retrieval, which is exactly what the request said
+must not happen.
+
+Removed: `MEM-d4ad0b2b7cde`, the 2 messages + chat row of `SESS-166f980fd4f7`, and
+`JOB-8d5bbe422537` (`verify /tasks detail contract`).
+
+**I also contaminated the profile myself and removed it.** My own verification
+command and two blocked `forget` attempts wrote three conversation turns and one
+memory into the live profile. Identified by timestamp, removed: 6 message rows,
+1 memory, 2 chat rows. This is the same class of leak the cleanup addressed, and it
+is worth naming rather than quietly fixing.
+
+Final counts, matching the pre-verification state: **81 memories, 305 messages,
+1 task, 118 missions**. The real task ("Why is my Mac slow?") and real memories
+(the Zephyr-47 record) are intact. `QK72ZZ` appears nowhere.
+
+### A routing defect found while doing this
+
+`forget memory MEM-d4ad0b2b7cde` was answered **"I cannot do that: /Applications is a
+protected system location."** The protection fired correctly, but the sentence was
+mis-parsed: `MEM-d4ad0b2b7cde` was read as a filesystem path — because the backend now
+runs from `/Applications`, a relative-looking token resolved *inside* the bundle.
+The memory was deleted through `MemoryStore.forget` instead.
+
+**This is a real defect worth fixing**: a memory id in a forget sentence must not be
+treated as a path. Recorded here rather than patched under time pressure.
+
+### Will the dev backend return?
+
+No autostart exists: no LaunchAgent references the checkout, and
+`autodev status` reports "No run on record". The old process was orphaned (ppid 1),
+not supervised, so nothing will restart it on its own.
