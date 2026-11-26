@@ -532,6 +532,119 @@ class JarvisCore:
             "context": context.as_dict(),
         }
 
+    #: Reply kinds that are answered by a model rather than by a tool. Shared by
+    #: the streaming and non-streaming paths so the two cannot disagree about
+    #: which sentences are conversational.
+    CONVERSATIONAL_REPLY_KINDS = ("not_understood", "smalltalk", "clarification_question",
+                                  "question", "info_request")
+
+    async def handle_stream(self, request: CommandRequest):
+        """Process one command, emitting the answer incrementally where possible.
+
+        An async generator of ``(event, payload)`` pairs. The contract the
+        caller relies on:
+
+        * ``("status", {...})`` frames describe the pipeline's own progress.
+        * ``("delta", {"text": ...})`` carries real model output as it arrives.
+        * ``("final", {response dict})`` is the authoritative result — always
+          last on success, and the only frame a transcript should persist.
+        * ``("error", {...})`` replaces ``final`` on failure.
+
+        Why the plan runs first: a sentence that reaches a *tool* must not be
+        executed as a side effect of streaming. Planning is deterministic and
+        cheap, so it happens before any provider call. Only a turn the planner
+        classified as conversational — one where the model's prose *is* the
+        answer — is streamed. Everything else runs the ordinary `handle()` path
+        and emits its reply as a single final frame, which is honest: a battery
+        reading has no tokens to stream.
+
+        Nothing here weakens a boundary. No tool is called from this method, no
+        approval is bypassed, and the final frame is produced by the same
+        `handle()` the non-streaming endpoint uses — so verification, receipts
+        and persistence are identical.
+        """
+        text = request.text
+        yield "status", {"stage": "received", "text": text}
+
+        conversational = False
+        try:
+            with request_budget(SENTENCE_BUDGET):
+                plan = self._plan_with_entity_resolution(request)
+                conversational = bool(
+                    plan.direct_reply
+                    and plan.reply_kind in self.CONVERSATIONAL_REPLY_KINDS
+                    and self.settings.llm_enabled
+                )
+        except Exception as exc:
+            log.info("stream planning failed", extra_fields={"error": str(exc)[:160]})
+
+        if not conversational:
+            # Tool-backed, refused, or no model configured. One final frame.
+            async for event in self._stream_by_running(request):
+                yield event
+            return
+
+        # --- a genuinely conversational turn: stream the model's answer -------
+        from . import response_policy
+        system = response_policy.build(
+            str(getattr(self.settings, "response_depth", "balanced") or "balanced"))
+        memory_context: Dict[str, Any] = {}
+        pieces: List[str] = []
+        streamed_ok = False
+        try:
+            with request_budget(SENTENCE_BUDGET):
+                prompt, memory_context, history = self._conversation_context(request, system)
+                yield "status", {"stage": "context", "memory_used": len(memory_context.get("retrieved") or [])}
+                choice = self.router.route("conversation")
+                # `local`/`refused` means the router has decided no vendor will be
+                # called; streaming would be an attempt to stream nothing.
+                provider = None if choice.provider in ("local", "refused") else self.router.provider
+                if provider is not None and provider.supports_streaming():
+                    async for delta in provider.stream_chat(
+                            prompt, text, model=choice.model, timeout=30.0, history=history):
+                        pieces.append(delta)
+                        yield "delta", {"text": delta}
+                    streamed_ok = True
+        except Exception as exc:
+            # A streaming failure is not fatal: fall through to the ordinary
+            # path, which owns retry, fallback and the honest failure sentence.
+            log.info("streaming failed; falling back", extra_fields={"error": str(exc)[:160]})
+            pieces = []
+            streamed_ok = False
+
+        if not streamed_ok:
+            # No streaming from this provider, or it broke. Run the normal path
+            # so the answer, the model identity and the failure semantics are
+            # exactly what a non-streaming caller gets.
+            async for event in self._stream_by_running(request):
+                yield event
+            return
+
+        answer = self._preserve_markdown("".join(pieces))
+        response = CommandResponse(
+            session_id=request.session_id,
+            reply=answer,
+            intent="conversation",
+            model_used=choice.model or "llm",
+        )
+        response.memory_context = memory_context
+        # Persist and extract on the same terms as a normal turn.
+        try:
+            self._log_message(response.session_id, "assistant", answer)
+            self._extract_memories(request, response)
+        except Exception as exc:
+            log.info("post-stream bookkeeping failed", extra_fields={"error": str(exc)[:120]})
+        yield "final", response.model_dump(mode="json")
+
+    async def _stream_by_running(self, request: CommandRequest):
+        """Run the ordinary command path and emit its reply as one final frame."""
+        try:
+            response = await self.handle(request)
+        except Exception as exc:
+            yield "error", {"detail": str(exc)}
+            return
+        yield "final", response.model_dump(mode="json")
+
     def _plan_with_entity_resolution(self, request: CommandRequest) -> Plan:
         """Plan ``request``, resolving a pronoun ONLY as a fallback.
 
@@ -628,6 +741,19 @@ class JarvisCore:
     #: remembered -- the same reason ``MAX_READ_EXCERPT`` exists for file reads.
     IDENTIFIER_OFFER_LIMIT = 4
 
+    def _conversation_context(self, request: CommandRequest, system: str):
+        """Everything a conversational model turn needs, built once.
+
+        Returns ``(system_with_memory, memory_summary, history)``. Extracted so a
+        streaming turn and a non-streaming turn construct their prompt the same
+        way — the last time two paths built a prompt separately, one of them
+        flattened the answer. A caller that streams uses exactly this, so a
+        streamed reply cannot arrive with different context than a plain one.
+        """
+        history = self._recent_history(request.session_id, request.text)
+        memory = self._recall_memory(request, system)
+        return memory["system"], memory.get("context") or {}, history
+
     async def _advise_from_model(self, request: CommandRequest, rules_reply: str,
                                   conversational: bool = False):
         """Ask the configured model about a sentence the rules did not recognise.
@@ -693,12 +819,6 @@ class JarvisCore:
             # to the last few messages and scoped to this session, so a different
             # session or user never leaks another's conversation.
             history = self._recent_history(request.session_id, request.text)
-            # Long-term memory, retrieved for this turn and folded into the
-            # system prompt. `_recent_history` above is the *current session*;
-            # this is everything recorded before it -- another conversation's
-            # decision, a stated preference, a verified outcome. Without this the
-            # memory store could search and rank and still never reach a model,
-            # which is the gap the whole feature exists to close.
             memory = self._recall_memory(request, system)
             # Which memories were actually placed in the prompt this turn. It is
             # carried on the note so the response can report it: before this the

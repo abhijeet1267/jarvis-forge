@@ -4097,7 +4097,20 @@ class RulePlanner:
             return Intent("list_schedules", tool="list_schedules", params={})
 
         # --- create a schedule ---------------------------------------------
-        recurring = re.search(r"\b(every|each|daily|weekly)\b", text)
+        # Cadence words only make a *schedule* request when they modify time.
+        #
+        # "each" and "every" are ordinary English pronouns. Measured 2026-11-26:
+        # "Write a two-row Markdown table comparing C and Rust ..., then one
+        # sentence on when to pick each" was routed to `schedule_task` and
+        # answered "When should I do that?" purely because of the word "each" —
+        # a question about a comparison never reached a model at all. So a
+        # cadence word counts only when it introduces a time expression
+        # ("every morning", "each day", "weekly report"), or when the sentence
+        # also asks for a reminder or names an explicit clock time.
+        _cadence = r"(?:every|each|daily|weekly)"
+        _time_noun = r"(?:day|days|morning|evening|night|week|weeks|month|hour|minute|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time)"
+        recurring = re.search(rf"\b{_cadence}\s+{_time_noun}\b", text, re.I) \
+            or re.search(rf"\b(?:daily|weekly)\b", text, re.I)
         # "remind me" is not the only way people ask for one. "set a reminder",
         # "notify me at 8 PM" and "alert me" all name the same capability and all
         # fell through to "I understood the words but not the goal".

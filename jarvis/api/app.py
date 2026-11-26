@@ -3079,77 +3079,44 @@ async def voice_reset(_: None = Protected) -> Dict[str, Any]:
 # Streaming (section 3: streaming responses)
 # ---------------------------------------------------------------------------
 async def _event_stream(text: str, device_id: str, session_id: str) -> AsyncIterator[str]:
-    """Server-sent events: staged progress, then the final reply."""
+    """Server-sent events carrying REAL incremental model output.
+
+    This used to `await` the whole turn and then split the finished string into
+    word-sized "token" frames — simulated generation, which the Lumina brief
+    forbids presenting as streaming. Measured 2026-11-26 and corrected: the
+    orchestrator's `handle_stream` plans first (deterministically), and only a
+    conversational turn streams deltas from the provider as they arrive.
+
+    Event contract:
+      status  — pipeline progress ("received", "context")
+      delta   — one increment of the answer, in order, as the provider produced it
+      action  — a tool result (only on the non-streaming path)
+      final   — the authoritative response; the only frame a client persists
+      error   — replaces `final` when the turn failed
+
+    A tool-backed or non-model turn emits no `delta` frames at all and is carried
+    entirely by `final`. That is not a degraded stream: a battery reading has no
+    tokens, and inventing them would be the same lie in a different shape.
+    """
 
     def frame(event: str, payload: Dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
-
-    yield frame("status", {"stage": "received", "text": text})
-    await asyncio.sleep(0)
 
     core = get_core()
     request = CommandRequest(text=text, device_id=device_id, source="stream")
     if session_id:
         request.session_id = session_id
 
-    task = asyncio.create_task(core.handle(request))
-
-    # Emit a heartbeat while the pipeline works so the client stays responsive.
-    while not task.done():
-        await asyncio.sleep(0.05)
-        yield frame("status", {"stage": "processing"})
-
-    try:
-        response = await task
-    except Exception as exc:  # pragma: no cover - defensive
-        yield frame("error", {"detail": str(exc)})
-        return
-
-    yield frame("status", {"stage": "planned", "intent": response.intent})
-
-    for result in response.actions:
-        yield frame(
-            "action",
-            {
-                "tool": result.tool,
-                "ok": result.ok,
-                "verified": result.verified,
-                "summary": result.summary,
-                "duration_ms": result.duration_ms,
-            },
-        )
-
-    # Emit the reply in word-sized chunks.
-    #
-    # This is NOT token streaming. `await task` above has already completed, so
-    # the whole answer exists before the first `token` frame is sent; the loop
-    # splits a finished string. The bundled client uses this for the staged
-    # `status`/`action` events and takes the reply from `done`, so nothing today
-    # renders these chunks as generation.
-    #
-    # Kept because a phone client reads the frames, and saying so here is the
-    # point: a future surface must not present this as tokens arriving from the
-    # model. Real streaming needs a provider-level token callback in the gateway
-    # router, which does not exist — `/command` awaits a complete
-    # `ProviderReply`. Calling this "streaming" in a report would be the
-    # decoration the Lumina brief forbids.
-    words = response.reply.split(" ")
-    for index, word in enumerate(words):
-        suffix = " " if index < len(words) - 1 else ""
-        yield frame("token", {"text": word + suffix})
-        await asyncio.sleep(0)
-
-    yield frame(
-        "done",
-        {
-            "reply": response.reply,
-            "intent": response.intent,
-            "decision": response.decision.value if response.decision else None,
-            "confirmation_id": response.confirmation_id,
-            "session_id": response.session_id,
-            "duration_ms": response.duration_ms,
-        },
-    )
+    async for event, payload in core.handle_stream(request):
+        if event == "final":
+            # Client-compatible shape: the historical `done` frame plus the
+            # full response so a caller can persist what the server stored.
+            yield frame("done", payload)
+            return
+        if event == "delta":
+            yield frame("token", payload)
+            continue
+        yield frame(event, payload)
 
 
 @app.get("/command/stream")
