@@ -62,6 +62,7 @@ struct SettingsView: View {
         case .sessions:   SessionSettings()
         case .privacy:    PrivacySettings()
         case .voice:      VoiceSettings()
+        case .answers:    AnswersSettingsSection()
         case .advanced:   AdvancedSettingsSection()
         case .about:      AboutSettings()
         }
@@ -71,7 +72,7 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, sessions, privacy, voice, advanced, about
+    case connection, sessions, privacy, answers, voice, advanced, about
 
     var id: String { rawValue }
 
@@ -80,6 +81,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .connection: return "Connection"
         case .sessions:   return "Sessions"
         case .privacy:    return "Privacy"
+        case .answers:    return "Answers"
         case .voice:      return "Voice"
         case .advanced:   return "Advanced"
         case .about:      return "About"
@@ -91,6 +93,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .connection: return "network"
         case .sessions:   return "person.2.fill"
         case .privacy:    return "lock.fill"
+        case .answers:    return "text.alignleft"
         case .voice:      return "speaker.wave.2.fill"
         case .advanced:   return "slider.horizontal.3"
         case .about:      return "info.circle"
@@ -113,6 +116,33 @@ private struct AdvancedSettingsSection: View {
 
     var body: some View {
         AdvancedFeaturesSettings(model: model)
+    }
+}
+
+/// How answers are shaped, and how much memory a turn may use.
+///
+/// A section of its own rather than a row inside Advanced: these are the two
+/// controls a person reaches for while using the Command Centre, and burying
+/// them behind "Advanced" would be filing them by implementation depth rather
+/// than by what they do.
+private struct AnswersSettingsSection: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.l) {
+            VStack(alignment: .leading, spacing: V.Space.xs) {
+                Text("Answer shaping")
+                    .font(V.Font.sectionTitle)
+                    .foregroundStyle(V.text)
+                Text("These change what the model is told. They do not change which "
+                     + "model answers, and they never shorten required code.")
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ResponsePreferencesPanel()
+            Spacer(minLength: 0)
+        }
+        .padding(V.Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

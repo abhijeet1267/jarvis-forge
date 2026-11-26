@@ -312,6 +312,39 @@ enum APIModels {
         let estimated_tokens: Int?
     }
 
+    // MARK: - Response preferences
+
+    /// One enumerated response setting, as `/ai/response-preferences` returns it.
+    ///
+    /// `pinned_by_environment` is the important field: when an operator variable
+    /// fixes the value, the picker is disabled and names the variable. Showing a
+    /// live-looking control that cannot take effect is the failure this prevents.
+    struct ResponsePreference: Codable, Identifiable, Equatable {
+        let key: String
+        let value: String
+        let stored: String?
+        let `default`: String?
+        let values: [String]
+        let awaiting_restart: Bool?
+        let pinned_by_environment: Bool?
+        let pinned_by: String?
+
+        var id: String { key }
+    }
+
+    struct ResponsePreferenceList: Codable {
+        let choices: [ResponsePreference]
+    }
+
+    struct ResponsePreferenceSaveReply: Codable {
+        let saved: Bool?
+        let choice: ResponsePreference?
+    }
+
+    struct ResponsePreferenceWrite: Codable {
+        let value: String
+    }
+
     // MARK: - Confirmations
 
     /// A pending confirmation, as the backend's `/confirmations` returns it.
