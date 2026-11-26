@@ -5324,3 +5324,32 @@ durable record `MEM-49504224d108`.
 Memory consolidation, the `49/50 records with no category` observation, the
 Command Centre context inspector, model selector with capability metadata, and
 final packaging were not done in this pass.
+
+### Full-suite result, and which failures are pre-existing
+
+Run on 2026-11-26 after the Lumina commits:
+
+**5,719 passed, 21 failed, 44 skipped** (549 s, exit 0).
+
+Two failures were caused by this work and are now fixed (`a48307e`): adding
+`apple/swift-markdown` broke the six integration harnesses that compile
+`Sources/` by hand with `swiftc`, with `error: no such module 'Markdown'`. One
+shared `IntegrationHarness/swiftc_dependencies.sh` supplies the module, object
+and header paths; `test_r96_macos_integration_harness.py` now passes 9/9.
+
+The other failures were checked against a worktree of `919fd47` (the commit
+before any Lumina change) and **reproduce identically there**, so they are
+pre-existing and not regressions:
+
+- `test_phase39`, `test_phase49`, `test_phase51`, `test_phase52` — planner
+  routing (project continuation, app-name routing, process reporting, tool
+  reachability)
+- `test_phase53`, `test_phase55` — "show the current application" routing
+- `test_phase57` — "enable host persistence" ambiguity
+- `test_r108` (2), `test_r109` — documentation counts that no longer match the
+  tree
+- `test_r99` — document-open routing
+
+`test_r22_shared_conversation::test_registering_a_session_keeps_the_first_title`
+passes in isolation (25/25 in its file) and failed only in the full run, so it is
+order-dependent test pollution rather than a code defect.
