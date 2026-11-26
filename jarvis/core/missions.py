@@ -596,7 +596,83 @@ class MissionService:
         mission.updated_at = now
         mission.reason = reason
         mission.version += 1
+        if target in TERMINAL:
+            self._record_experience(mission)
         return mission
+
+    def _record_experience(self, mission: Mission) -> None:
+        """Keep what a finished mission actually established, as an experience.
+
+        `mission` has been a memory category since the store was written and
+        nothing ever wrote to it — checked: no code path produced one — so "what
+        did we learn when we tried this before" had no answer beyond reading the
+        mission again.
+
+        Two rules shape what is stored:
+
+        * **The verdict is the authoritative one**, from `mission.verdict()`, which
+          is computed from independently observed conditions. An assistant saying
+          it finished is not evidence, so this never stores a claim as a success.
+        * **Only terminal states.** A running mission is not experience; recording
+          it would fill memory with work in progress that later contradicts itself.
+
+        Idempotent per mission: the content carries the mission id and the state,
+        and a re-entry into the same terminal state finds the existing record
+        rather than writing a second copy.
+        """
+        try:
+            from ..memory.store import (MemoryScope, MemoryStore,
+                                        SOURCE_OBSERVED_TOOL_RESULT,
+                                        SOURCE_VERIFIED_MISSION_RESULT)
+
+            store = MemoryStore()
+            verdict = mission.verdict()
+            # `request` is what was asked for; `outcome` is what it promised.
+            # The dataclass has no `goal`/`project_id` — read from the fields that
+            # exist rather than inventing them.
+            asked = " ".join(str(mission.request or "").split())[:200]
+            promised = " ".join(str(mission.outcome or "").split())[:160]
+            state = str(mission.state)
+            counts = mission.condition_summary()
+            marker = f"[mission {mission.mission_id}]"
+            content = (
+                f"{marker} {asked or 'mission'} — finished as {state}, "
+                f"verdict {verdict} ({counts.get('verified', 0)} of "
+                f"{len(mission.conditions)} conditions verified)."
+            )
+            if promised:
+                content += f" It set out to: {promised}"
+            project = str((mission.scope or {}).get("project_id") or "") or None
+            # One experience per mission per outcome: a mission that is retried
+            # and ends differently is a new lesson, but the same outcome twice is
+            # not a second one.
+            existing = store.search(content, limit=5)
+            for hit in existing:
+                text = str(getattr(hit, "content", "") or "")
+                if marker in text and f"verdict {verdict}" in text:
+                    return
+            store.remember(
+                content,
+                scope=MemoryScope.LONG_TERM,
+                source="mission",
+                project_id=project,
+                category="mission",
+                # Provenance is not a label of convenience. `VERIFIED_MISSION_RESULT`
+                # is used only when the mission's own verdict is "verified" --
+                # every condition independently observed. A cancelled, failed or
+                # partial mission is still worth remembering, but it is an
+                # observed tool result, not a verified one, and saying otherwise
+                # would let a run that did not succeed be recalled as though it had.
+                source_type=(SOURCE_VERIFIED_MISSION_RESULT if verdict == "verified"
+                             else SOURCE_OBSERVED_TOOL_RESULT),
+            )
+        except Exception as exc:
+            # A memory that cannot be written must not fail the transition: the
+            # mission's state is the record that matters, and a completed mission
+            # rolled back because the memory store was busy would be worse.
+            log.info("mission experience not recorded",
+                     extra_fields={"mission_id": mission.mission_id,
+                                   "error": str(exc)[:120]})
 
     # -- steps and conditions ----------------------------------------------
     def mark_step(self, mission_id: str, step_id: str, *, status: str,
