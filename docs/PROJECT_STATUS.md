@@ -6504,3 +6504,63 @@ Production data unchanged across the install: **92 memories, 335 messages,
 `REFRESH_HEALTH_RESULT healthy=true state=running`, holding.
 
 Port 8899 dev backend (PID 97193, isolated profile) was not touched.
+
+## 42. Native window lifecycle — 2026-11-26
+
+Source `13ad21a`. Candidate: `macos/Vantage/Vantage.app`, built and signed,
+**not installed** — awaiting authorization.
+
+### Confirmed root cause
+
+Closing the window and clicking the Dock icon left Vantage running with no
+interface; only quit-and-relaunch brought it back. From the source:
+
+1. `applicationShouldHandleReopen` returned **`false` unconditionally**. That
+   tells AppKit "handled it, create nothing" — with no window shown, the click
+   was a no-op.
+2. The helper it called, `AnywhereController.openMainWindow()`, fell back to
+   `NSApp.sendAction(#selector(NSApplication.newWindowForTab(_:)))`.
+   `newWindowForTab:` is a tab-bar command, not a window factory: on macOS 13+
+   it creates nothing.
+
+So no code path ever showed a closed window again.
+
+### Fix
+
+| Piece | Role |
+|---|---|
+| `MainWindowRegistry` | Holds the real `NSWindow`, captured by a zero-size `NSViewRepresentable` on the scene content |
+| `applicationShouldHandleReopen` | Restores that window (deminiaturizing if needed) → `false`; `true` **only** when no window exists, the one case asking SwiftUI to build one |
+| `MainWindowFactory` | Captures `openWindow(id:)` from the scene (its only reachable scope); coalesces rapid requests |
+| `AnywhereController.openMainWindow()` | Same registry, so Dock / menu bar / palette share one path (was three) |
+| `applicationShouldTerminateAfterLastWindowClosed` | `false`, stated explicitly — closing must not stop the backend |
+| "Show Main Window" (⌘0) | Menu action for the same behaviour |
+
+### Measured facts that shaped it (probe, not inference)
+
+- `windowNumber` does **not** change on close — it cannot distinguish closed
+  from hidden. An earlier draft gated on it and would have reported "restored"
+  while showing nothing: the original bug reintroduced.
+- A weak reference to a closed window is **not** nilled; AppKit keeps it.
+- `isVisible` goes `false` on close and `true` after `makeKeyAndOrderFront`, so
+  a closed window is genuinely reusable.
+- `canBecomeMain` is **false** for a real window until it is on screen, and
+  `viewDidMoveToWindow` fires before that — so the first draft, which gated
+  registration on it, would have rejected the actual main window silently. The
+  palette is excluded by identity (`AnywhereController.panelWindow`) instead.
+
+### Verification
+
+`Vantage --verify-window` — launch-argument path, exits before any window or
+backend starts, builds real `NSWindow`s off-screen, takes no focus: **12/12,
+exit 0**, including "show() restores a closed window to visible", "decision asks
+for a rebuild only when no window exists", and "rapid rebuild requests coalesce
+to one".
+
+Sentinel regression: `--verify-recovery` still **20/20**, exit 0.
+
+### Not verified
+
+Physical Dock clicks, Minimize/Hide/⌘W/⌘Q and streaming-during-reopen (brief
+items A–J) require a real GUI session. Left for manual acceptance after install.
+No synthesised input or screen capture was used.
