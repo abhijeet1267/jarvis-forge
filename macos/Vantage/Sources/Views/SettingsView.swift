@@ -62,6 +62,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings()
         case .sessions:   SessionSettings()
         case .privacy:    PrivacySettings()
+        case .permissions: PermissionsSettings()
         case .voice:      VoiceSettings()
         case .answers:    AnswersSettingsSection()
         case .advanced:   AdvancedSettingsSection()
@@ -73,7 +74,7 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, appearance, sessions, privacy, answers, voice, advanced, about
+    case connection, appearance, sessions, privacy, permissions, answers, voice, advanced, about
 
     var id: String { rawValue }
 
@@ -83,6 +84,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: return "Appearance"
         case .sessions:   return "Sessions"
         case .privacy:    return "Privacy"
+        case .permissions: return "Permissions"
         case .answers:    return "Answers"
         case .voice:      return "Voice"
         case .advanced:   return "Advanced"
@@ -96,6 +98,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: return "paintpalette.fill"
         case .sessions:   return "person.2.fill"
         case .privacy:    return "lock.fill"
+        case .permissions: return "checkmark.shield.fill"
         case .answers:    return "text.alignleft"
         case .voice:      return "speaker.wave.2.fill"
         case .advanced:   return "slider.horizontal.3"
@@ -1393,5 +1396,159 @@ struct AboutSettings: View {
     /// A bare `swift run` has no Info.plist, so the dev build labels itself.
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    }
+}
+// MARK: - Permissions
+
+/// This Mac's security posture, as the backend reports it.
+///
+/// `GET /permissions` has existed the whole time and Settings had no tab for it,
+/// so the only place to see whether Vantage actually held microphone,
+/// accessibility or automation access was the feature that failed without it. The
+/// route is read-only on purpose (its own docstring: "a status endpoint that
+/// prompts for permissions is not a status endpoint"), so this screen reports and
+/// explains — it never asks. Granting happens in System Settings.
+///
+/// `answered_by` is shown rather than hidden: it names the process that observed
+/// the state, which is how a person tells "the bundled app has the permission"
+/// from "this terminal's python does".
+struct PermissionsSettings: View {
+    @State private var state: Response?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    struct Response: Decodable {
+        struct Capability: Decodable, Identifiable {
+            let capability: String
+            let label: String?
+            let required_for: String?
+            let status: String?
+            let explanation: String?
+            // The route has always returned these; a tab that showed only
+            // "DENIED" without what to do about it would report a problem and
+            // leave the person stuck.
+            let recovery: String?
+            let no_request_reason: String?
+            let settings_pane: String?
+            var id: String { capability }
+        }
+        struct AnsweredBy: Decodable {
+            let pid: Int?
+            let executable: String?
+            let bundle_id: String?
+        }
+        let capabilities: [Capability]?
+        let answered_by: AnsweredBy?
+        let summary: AnyCodable?
+        let note: String?
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(
+                title: "Permissions",
+                subtitle: "What this Mac lets Vantage do, read from the system — nothing here asks for access.")
+            if let errorMessage {
+                Notice(kind: .error, message: errorMessage) { Task { await load() } }
+            }
+            if isLoading && state == nil {
+                ProgressView().padding(.top, V.Space.m)
+            } else if let state {
+                if let caps = state.capabilities, !caps.isEmpty {
+                    ForEach(caps) { cap in
+                        HStack(alignment: .top, spacing: V.Space.s) {
+                            Image(systemName: symbol(cap.status))
+                                .foregroundStyle(tint(cap.status))
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: V.Space.xs) {
+                                    Text(cap.label ?? cap.capability).font(V.Font.label)
+                                        .foregroundStyle(V.text)
+                                    Text((cap.status ?? "UNKNOWN").lowercased())
+                                        .font(V.Font.caption)
+                                        .foregroundStyle(tint(cap.status))
+                                }
+                                if let need = cap.required_for, !need.isEmpty {
+                                    Text(need).font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let why = cap.explanation, !why.isEmpty {
+                                    Text(why).font(V.Font.caption)
+                                        .foregroundStyle(V.textTertiary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                // How to fix it, when it is not granted. The
+                                // route already supplies this; showing only the
+                                // status would report a problem and stop.
+                                if let fix = cap.recovery ?? cap.no_request_reason,
+                                   !fix.isEmpty {
+                                    Text(fix).font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let pane = cap.settings_pane, !pane.isEmpty,
+                                   (cap.status ?? "").uppercased() != "GRANTED" {
+                                    Text("Open: \(pane)")
+                                        .font(V.Font.mono)
+                                        .foregroundStyle(V.textTertiary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, V.Space.xs)
+                        Divider().opacity(0.4)
+                    }
+                } else {
+                    Text("This build reports no capability state.")
+                        .font(.callout).foregroundStyle(V.textSecondary)
+                }
+                if let note = state.note, !note.isEmpty {
+                    Text(note).font(V.Font.caption).foregroundStyle(V.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, V.Space.xs)
+                }
+                if let who = state.answered_by, let exe = who.executable {
+                    Text("Reported by: \(exe) (pid \(who.pid ?? 0))")
+                        .font(V.Font.mono)
+                        .foregroundStyle(V.textTertiary)
+                        .textSelection(.enabled)
+                        .padding(.top, V.Space.xs)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .task { await load() }
+    }
+
+    private func tint(_ status: String?) -> Color {
+        switch (status ?? "").uppercased() {
+        case "GRANTED": return V.emerald
+        case "DENIED": return V.danger
+        default: return V.warning
+        }
+    }
+
+    private func symbol(_ status: String?) -> String {
+        switch (status ?? "").uppercased() {
+        case "GRANTED": return "checkmark.circle.fill"
+        case "DENIED": return "xmark.circle.fill"
+        default: return "questionmark.circle.fill"
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            state = try await api.get("/permissions", as: Response.self)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
     }
 }
