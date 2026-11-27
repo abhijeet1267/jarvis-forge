@@ -6593,9 +6593,81 @@ including "show() restores a closed window to visible". The run exited before
 starting a window or backend and did not disturb the running app (same PIDs
 before and after, health 200).
 
-### Manual acceptance still required
+### Manual acceptance still required — **superseded 2026-11-27**
 
-Brief items A–J need a real GUI session and were not performed: physical Dock
-click after closing, Minimize restore, Hide/reactivate, ⌘W, repeated reopen with
-no duplicate windows or backends, close/reopen during streaming, close/reopen
-during recovery, ⌘Q, relaunch, and reopen with the backend unavailable.
+Brief items A–J need a real GUI session and were not performed at install time:
+physical Dock click after closing, Minimize restore, Hide/reactivate, ⌘W,
+repeated reopen with no duplicate windows or backends, close/reopen during
+streaming, close/reopen during recovery, ⌘Q, relaunch, and reopen with the
+backend unavailable. See §43 for the GUI acceptance run done 2026-11-27.
+
+## 43. GUI acceptance run — brief items A–J — 2026-11-27
+
+Authorized by the owner ("my study is end so you can popup and test app";
+"Unlocked now"). Run against the **installed** bundle in `/Applications`,
+bundle from source `1d5df95`, no rebuild and no reinstall. Every backend below
+is the app's own child; the production profile `~/.jarvis-forge` was opened
+read-only for verification and never written except by the app itself.
+
+**Evidence files:** `/tmp/vantage-accept/` (screenshots + raw command output).
+Because `/tmp` is volatile, the tables below carry the readings inline.
+
+### Results
+
+| # | Case | Verdict | Physical observation |
+|---|---|---|---|
+| A | Close → Dock click restores window | **PASS** | Run twice. After Window ▸ Close, `CGWindowList` showed `(no on-screen Vantage windows)` while the app process stayed alive → click Vantage in the Dock → window back at 900×552 @ (226,137), `frontmost=true`, PIDs unchanged. |
+| B | Minimize → Dock click restores | **PASS** | Window ▸ Minimize → 0 on-screen windows, process frontmost → Dock click → window restored at the same frame, 1 window. |
+| C | Hide → reactivate shows window | **PASS** | Vantage ▸ Hide → AX `visible=false`, 0 on-screen → Dock click → `visible=true`, `frontmost=true`, 1 window, PIDs unchanged. |
+| D | ⌘W → reopen, previous state remains | **PASS** | State recorded as `Home, 226,137,900,552`; close (0 windows, app alive); reopen → pixel-identical screenshot, same frame, same screen. Independently re-confirmed in Test J, where the rebuilt window came back on *Voice Operator*, the screen it was closed on. |
+| F | Close/reopen while streaming → conversation consistent | **NOT TESTED live** | Accessibility exposes no transcript controls for this app (AX returned only `AXGroup`, 3×`AXButton`, `AXStaticText`), so a stream could not be started and interrupted from the harness, and killing the production backend was forbidden. See "Covered mechanically" below. |
+| G | Close/reopen while backend recovering → recovery continues | **NOT TESTED live / PASS mechanically** | Deliberately stopping the installed backend to induce a crash was forbidden by the standing constraint. The recovery state machine is proven by `--verify-recovery` **20/20** on the installed binary (see below). |
+| H | ⌘Q → app **and** owned backend terminate | **PASS** | Vantage ▸ Quit → app gone, backend gone, port 8765 **FREE**, connect refused. Re-confirmed on a clean, uncontaminated instance (app 10679 / backend 10685 → both gone, port FREE). |
+| I | Relaunch after quit → normal authenticated startup | **PASS** | Relaunch → app 10679 / backend 10685 (direct child), `/health` **200**, identity `service=vantage-backend profile=~/.jarvis-forge source_root=/Applications/Vantage.app/Contents/Resources`, `stale:false`; data identical (50 memories, 138 chats, 5 messages in `SESS-9ceb64be77d1`); Home screen pixel-identical to before. |
+| J | Reopen while backend unavailable → recovery card shows | **PASS** | Backend ▸ Disconnect (product control) → backend gone → close window → Dock reopen → backend **still** `[none]`, ppid 0. Toolbar `● Stopped`; sidebar footer `● Stopped / User disconnected / [Start Backend] [View]`. The recovery surface renders correctly and the backend does **not** resurrect. |
+
+### Covered mechanically (installed binary, not a live GUI)
+
+| Harness | Result | What it proves |
+|---|---|---|
+| `Vantage --verify-recovery` | **20/20, exit 0** | Crash detected; automatic restart (5918→5927); an intentional stop is **not** respawned; bounded retry budget (attempts=3); an adopted backend is not supervised; 9 connection states; control policy; retry resets the budget; generation 0→1; ≤1 recovery task at a time. Ran on an isolated port (`JARVIS_BACKEND_PORT=57901`) and home (`/private/tmp/vantage-verify-*`), never on 8765. |
+| `Vantage --verify-window` | **12/12, exit 0** | `show()` restores a closed window to visible; the reopen decision asks for a rebuild **only** when no window exists; rapid rebuild requests coalesce to one. Exits before starting a window or backend. |
+
+These harnesses build real objects and run the real code path; they are **not**
+a substitute for F (a live stream interrupted by a close), which therefore
+stays NOT TESTED.
+
+### Two findings from the run
+
+**1. No "user disconnected" latch in `connect()` — behaviour correct, code brittle.**
+`BackendManager.connect()` and `startBackend()` are guarded only by
+`intentionalStop`, which `spawnedBackendDidExit` (crash supervision) sets and
+clears around its own spawn. `connect()` never latches "the person chose
+Disconnect", so a `CONNECT_BEGIN` with the port free spawns a backend. Because
+Dock reopen restores the existing `NSWindow` rather than rebuilding it,
+`ContentView.task` does **not** re-run, which is why Test J observes the correct
+result. The dependence is structural, not explicit: if a future change ever lets
+the window be genuinely destroyed and rebuilt while disconnected, the backend
+would silently come back — the opposite of what Disconnect promises.
+Recommended (not done here): an explicit `userDisconnected` flag that only a
+manual Start/Connect clears.
+
+**2. Environment contamination produced two false readings first (now corrected).**
+Backends spawned from tooling inherit `CLAUDE_PID` / `XPC_SERVICE_NAME`. When
+the tool shell exits the backend reparents to PID 1 (`run.py` sets no guardian
+without `JARVIS_GUARDIAN_PID`, so nothing reaps it) and keeps answering health —
+which read, at first, as "backend respawns after Disconnect" and "orphan after
+quit". Both were artifacts. H and J were re-run on instances launched with
+`env -u CLAUDE_PID -u XPC_SERVICE_NAME -u CLAUDE_CODE_ENTRYPOINT open -a
+/Applications/Vantage.app` (`contam=0`), and their results above are from those
+runs. One stray test backend (pid 9011) that carried `CLAUDE_PID` was stopped
+after confirming it was mine and not the production backend; the production
+backend was never stopped for testing.
+
+### State left behind
+
+Backend restored through the app's own **Backend ▸ Connect**: app **10921**,
+backend **11428** as its direct child, `CLAUDE_PID` absent, `/health` **200**,
+data intact (50 memories, 138 chats). Window "Voice Operator" at 900×552 @
+(226,137), `AXStandardWindow`, not minimized. No files, databases or profiles
+were deleted; nothing was rebuilt or reinstalled.
