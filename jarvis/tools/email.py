@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..core.models import RiskLevel, ToolSpec, new_id, new_secret_id, utcnow
+from ..core.models import RiskLevel, ToolSpec, Verification, new_id, new_secret_id, utcnow
 from ..db.database import get_db
 from ..integrations.email_provider import (
     EmailDraft,
@@ -481,6 +481,45 @@ async def task_from_email_named(ctx: ToolContext, query: str = "") -> Any:
                     device=ctx.device_id)
     return await task_from_email(ctx, uid=matches[0].uid)
 
+async def move_email(
+    ctx: ToolContext,
+    uid: str = "",
+    destination: str = "",
+    source: str = "inbox",
+) -> Any:
+    """File one message into another folder.
+
+    Reaching this handler means the person confirmed: the tool is destructive
+    and non-reversible, so the permission engine gates it. It still refuses a
+    backend that cannot move and a message that is not there -- and it reports
+    the backend's own readback rather than asserting success itself.
+    """
+    provider = get_email_provider(ctx.settings)
+    if not provider.supports_move():
+        return fail(
+            "move_email",
+            f"The {provider.name} backend cannot file messages. It can search, "
+            "read and draft; no message was moved.",
+            device=ctx.device_id)
+    if not str(uid or "").strip():
+        return fail("move_email", "Name the message to file.", device=ctx.device_id)
+    if not str(destination or "").strip():
+        return fail("move_email", "Name the folder to file it into.", device=ctx.device_id)
+    result = provider.move(str(uid), str(destination), source=str(source or "inbox"))
+    if not result.get("ok"):
+        return fail("move_email", str(result.get("message") or "The move did not happen."),
+                    device=ctx.device_id)
+    return ok(
+        "move_email",
+        str(result.get("message") or "Moved."),
+        moved=True, verified_in_place=bool(result.get("verified")),
+        uid=uid, from_folder=source, to_folder=destination,
+        backend=provider.name,
+        device=ctx.device_id,
+        verification=(Verification.SUCCESS if result.get("verified")
+                      else Verification.UNKNOWN),
+    )
+
 async def send_email(
     ctx: ToolContext,
     draft_id: str = "",
@@ -668,5 +707,21 @@ SPECS = [
             tags=["email", "external", "destructive"],
         ),
         send_email,
+    ),
+    (
+        ToolSpec(
+            name="move_email",
+            description=("File an email into a folder (e.g. inbox to archive). "
+                         "Requires confirmation; reports whether the message was "
+                         "found in both folders afterwards."),
+            agent="email",
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=False,
+            allowed_devices=["laptop_main"],
+            parameters={"uid": "string", "destination": "string", "source": "string"},
+            tags=["email", "organize", "destructive"],
+        ),
+        move_email,
     ),
 ]
