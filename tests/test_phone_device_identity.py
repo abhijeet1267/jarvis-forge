@@ -196,3 +196,78 @@ def test_the_device_id_is_a_stable_identity():
         "the device id is not generated once -- it is regenerated")
     assert 'phone_${UUID.randomUUID().toString().take(8)}' in source, (
         "the device id is not the app's own stable id")
+
+
+# ---------------------------------------------------------------------------
+# The device list is read from the table, not from a startup snapshot
+# ---------------------------------------------------------------------------
+def test_devices_route_reloads_devices_written_by_another_process(monkeypatch):
+    """A phone paired by the gateway must be current in the backend's list.
+
+    The companion gateway runs in its own process and writes device rows
+    straight to SQLite when a phone pairs. The backend's registry keeps an
+    in-memory cache, and `/devices` used to serve that cache without ever
+    re-reading -- so the Mac showed a phone as `online: true,
+    auth_state: "unpaired"`, exactly the "shown as not connected although it
+    is" state the Devices workspace must never present.
+
+    The row is written *after* the app has started, through a separate
+    registry instance with its own cache. Writing earlier would prove nothing:
+    the core is built at first use and loads the table as it stands, so a
+    row already there lands in the cache without any re-read.
+    """
+    from fastapi.testclient import TestClient
+
+    from jarvis.api.app import app, get_core
+    from jarvis.config import get_settings
+    from jarvis.core.models import DeviceSpec
+    from jarvis.registry.devices import DeviceRegistry
+
+    # The app's lifespan starts the companion gateway, and the real one may be
+    # running on 8766. Move it to a free port so this test cannot collide with
+    # -- or disturb -- a live installation.
+    monkeypatch.setattr(
+        get_settings(), "companion_port", _free_port(), raising=False)
+
+    with TestClient(app) as client:
+        from tests.conftest import AUTH_HEADERS
+        headers = {**AUTH_HEADERS, "Host": "127.0.0.1"}
+
+        # The other process: a separate registry instance means a separate
+        # cache, which is the whole point (a second get_device_registry()
+        # would return the backend's own instance and prove nothing).
+        other_process = DeviceRegistry()
+        assert other_process is not get_core().devices, (
+            "the stand-in shares the backend's registry, so its cache is the "
+            "backend's cache and a re-read is not being tested")
+        other_process.register(DeviceSpec(
+            device_id="phone_xproc_test",
+            type="android",
+            platform="android",
+            trust_level="medium",
+            online=True,
+            auth_state="paired",
+        ))
+        # It must not be in the backend's cache at this moment, or the route
+        # would find it there and the test would pass without a re-read.
+        assert "phone_xproc_test" not in get_core().devices._cache, (
+            "the stand-in wrote into the backend's own cache; this would not "
+            "prove the route re-read the table")
+
+        rows = client.get("/devices", headers=headers).json()
+
+    row = next((r for r in rows if r["device_id"] == "phone_xproc_test"), None)
+    assert row is not None, (
+        "a device written by the gateway's process is missing from /devices -- "
+        "the route is serving a startup snapshot"
+    )
+    assert row["auth_state"] == "paired"
+    assert row["online"] is True
+
+
+def _free_port() -> int:
+    """An unused loopback port, so the app's lifespan never binds the real one."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]

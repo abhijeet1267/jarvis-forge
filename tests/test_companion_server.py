@@ -22,6 +22,32 @@ from jarvis.companion.server import CompanionServer, _verified_context
 from jarvis.config import get_settings
 
 
+def _listening_addresses(port: int) -> set:
+    """The local addresses a listening socket on `port` accepts on.
+
+    Read from the kernel via lsof, so it reports what the process actually
+    bound rather than what it was asked to bind.
+    """
+    import subprocess
+    out = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        capture_output=True, text=True, timeout=10,
+    ).stdout
+    addresses = set()
+    for line in out.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 9:
+            continue
+        # e.g. "127.0.0.1:8766" or "*:8766" or "[::1]:8766"
+        name = fields[8]
+        host = name.rsplit(":", 1)[0].strip("[]")
+        if host in ("*", "0.0.0.0", "::"):
+            addresses.add("0.0.0.0")
+        else:
+            addresses.add(host)
+    return addresses
+
+
 def _free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -30,13 +56,42 @@ def _free_port() -> int:
     return port
 
 
-def test_lan_off_does_not_start_the_gateway():
-    settings = get_settings().model_copy(update={"lan_mode": False, "companion_port": _free_port()})
+def test_lan_off_starts_the_gateway_on_loopback_only():
+    """LAN-off must not mean "no gateway"; it must mean "loopback only".
+
+    The gateway used to refuse to start unless LAN mode was on, which made
+    secure pairing impossible without widening the backend to the local
+    network -- the exact trade the device platform must not make. It now starts
+    either way, and LAN mode decides only how widely it binds.
+
+    This asserts the binding, not just the flag: a gateway that reports
+    loopback but listens on 0.0.0.0 would be the insecure version of the same
+    mistake.
+    """
+    settings = get_settings().model_copy(update={"lan_mode": False,
+                                                 "companion_port": _free_port()})
     gw = CompanionServer(settings=settings)
-    status = gw.start()
-    assert status.running is False
-    assert "LAN mode" in status.detail
-    assert gw._proc is None  # nothing to leak
+    try:
+        status = gw.start()
+        assert status.running is True, status.detail
+        assert gw.status().running is True
+
+        # The real listening address, not the flag that was passed. A child
+        # told 127.0.0.1 that somehow bound 0.0.0.0 would still be exposed.
+        binds = _listening_addresses(settings.companion_port)
+        assert binds, "nothing is listening on the companion port"
+        assert binds == {"127.0.0.1"}, (
+            f"with LAN mode off the gateway must listen on loopback only, "
+            f"but it is bound to {sorted(binds)}")
+
+        # And it really answers on loopback over verified TLS.
+        cert = settings.home / "companion" / "companion.crt"
+        client = httpx.Client(verify=_verified_context(cert), timeout=5.0)
+        r = client.get(f"https://127.0.0.1:{settings.companion_port}/companion/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+    finally:
+        gw.stop()
 
 
 def test_gateway_starts_stops_and_is_tls_verified():

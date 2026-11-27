@@ -1335,8 +1335,18 @@ async def confirmations(_: None = Protected) -> List[Dict[str, Any]]:
 
 @app.get("/devices")
 async def devices(_: None = Protected) -> List[Dict[str, Any]]:
+    # Re-read the device table first. The companion gateway runs in its own
+    # process and writes device rows straight to SQLite when a phone pairs or
+    # connects; this process's registry cache would otherwise keep serving the
+    # snapshot it loaded at startup. Measured 2026-11-27: a phone that had
+    # redeemed a pairing code and was issuing commands showed here as
+    # `online: true, auth_state: "unpaired"` -- the two halves from different
+    # writers, which is exactly the "presented as not connected although it is"
+    # state the Devices workspace must never show.
+    registry = get_core().devices
+    registry.refresh()
     rows = []
-    for device in get_core().devices.all():
+    for device in registry.all():
         row = device.model_dump()
         # The client is the one that must decide which row may be forgotten, and it has no
         # way to know what machine it is talking to. Say so, instead of letting the page
