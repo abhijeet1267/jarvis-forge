@@ -34,6 +34,24 @@ enum WindowVerification {
     }
 
     static func run() -> Int32 {
+        // Refuse to run against the person's real profile. This harness builds
+        // real NSWindows and touches stores that read `JARVIS_HOME` and
+        // `VANTAGE_SUPPORT_DIR`; without this guard a verification run and the
+        // installed app would share them. It is the only harness that had no
+        // guard at all.
+        let env = ProcessInfo.processInfo.environment
+        let home = env["JARVIS_HOME"] ?? ""
+        guard !home.isEmpty, !home.hasSuffix("/.jarvis-forge") else {
+            print("REFUSED: set JARVIS_HOME to a throwaway profile (not the production home).")
+            return 2
+        }
+        guard let support = env["VANTAGE_SUPPORT_DIR"], !support.isEmpty,
+              !support.hasPrefix(NSHomeDirectory()) else {
+            print("REFUSED: set VANTAGE_SUPPORT_DIR to a throwaway directory outside your home.")
+            return 2
+        }
+        print("verify-window: home=\(home) support=\(support)")
+
         let registry = MainWindowRegistry.shared
 
         // ---- 1. No window registered yet -------------------------------------

@@ -51,7 +51,16 @@ enum RecoveryVerification {
             print("REFUSED: set JARVIS_HOME to a throwaway profile (not the production home).")
             return 2
         }
-        print("verify-recovery: port=\(port) home=\(home)")
+        // This harness spawns a real backend. Its stores resolve the support
+        // directory from VANTAGE_SUPPORT_DIR (as the instance lock does), so
+        // without an override a run would write into the person's real
+        // Application Support beside the installed app.
+        guard let support = env["VANTAGE_SUPPORT_DIR"], !support.isEmpty,
+              !support.hasPrefix(NSHomeDirectory()) else {
+            print("REFUSED: set VANTAGE_SUPPORT_DIR to a throwaway directory outside your home.")
+            return 2
+        }
+        print("verify-recovery: port=\(port) home=\(home) support=\(support)")
 
         // Run the async work on the main run loop and exit from inside it.
         // Blocking the main thread on a semaphore deadlocks: the work is
