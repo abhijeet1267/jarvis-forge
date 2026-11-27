@@ -284,7 +284,12 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     // ambiguous result is reported rather than guessed.
     func matches(_ d: [String: Any]) -> Bool {
         if !role.isEmpty, (d["role"] as? String) != role { return false }
-        let fields = ["identifier", "label", "title"].filter { key in
+        // `value` matters: a Finder file row carries its display name there and
+        // nowhere else, so without it an icon is unreachable by name (measured:
+        // the only matches were two menu items whose *title* happened to be the
+        // same file name). A text field's value is also its text, which is what
+        // a caller naming a field by its contents means.
+        let fields = ["identifier", "label", "title", "value"].filter { key in
             useTitle || key != "title" || role.isEmpty
         }
         for key in fields {
@@ -298,6 +303,35 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     let hits = findElements(in: root, matching: matches, maxDepth: 18)
     guard let first = hits.first else { return nil }
 
+    // Prefer an EXACT name over a substring.
+    //
+    // Matching is by `contains`, which is right for "the Save button" but wrong
+    // for a one-character name: pressing "5" on a calculator matched every
+    // element whose text merely contained a 5 (measured: `target_ambiguous`,
+    // so no digit could be pressed at all). An exact hit is the least ambiguous
+    // answer available and is never a guess -- if exactly one element is named
+    // exactly "5", that is that element. Only when no exact hit exists does the
+    // substring set stand, and ambiguity within it is still reported.
+    let exact = hits.filter { hit -> Bool in
+        ["identifier", "label", "title", "value"].contains { key in
+            guard let s = hit[key] as? String, !s.isEmpty else { return false }
+            return s.lowercased() == needle
+        }
+    }
+    let exactTarget: [String: Any]? = exact.count == 1 ? exact.first : nil
+
+    /// The element the re-walk should adopt: the exact hit when there is one,
+    /// otherwise the first substring hit.
+    func selectElement(_ d: [String: Any]) -> Bool {
+        guard matches(d) else { return false }
+        guard let target = exactTarget else { return true }
+        return ["identifier", "label", "title", "value"].contains { key in
+            guard let s = d[key] as? String, !s.isEmpty else { return false }
+            return s.lowercased() == needle
+                && (s.lowercased() == (target[key] as? String ?? "").lowercased())
+        }
+    }
+
     // More than one match is a question, not a target. This used to take
     // `hits.first` silently while the comment above promised ambiguity was
     // "reported rather than guessed" -- and `target_ambiguous` was declared and
@@ -308,15 +342,18 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     // Two hits that describe identically are not ambiguous (a SwiftUI button
     // publishes wrapper and child). Only *different* descriptions are, so the
     // comparison is on the identifying fields rather than the count.
-    if hits.count > 1 {
-        let identities = Set(hits.map { hit -> String in
+    // When one element is named exactly, the substring hits are not candidates
+    // at all: they matched a fragment of the requested name, not the name.
+    let candidates = exactTarget == nil ? hits : [exactTarget!]
+    if candidates.count > 1 {
+        let identities = Set(candidates.map { hit -> String in
             [hit["identifier"] as? String ?? "",
              hit["role"] as? String ?? "",
              hit["title"] as? String ?? "",
              hit["label"] as? String ?? ""].joined(separator: "\u{1}")
         })
         if identities.count > 1 {
-            let described = hits.prefix(8).map { hit -> String in
+            let described = candidates.prefix(8).map { hit -> String in
                 let role = hit["role"] as? String ?? "element"
                 let name = (hit["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (hit["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -325,19 +362,21 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
                 return "\(role) \(name)"
             }
             Emit.out(.target_ambiguous,
-                     "\(hits.count) elements match \(keyword); name one exactly, or "
+                     "\(candidates.count) elements match \(keyword); name one exactly, or "
                      + "supply a role, rather than having one chosen for you",
-                     ["matches": Array(described), "match_count": hits.count,
+                     ["matches": Array(described), "match_count": candidates.count,
                       "keyword": keyword, "role": role])
         }
     }
 
     // Re-walk to get the live element for the hit (describe() returns a copy).
+    // It must use the same precedence as above, or it would silently hand back
+    // the first substring hit and undo the exact-match choice.
     var live: AXUIElement?
     func walk(_ element: AXUIElement, depth: Int) {
         if live != nil { return }
         let d = describe(element, depth: 0, maxDepth: 0)
-        if matches(d) { live = element; return }
+        if selectElement(d) { live = element; return }
         guard depth < 18 else { return }
         var childrenValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString,
@@ -1536,6 +1575,21 @@ func opScrollElement(application: String, direction: String, amount: Double,
               "before": before, "after": after])
 }
 
+/// Whether an AXPress on this element plausibly did something, judged only from
+/// the element's own advertised actions.
+///
+/// An element whose action list includes AXOpen (a Finder file row, a list item
+/// that opens a document) is expected to open something when pressed; a plain
+/// button that offers only AXPress is expected to have acted already. This is
+/// deliberately conservative: it never claims success, it only decides whether
+/// trying the element's open/confirm action as well is warranted.
+func elementOpenedSomething(_ described: [String: Any]) -> Bool {
+    let advertised = (described["actions"] as? [String]) ?? []
+    // An AXOpen-capable element that still advertises AXConfirm/AXOpen after a
+    // press has done nothing: those are the actions that perform the open.
+    return !advertised.contains("AXOpen") && !advertised.contains("AXConfirm")
+}
+
 func opPressElement(application: String, keyword: String, role: String,
                     expectation: TargetExpectation = TargetExpectation()) -> Never {
     requireAX("pressing a UI element")
@@ -1563,15 +1617,38 @@ func opPressElement(application: String, keyword: String, role: String,
     // cannot miss by a pixel.
     let pressError = AXUIElementPerformAction(element, kAXPressAction as CFString)
     usleep(120_000)
+
+    // AXPress is not universal. A Finder file row publishes AXOpen and
+    // AXConfirm instead, and accepts an AXPress that opens nothing -- measured:
+    // `ax_error: 0`, no document opened, so the caller was told "accepted" about
+    // an action with no effect. Before reporting, if AXPress neither errored nor
+    // appeared to do anything, try the element's own open/confirm action. Which
+    // one is decided by what the element advertises, never guessed.
+    var pressAction = "AXPress"
+    var effectiveError = pressError
+    if pressError == .success, !elementOpenedSomething(described) {
+        var namesValue: CFArray?
+        AXUIElementCopyActionNames(element, &namesValue)
+        let advertised = (namesValue as? [String]) ?? []
+        for candidate in ["AXOpen", "AXConfirm"] where advertised.contains(candidate) {
+            let err = AXUIElementPerformAction(element, candidate as CFString)
+            if err == .success {
+                pressAction = candidate
+                effectiveError = .success
+                break
+            }
+        }
+    }
     var body: [String: Any] = [
         "element": described,
         "application": app.localizedName ?? application,
-        "ax_error": Int(pressError.rawValue),
+        "ax_error": Int(effectiveError.rawValue),
+        "press_action": pressAction,
     ]
     if !expectation.isEmpty { body["target_check"] = targetCheck }
-    if pressError == .success {
+    if effectiveError == .success {
         Emit.out(.performed_unverified,
-                 "AXPress was accepted by \(app.localizedName ?? application) on the \(described["role"] ?? "element"); the resulting state must be read separately",
+                 "\(pressAction) was accepted by \(app.localizedName ?? application) on the \(described["role"] ?? "element"); the resulting state must be read separately",
                  body)
     }
     Emit.out(.failed,
