@@ -7184,12 +7184,117 @@ writes `auth_state="paired"`, `paired_at`, `last_seen`, `key_ref` and
 
 ### Not verified
 
-- **The Session card and the This Mac selection fix were not seen on screen.**
-  The installed bundle was not replaced — the running app holds the
-  single-instance lock and the owner did not authorize a reinstall — so both are
-  source-verified and compile-verified only. The rebuilt bundle sits at
-  `macos/Vantage/Vantage.app` (provenance `53cc7f3 (dirty)`).
-- `This Mac` was also not reachable during the UI session for the same reason it
-  is fixed for: the click was issued, the selection did not move.
+- ~~The Session card and the This Mac selection fix were not seen on screen.~~
+  **Superseded by §50.** The owner authorized the reinstall; both were observed
+  on the installed app and are recorded there.
 - Physical Android, Wi-Fi posture, missions and a verified release candidate
   remain untouched by this entry.
+
+---
+
+## 50. Update — 2026-11-27 (the Devices screen was finally seen on screen)
+
+The owner authorized replacing `/Applications/Vantage.app` with the rebuilt
+candidate, which removed the blocker §49 recorded. Everything below was observed
+by pressing the real controls in the running app, not by reading a route.
+
+Installed bundle: version `0.2.0`, `revision=5b86cc9`, `working_tree=dirty`; app
+pid 52874, backend pid 52876 on `127.0.0.1:8765`, companion gateway pid 52887 on
+`127.0.0.1:8766` (loopback only, TLS). Driven with synthetic `CGEvent` clicks and
+the Accessibility tree; state was read back from `AXSelectedRows` and captured
+screenshots, not inferred.
+
+### 50.1 A silent degradation that no route test could catch
+
+`_live_gateway_sessions` built its URL as
+`http://127.0.0.1:{port}/companion/sessions`, but the companion gateway is
+**TLS-only**. Every call raised, every device was reported
+`session_state = "unknown"`, and the Session card would have claimed *"the
+gateway could not be asked"* permanently, on a gateway that was running.
+
+This is the failure mode the four-facts work was meant to avoid, arriving
+through the back door: **"unknown" is also the honest answer when the gateway
+really is down**, so the degradation is invisible. Worse, the existing route
+test had been passing for the wrong reason — it pointed `companion_port` at a
+free port, so the transport failure and the `"unknown"` assertion agreed with
+each other.
+
+The lookup now creates a `CERT_REQUIRED` context against the gateway's own
+certificate, the same trust anchor the pairing-code call uses. The certificate
+carries `IP Address:127.0.0.1` as a subject alternative name, so hostname
+checking works against loopback and is left **on**. Nothing relaxes
+verification. The route test now stubs the lookup to a known answer (it is
+about wiring), and a separate test pins the transport.
+
+### 50.2 The port was rendered as a quantity
+
+The pairing panel read:
+
+> enter address **127.0.0.1:8,766**
+
+`\(pairing.companion_port)` interpolates an `Int`, and `Text` groups digits for
+the current locale. A port is an identifier, not a quantity, so it is converted
+with `String(...)`. Re-captured: **127.0.0.1:8766**.
+
+### 50.3 These Mac row, on screen
+
+| Step | Outline selection after the click |
+|---|---|
+| click `phone_main` | `["iphone"]` |
+| click **This Mac** | `["Computer"]` |
+
+The detail pane returned to *"This Mac — The computer devices connect to. —
+GATEWAY — Companion gateway — Running — Listening on — This Mac only
+(8766)"*. Before the fix the second click left the selection on the device.
+
+### 50.4 Both Session copy branches, on screen
+
+`phone_main` (trust revoked):
+
+> **Can it act without pairing again?** — Revoked
+> Its trust is revoked, so any session it held is void. Pairing again with a
+> new code is the only way back.
+
+`car_main` (trust unpaired, no live session):
+
+> **Can it act without pairing again?** — Not signed in
+> It holds no live session: it either signed out or its token expired. Being
+> paired is unchanged — it can redeem a new pairing code when you mint one.
+
+The three dimensions are visibly distinct per device in the live payload:
+`laptop_main` unpaired/unknown/expired, `phone_main` revoked/revoked/revoked,
+`car_main` unpaired/unknown/expired, `EMU-EG34` unpaired/unknown/expired.
+
+**One copy observation, not fixed and not yet classified as a defect:** the
+"expired" branch says *"Being paired is unchanged"* even when the device's
+trust is **unpaired**, where "being paired" describes a state the device is not
+in. It is semantically defensible — session state genuinely does not change
+trust state — but reads oddly on a row that was never paired. Worth a decision
+rather than a silent edit.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_phone_device_identity.py` | **19 passed** (on committed tree `5883fe9`) |
+| `tests/test_companion_gateway.py` | **35 passed, 1 skipped** — skip is "the companion gateway is not running here", a genuine prerequisite |
+| This Mac row selectable | PASS, read back via `AXSelectedRows` |
+| Pairing panel port | PASS, `127.0.0.1:8766` |
+| Session card, revoked branch | PASS (`phone_main`) |
+| Session card, expired branch | PASS (`car_main`) |
+| `swift build -c release --package-path macos/Vantage` | exit 0 |
+
+The `assemble_app.sh` guard added before this run is what makes the installed
+bundle trustworthy: an earlier install had packaged a stale release binary and
+shipped without the feature while everything reported success. The guard now
+refuses to assemble when any source file is newer than the binary.
+
+### Not done
+
+- Pairing-code **expiration** was not waited out (120 s); the panel showed the
+  countdown but no expiry was observed.
+- Copy-connection-details, pending approval, permission revoke/restore, audit
+  filtering, empty/loading/error states, resize, light/dark, keyboard nav,
+  close/reopen and relaunch remain unexercised **on screen**.
+- Physical Android, Wi-Fi posture, missions, §5 capability presets and a
+  verified release candidate are untouched.
