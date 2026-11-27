@@ -6774,3 +6774,98 @@ reading the value back after the run and restored. `LastDestination` now honours
 **Remaining limitation:** streaming continuity (§43 case F / brief §11) is still
 **not verified**. It needs an authorized interaction with a live model response;
 no claim is made for it.
+
+## 45. Install of 2d938d4 and live streaming acceptance — 2026-11-27
+
+Authorized install (owner: "Approved. Install the latest Vantage candidate").
+Two installs were performed because the first exposed a structural gap in the
+verification harnesses; §44's build (`8a17471`), then this one.
+
+### Installed
+
+| Fact | Value |
+|---|---|
+| revision | `2d938d4` |
+| version | 0.2.0 |
+| binary sha256 | `36d6db2ec48f3a1fd39f9c3dc8e5132211a0fc09eb2664fbdae29ce087bbc77d` |
+| signature | ad-hoc, `com.jarvisforge.vantage`, `codesign --verify --strict` OK |
+| runtime | app 23212, backend 23269 as its direct child, one listener on 8765 |
+| identity | `source_root=/Applications/Vantage.app/Contents/Resources`, profile `~/.jarvis-forge`, `stale=false` |
+
+Install was transactional: `ditto` to `/Applications/.Vantage.staging-<pid>`,
+signature verify **before** the swap, rename old aside, rename new in, signature
+verify again, and roll back by moving the old bundle back if either check
+failed. Verified backups in `~/AppData/vantage-install-backups/`. The previous
+two bundles were preserved there rather than deleted.
+
+### Data preservation
+
+Baseline captured before the first install, re-measured after the second:
+
+| | before | after |
+|---|---|---|
+| conversations | 138 | 143 (138 + 5 created during this work) |
+| messages | 340 | 346 |
+| memories | 50 | 50 |
+| baseline `SESS-9ceb64be77d1` | 5 msgs | 5 msgs |
+| profile size | 18M | 18M |
+
+The 5 new conversations are my 4 test streams plus one `'hi'` exchange the
+person made in the app at 12:15:24 — which incidentally proves the installed
+app's own chat path works.
+
+### Live streaming continuity — PASS
+
+Real provider (`groq/openai/gpt-oss-120b`), real SSE stream from the installed
+app's backend, with prompts chosen to generate for several seconds so the window
+operations land **mid-generation**. The harness waits until tokens are actually
+flowing before touching anything.
+
+| Operation during the stream | tokens at the sample |
+|---|---|
+| tokens flowing (baseline) | 83 |
+| close window | 1644 |
+| reopen (Dock path) | 2399 |
+| minimize / restore | 2399 |
+| hide / reactivate | 2399 |
+| navigate away / back | 2399 |
+| stream ended | 2399 |
+
+- **Backend pid identical** before and after (23269); no restart.
+- **Exactly one** `request_id` and **one** `done` frame — no duplicated request.
+- The stored reply is **byte-complete**: a 400-item answer, 6181 chars, starts
+  at `1. Item 1` and ends at `400. Item 400`.
+- No lost tokens across close/reopen: the count grew 83 → 1644 → 2399 while the
+  window was being destroyed and rebuilt.
+
+Note on scope: the stream was driven through the same `GET /command/stream` SSE
+route the app's own `streamEvents` consumes, not by typing into the transcript
+(no AX transcript controls exist for this app). What this proves is that the
+backend→provider stream is unaffected by window recreation; it does not exercise
+the SwiftUI view's own rendering of deltas.
+
+### Harness isolation — closed structurally
+
+`--verify-window` had **no guard at all**, and neither guarded harness checked
+the support directory. Since the stores resolve `JARVIS_HOME` and
+`VANTAGE_SUPPORT_DIR`, a verification run from the packaged binary shared the
+real profile, Application Support and defaults domain with the installed app —
+which is how §44's navigation verifier overwrote the person's saved screen.
+
+All three now refuse unless `JARVIS_HOME` is a throwaway profile **and**
+`VANTAGE_SUPPORT_DIR` is set outside `$HOME`; the navigation verifier also
+requires `VANTAGE_DEFAULTS_SUITE`. Proven: window refuses with no env, with home
+only, and with a support dir inside home; recovery refuses with home only; the
+fully isolated form runs. Re-run on the **installed** binary: window 12/12,
+navigation 13/13, recovery 30/30, production untouched throughout.
+
+### Remaining genuine gaps
+
+1. **Streaming was not driven from inside the transcript UI** (see scope note).
+   No AX transcript/send controls exist, so the app's own delta rendering and
+   draft handling during recreation are still unexercised.
+2. **`/conversations` stores only the assistant reply** for a `/command/stream`
+   turn (1 message, not user+assistant). That is pre-existing backend behaviour,
+   not a regression from this work, and was left alone.
+3. The installed bundle reports `revision: null` through `/health/identity`
+   (`fingerprint 0.2.0@unknown`); provenance is correct on disk. Pre-existing.
