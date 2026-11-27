@@ -6917,3 +6917,112 @@ owner decision or hardware that is not here:
   archive operation **or** keep the honest "not supported" reply.
 - `R7-android-companion` — needs a device or emulator; none is present.
 - `V15-desktop-automation` — P0 desktop automation, measured end to end.
+
+## 47. Owner decisions executed — desktop automation, registry, email, Android — 2026-11-27
+
+The owner resolved the four blocked tasks. This section records what was
+actually built and observed. Candidate revision `0b9f2e6`; **not installed**.
+
+### V15 — desktop automation: repaired and demonstrated
+
+The stack was far more complete than the queue said: 19 native desktop tools
+over a compiled Swift executor (CGEvent + AXUIElement), a planner, missions,
+approvals and cancellation. All four macOS permissions read **granted**
+(`accessibility=True post_events=True`). What was broken was the *lookup*:
+
+| Defect | Evidence | Fix |
+|---|---|---|
+| An element's name can live in `AXValue` | Finder file rows carry the name in `value` only; the file was unreachable by name, and the only hits were two menu items whose *title* matched | matching reads `value` |
+| Substring matching made one-character names unusable | `press_element("Calculator","5")` → `target_ambiguous`, so no digit could be pressed | an exact name wins when exactly one element has it; genuine ambiguity still reported with its candidates |
+| AXPress can succeed doing nothing | a Finder file row accepts AXPress (`ax_error 0`) and opens no document | when AXPress succeeds but the element advertises `AXOpen`/`AXConfirm`, that action is tried; the result names which action ran |
+| `set_element_value` unreachable | Swift implemented it; no Python wrapper, no tool spec | wrapper + `desktop_set_element_value` (DESTRUCTIVE, gated); an empty keyword now means "the element with this role", only when exactly one has it |
+
+Observed live, not inferred:
+- cursor move 811 → 871 and back, `status: verified`;
+- `open -a Calculator` → `windows` reports `verified`, 1 window; AX tree read (781 elements on Finder);
+- pressing the scratch file **by name, no coordinates** → `press_action: AXConfirm`, and TextEdit really opened `vantage_click_target.txt` (confirmed by the document list and a screenshot);
+- writing `"Vantage wrote this by name"` into TextEdit's `AXTextArea` → `verified`, and TextEdit's own `text of document 1` returns exactly that.
+
+Executor CDHash `533bfcf4…`, promoted via `build.sh --promote`. The Accessibility
+grant survived the identity change (`accessibility=True` after promotion), so no
+re-grant was needed.
+
+**Desktop missions can now prove their outcome.** They were created with
+`conditions=[]`, so `verdict()` could never be `verified` and every run ended
+UNKNOWN. A `desktop_element` verifier kind was added — it observes an AX element
+by name/role, optionally inverted — and each `desktop_press_element` step now
+carries one against the element it pressed. A coordinate click or keystroke
+names nothing stable, so it gets no condition and stays honestly UNKNOWN.
+Observed: the observer returns `present-enabled` for the real Finder element and
+`absent` for a name that is not there.
+
+**Voice Operator** had no way to stop a parked plan: Deny decides one step and
+leaves the mission open. Added `cancelPendingDesktop` → `POST /missions/{id}/cancel`
+(route confirmed live: 409 on a nonexistent id) and a "Cancel plan" button.
+
+### R6.4 — capability registry: repaired, not deleted
+
+The defect was one condition: a capability was granted only when a static
+profile declared it, so "no hand-written profile" read as "cannot". The live
+configured provider (`openai_compatible`) and 9router were both judged unable to
+chat. `TEXT` now follows two honest sources — a recorded completion in the
+route-health ledger, and the configured-provider catalogue
+(`provider_categories.CATEGORY_PROVIDERS`), which is durable and readable from
+the API process (the ledger is in-process to the gateway, so it alone could not
+answer there). Everything else still returns False: unknown providers are
+refused, and a text success never grants vision or tool-calling. Capability
+only — permission, authorization and safety are untouched.
+
+Observed: `openai_compatible` and `groq`/`9router`/`openai` → TEXT True,
+VISION False; an unknown provider → False. Tests r88/r94 pinned the old defect
+and were rewritten to pin the honest contract. Provider/gateway/security sweep:
+**442 passed, 2 skipped**.
+
+### R6.4c — email organization: real and verified
+
+Neither provider implemented a move, so "organize my email" could only answer
+"not supported". `LocalMailProvider.move` now files a real `.eml` and verifies
+by reading **both** folders back; `move_email` is DESTRUCTIVE, confirmation-gated
+and non-reversible, refuses folder names that could escape the maildir, and a
+backend without filing inherits a default that says so. IMAP move is deliberately
+not implemented — it needs folder enumeration and an archive-vs-flag decision on
+a real account, and testing must not touch one.
+
+Observed on isolated maildirs: `MSG-1` moved inbox → archive with `verified:
+true`, inbox left holding only `MSG-2`; missing message and `../escape` refused
+with the maildir unchanged; the tool reports `Verification.SUCCESS` from the
+backend's readback. Email suite: **120 passed**.
+
+### R7 — Android companion: device acceptance done, build blocked
+
+The AVD `eg34` existed from an earlier session and the emulator **booted**
+(Android 14 / SDK 34, arm64). The existing APK installed and **ran**: pid 4483,
+`MainActivity` resumed, no crash, and the real pairing screen rendered (laptop
+address, certificate fingerprint, pairing code, "The certificate is pinned; an
+impostor fails before any data is sent").
+
+What could not be done: **rebuilding**. AGP 8.7.3 is not in the local offline
+cache and downloading it was forbidden; the installed APK is from 2026-11-23 and
+`git log --since` confirms **no Android source has changed** since, so it
+faithfully represents the tree. Pairing, authentication and command execution
+were **not** exercised: the companion gateway is hard-gated on LAN mode, which
+would widen the backend from loopback to `0.0.0.0` — a security posture change
+not authorized for a test.
+
+### Release identity
+
+The DMG previously rebuilt a separate app, so it could not be shown to be the
+artifact that was verified. `build_dmg.sh --from-app PATH` verifies a bundle's
+signature and packages it as-is. The DMG now ships the candidate **byte for
+byte**: binary sha `b2d1a332…` identical inside and outside, revision `0b9f2e6`,
+signature valid, DMG sha `7c83ec17…`.
+
+### Honest remaining limits
+
+- Streaming continuity still verified through the SSE route, not from inside the
+  transcript UI (unchanged from §45).
+- Android pairing/auth/commands need LAN mode authorized, or a device with the
+  gateway reachable.
+- Visual targeting (screen observation → click coordinates) exists as OCR word
+  boxes but is not wired to `desktop_press_element`; semantic AX targeting
+  covers the tested cases.
