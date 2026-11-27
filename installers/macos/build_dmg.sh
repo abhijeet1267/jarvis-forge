@@ -24,17 +24,20 @@ APP_NAME="Vantage"
 # The native app is the product; the launcher is kept only for the TCC/permission
 # path and as an explicit fallback (`--launcher`).
 SHIP_NATIVE=1
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --native) SHIP_NATIVE=1 ;;
         --launcher) SHIP_NATIVE=0 ;;
-        --from-app) FROM_APP="$2"; shift ;;
+        --from-app)
+            [ "$#" -ge 2 ] || { echo "ERROR: --from-app needs a path" >&2; exit 2; }
+            FROM_APP="$2"; shift ;;
         -h|--help)
             echo "usage: $0 [--native|--launcher] [--from-app PATH]   (default: --native)"
             echo "  --from-app PATH  package an ALREADY-BUILT bundle as-is instead of"
             echo "                   rebuilding, so the DMG ships the exact verified artifact"; exit 0 ;;
-        *) echo "unknown argument: $arg" >&2; exit 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
+    shift
 done
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 STAGING="dist/dmg-staging"
