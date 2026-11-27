@@ -7298,3 +7298,73 @@ refuses to assemble when any source file is newer than the binary.
   close/reopen and relaunch remain unexercised **on screen**.
 - Physical Android, Wi-Fi posture, missions, §5 capability presets and a
   verified release candidate are untouched.
+
+## 51. The window floor was below the layout's floor (2026-11-28)
+
+This surfaced while doing the resize half of §2 acceptance on the installed
+bundle (`5b86cc9`, pid 52874). A 640x480 size request came back as **800x552**
+— the declared minimum — and at that width the app navigation sidebar was
+clipped. `Vantage`, `PROJECT`, `WORKSPACE`, `COMMAND CENTRE`,
+`PROJECTS & MISSIONS` and the nav labels all rendered only their right
+portions. Two captures 11 s apart showed the same clipping, so it was layout,
+not a capture artifact.
+
+### Cause, by arithmetic
+
+| Pane | Constraint | Width |
+|---|---|---|
+| App sidebar | `ConversationSidebar.swift:60` `.frame(minWidth: 200, …)` | 200 |
+| Devices list | `DevicesView.swift:46` `.frame(minWidth: 300, …)` | 300 |
+| Devices detail | `DevicesView.swift:48` `.frame(minWidth: 380, …)` | 380 |
+| **Content minimum** | | **880** + split dividers |
+| **Window minimum** | `VantageApp.swift:60` `.frame(minWidth: 800, …)` | **800** |
+
+The window advertised a floor 80 pt below what its own panes require, so
+SwiftUI compressed the sidebar beneath its declared floor — the floor means
+nothing once a parent allows less.
+
+### Breakpoint measured, not guessed
+
+Swept the width in real captures of the installed window:
+
+| Width | Result |
+|---|---|
+| 850 | detail pane clips on its right edge |
+| 860 | sidebar leading padding gone, `PROJECT` clipped |
+| 870 | sidebar flush to the edge, no padding |
+| **880** | **clean — every label, both panes, full text** |
+| 900 | clean |
+| 1150 | clean, reflows |
+
+Also swept every `minWidth` in `Sources/`: the only competing page is
+`ArtifactsView` at 320 + 320, far below this, so 880 is the binding constraint.
+
+### Fix
+
+`VantageApp.swift` window floor `800` → `880`, with the arithmetic in a comment
+so the number is not mysterious to a later reader. The throwaway 800x520
+`NSWindow` in `WindowVerification.swift` is a fixture for registry tests and
+asserts nothing about size, so it was left alone.
+
+Commit `6a97bb1`.
+
+### Verified on screen, after reinstall
+
+Rebuilt (`swift build -c release` 44.28 s), reassembled
+(`assemble_app.sh release`), reinstalled to `/Applications/Vantage.app`
+(provenance `1df65cc`, `codesign verify` ok), relaunched (pid 54863, backend
+54877 running from the app bundle).
+
+| Check | Result |
+|---|---|
+| 640x480 request → clamped to | **880x552** (read back via System Events, independent of the app) |
+| Sidebar at the clamped minimum | PASS — every label complete, no clipping |
+| Height floor unchanged | 552 total = 520 content + chrome |
+
+### Not done
+
+- Widths between 880 and the current 900 were not re-swept after the fix; 880
+  and 900 both render clean, and 880 is now unreachable below the floor.
+- The rest of §2 (pairing expiry, copy details, approval, permission
+  revoke/restore, audit filtering, empty/error states, light/dark, keyboard nav,
+  close/reopen, relaunch) is still unexercised on screen.
