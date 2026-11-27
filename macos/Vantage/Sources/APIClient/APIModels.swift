@@ -425,22 +425,66 @@ enum APIModels {
         let paired_at: String?
         let last_seen: String?
         let is_host: Bool?
+        /// Server-side details the device reports about itself. `device_name`
+        /// is the name the companion sent when it redeemed its pairing code;
+        /// `gateway_client` is where it connected from.
+        let metadata: [String: String]?
 
         var id: String { device_id }
 
         /// What to show as the device's name.
         ///
-        /// The server has no display name for a device -- it has an owner and
-        /// a type. Inventing a name would be a fabrication; the device id is
-        /// the truth the server actually holds.
+        /// This used to return the id unconditionally, on the reasoning that
+        /// the server had no display name. That stopped being true: a paired
+        /// companion reports its own name and the registry stores it in
+        /// `metadata.device_name`. Showing "phone_c6ea4582" while the server
+        /// holds "sdk_gphone64_arm64" is not honesty, it is ignoring the
+        /// answer. The id remains the fallback, because a device that never
+        /// reported a name genuinely has none.
         var displayName: String {
-            device_id
+            if let name = metadata?["device_name"]?.trimmingCharacters(in: .whitespaces),
+               !name.isEmpty {
+                return name
+            }
+            return device_id
         }
 
         /// The device's type, as the server names it.
         var deviceType: String {
             type ?? "unknown"
         }
+    }
+
+    /// The companion gateway, as the backend that owns it reports it.
+    ///
+    /// Read from `GET /companion/status`, which answers from the managed
+    /// subprocess rather than from a guess that the port is up.
+    struct CompanionStatus: Codable {
+        let running: Bool
+        let port: Int
+        let lan_mode: Bool
+        let detail: String
+
+        /// How the gateway is reachable, in the words that matter for security.
+        ///
+        /// The distinction is the whole point of the loopback default: a
+        /// loopback gateway can only be reached from this Mac or through a
+        /// transport like `adb reverse`, while a LAN gateway accepts
+        /// connections from the network.
+        var bindDescription: String {
+            lan_mode ? "All interfaces (\(port))" : "This Mac only (\(port))"
+        }
+    }
+
+    /// A short-lived pairing code, minted on the Mac and redeemed by the device.
+    ///
+    /// The code is single-use and expires; the fingerprint is what the device
+    /// pins, so it can refuse an impostor before sending anything.
+    struct PairingCode: Codable {
+        let code: String
+        let certificate_fingerprint: String
+        let expires_in_seconds: Int
+        let companion_port: Int
     }
 
     struct PairingRequest: Codable, Identifiable {

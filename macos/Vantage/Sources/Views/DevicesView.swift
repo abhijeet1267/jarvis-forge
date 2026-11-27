@@ -7,6 +7,11 @@ struct DevicesView: View {
     @State private var pendingPairings: [APIModels.PairingRequest] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// The gateway's real state, read from the backend that owns the process.
+    @State private var companion: APIModels.CompanionStatus?
+    /// A pairing code the owner just minted. Cleared when it is replaced.
+    @State private var pairing: APIModels.PairingCode?
+    @State private var isMinting = false
 
     private let api = APIClient.shared
 
@@ -18,6 +23,82 @@ struct DevicesView: View {
 
                 if let error = errorMessage {
                     ErrorBanner(message: error, retry: { Task { await load() } })
+                }
+
+                // This Mac and the gateway it owns. Presented first because
+                // nothing below can work without it, and because the binding
+                // is a security fact the owner should see every time: a
+                // loopback gateway is reachable only from this Mac, a LAN one
+                // is not.
+                SectionHeader("This Mac")
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.s) {
+                        HStack(spacing: V.Space.s) {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundStyle(V.accent)
+                            Text("Companion gateway")
+                                .font(V.Font.cardTitle)
+                            Spacer()
+                            if let companion {
+                                StatusPill(kind: companion.running ? .connected : .idle,
+                                           text: companion.running ? "Running" : "Stopped")
+                            } else {
+                                StatusPill(kind: .setup, text: "Unknown")
+                            }
+                        }
+                        if let companion {
+                            Text(companion.running
+                                 ? "Listening on \(companion.bindDescription)."
+                                 : companion.detail)
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                            Text(companion.lan_mode
+                                 ? "LAN mode is ON: devices on your network can reach this gateway."
+                                 : "LAN mode is off: only this Mac, or a device connected through a USB/emulator transport, can reach it.")
+                                .font(V.Font.caption)
+                                .foregroundStyle(companion.lan_mode ? V.warning : V.textSecondary)
+                        } else {
+                            Text("The gateway state could not be read.")
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                        }
+
+                        Divider().padding(.vertical, 4)
+
+                        HStack(spacing: V.Space.s) {
+                            Button(isMinting ? "Generating…" : "Pair a Device") {
+                                Task { await mintPairingCode() }
+                            }
+                            .buttonStyle(VPrimaryButtonStyle())
+                            .disabled(isMinting || companion?.running != true)
+                            .help(companion?.running == true
+                                  ? "Create a single-use code to enter on the device"
+                                  : "Start the companion gateway first")
+                            Spacer()
+                        }
+
+                        if let pairing {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(pairing.code)
+                                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .foregroundStyle(V.text)
+                                Text("Expires in \(pairing.expires_in_seconds)s · single use")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.warning)
+                                Text("Fingerprint \(pairing.certificate_fingerprint)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(V.textSecondary)
+                                    .textSelection(.enabled)
+                                Text("On the device: Vantage → Connect → enter this Mac's address "
+                                     + "(\(pairing.companion_port)), this fingerprint, and the code.")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textSecondary)
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+                    .padding(V.Space.m)
                 }
 
                 // Paired devices
@@ -75,7 +156,23 @@ struct DevicesView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+        // The gateway state is a separate fact from the device list: the list
+        // can be read while the gateway is down, and saying so is more useful
+        // than failing the whole load.
+        companion = try? await api.companionStatus()
         isLoading = false
+    }
+
+    /// Mint a single-use pairing code. The gateway enforces single-use and
+    /// expiry itself; the UI only shows what it was given.
+    private func mintPairingCode() async {
+        isMinting = true
+        defer { isMinting = false }
+        do {
+            pairing = try await api.issuePairingCode()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func handlePairing(_ pairingId: String, approved: Bool) async {

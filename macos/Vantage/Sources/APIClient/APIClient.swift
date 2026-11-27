@@ -397,6 +397,20 @@ final class APIClient: ObservableObject {
 
     /// The remote connector's real state. `probe: false` reports configuration
     /// without a network round trip.
+    /// The companion gateway's real state, from the backend that owns it.
+    func companionStatus() async throws -> APIModels.CompanionStatus {
+        try await get("/companion/status")
+    }
+
+    /// Mint a single-use pairing code on the Mac itself.
+    ///
+    /// The gateway refuses this route to anything but a loopback client, and
+    /// the Mac app qualifies; a phone does not. Minting here rather than on the
+    /// device is what stops a device authorising itself.
+    func issuePairingCode() async throws -> APIModels.PairingCode {
+        try await post("/companion/pairing-code")
+    }
+
     func mcpStatus(probe: Bool = true) async throws -> APIModels.MCPStatus {
         try await get("/mcp/status?probe=\(probe)")
     }

@@ -194,6 +194,14 @@ def _register_device(device_id: str, device_name: str, client: str) -> None:
         )
     else:
         existing.online = True
+    # Redeeming a pairing code IS the pairing. Leaving `auth_state` at its
+    # default recorded a freshly paired phone as "unpaired", so every surface
+    # that reads that field -- the Mac's Devices list included -- showed a
+    # device that had just authenticated as not paired.
+    from datetime import datetime, timezone
+    existing.auth_state = "paired"
+    existing.paired_at = datetime.now(timezone.utc)
+    existing.last_seen = datetime.now(timezone.utc)
     existing.metadata["gateway_client"] = client
     if device_name:
         existing.metadata["device_name"] = device_name
