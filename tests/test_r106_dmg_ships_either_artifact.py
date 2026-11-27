@@ -46,3 +46,27 @@ def test_the_decision_is_recorded_in_the_release_doc():
     # The decision, once made, must be stated as decided — not left "open".
     assert "default ships the Tk launcher" not in doc, (
         "the release doc still says the launcher is what ships")
+
+def test_the_assembled_bundle_records_its_provenance():
+    """The artifact a person installs must say which commit it is.
+
+    Measured: the DMG path assembles the bundle with `assemble_app.sh`, which
+    did not write BUILD_PROVENANCE.txt, while `scripts/build_native_bundle.py`
+    did. So the DMG shipped a bundle with no revision record at all — the only
+    artifact anyone actually runs was the only one that could not be
+    identified. Both paths now stamp the same fields.
+    """
+    src = (REPO / "macos" / "Vantage" / "assemble_app.sh").read_text()
+    assert "BUILD_PROVENANCE.txt" in src, (
+        "the assembler must stamp provenance, or a DMG cannot be traced to a commit")
+    for field in ("version=", "revision=", "working_tree="):
+        assert field in src, f"provenance is missing the {field.rstrip('=')} field"
+
+
+def test_both_bundle_paths_stamp_the_same_provenance_fields():
+    """Two build paths must not disagree about the same bundle."""
+    assembler = (REPO / "macos" / "Vantage" / "assemble_app.sh").read_text()
+    packager = (REPO / "scripts" / "build_native_bundle.py").read_text()
+    for field in ("version=", "revision=", "working_tree="):
+        assert field in assembler and field in packager, (
+            f"{field.rstrip('=')} is stamped by only one of the two bundle paths")

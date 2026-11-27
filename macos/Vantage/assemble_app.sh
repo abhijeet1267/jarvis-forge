@@ -157,6 +157,28 @@ else
     echo "    (scripts/bundle_python.sh missing; using this machine's interpreter)"
 fi
 
+# --- Provenance ---
+#
+# The DMG path used to assemble the bundle without this file, so the only
+# artifact a person actually installs carried no record of which commit it came
+# from: `scripts/build_native_bundle.py` stamped BUILD_PROVENANCE.txt, this
+# assembler did not, and the two disagreed about the same bundle. Same fields,
+# same meaning, so a bundle from either path can be identified the same way.
+PROVENANCE="${APP_BUNDLE}/Contents/Resources/BUILD_PROVENANCE.txt"
+APP_VERSION=$(cat "${PROJECT_DIR}/macos/Vantage/VERSION" 2>/dev/null || echo "0.2.0")
+REVISION=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+if [ -n "$(git -C "${PROJECT_DIR}" status --porcelain 2>/dev/null)" ]; then
+    TREE_STATE="dirty"
+else
+    TREE_STATE="clean"
+fi
+{
+    echo "version=${APP_VERSION}"
+    echo "revision=${REVISION}"
+    echo "working_tree=${TREE_STATE}"
+} > "${PROVENANCE}"
+echo "    provenance: ${REVISION} (${TREE_STATE})"
+
 echo "==> Signing ${APP_BUNDLE}"
 if ! codesign --force --deep -s - "${APP_BUNDLE}"; then
     echo "Error: codesign failed for ${APP_BUNDLE}" >&2
