@@ -496,6 +496,89 @@ enum APIModels {
         var id: String { pairing_id }
     }
 
+    // MARK: - This Mac
+
+    // `BackendIdentityResponse` / `BackendIdentity` / `BackendCodeFreshness`
+    // already live near the top of this file, for the backend-recovery screen.
+    // The Devices workspace reads the same route and uses the same models --
+    // a second `BackendIdentity` here was an invalid redeclaration, and a
+    // second shape for one response would be the drift this file exists to
+    // avoid.
+
+    // MARK: - Audit
+
+    /// One row of the ledger, as `GET /audit` returns it.
+    ///
+    /// `device` is the device the action was attributed to, which is what makes
+    /// a per-device activity list possible without a second log.
+    struct AuditRecord: Codable, Identifiable {
+        let log_id: String
+        let request_id: String?
+        let device: String?
+        let intent: String?
+        let tool: String?
+        let target: String?
+        let risk: String?
+        let result: String?
+        let detail: AnyCodable?
+        let prev_hash: String?
+
+        var id: String { log_id }
+
+        /// One line for the activity row: what was attempted and what happened.
+        var summary: String {
+            let what = (intent?.isEmpty == false ? intent! : tool) ?? "activity"
+            let outcome = result?.isEmpty == false ? result! : "recorded"
+            return "\(what) — \(outcome)"
+        }
+    }
+
+    // MARK: - Capabilities
+
+    /// A tool the policy engine can evaluate, from `GET /tools`.
+    struct ToolInfo: Codable, Identifiable {
+        let name: String
+        let agent: String?
+        let risk: Int?
+        let risk_label: String?
+        let requires_confirmation: Bool?
+        let description: String?
+        let aliases: [String]?
+
+        var id: String { name }
+
+        /// The risk tier in the engine's own words. The ints are the server's
+        /// `RiskLevel` (0 read … 4 physical); anything unrecognised is reported
+        /// as unknown rather than guessed down to "read".
+        var riskName: String {
+            risk_label ?? "unknown"
+        }
+
+        /// Whether granting this could change the world on its own. Drives the
+        /// warning shown before a grant, so the owner is not asked to approve a
+        /// destructive capability as if it were a read.
+        var isConsequential: Bool {
+            (risk ?? 0) >= 2
+        }
+    }
+
+    // MARK: - Permission rows
+
+    /// An explicit grant or denial, from `GET /permissions/policy`.
+    ///
+    /// `device` null means the row applies with no device named, which the
+    /// engine reads differently in each direction (see `_latest_permission`).
+    struct PermissionRow: Codable, Identifiable {
+        let tool: String
+        let device: String?
+        let granted: Int?
+        let granted_at: String?
+        let revoked_at: String?
+
+        var id: String { "\(tool)|\(device ?? "*")" }
+        var isGranted: Bool { (granted ?? 0) == 1 && revoked_at == nil }
+    }
+
     // MARK: - Tasks
 
     /// A job, as the backend's ``/tasks`` returns it.

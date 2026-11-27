@@ -2386,8 +2386,9 @@ async def tools(_: None = Protected) -> List[Dict[str, Any]]:
 
 
 @app.get("/audit")
-async def audit(limit: int = 50, _: None = Protected) -> List[Dict[str, Any]]:
-    return get_core().audit.recent(limit)
+async def audit(limit: int = 50, device: str = "",
+                _: None = Protected) -> List[Dict[str, Any]]:
+    return get_core().audit.recent(limit, device=device)
 
 
 @app.get("/coding/availability")

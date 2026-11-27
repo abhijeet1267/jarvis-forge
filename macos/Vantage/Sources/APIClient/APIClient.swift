@@ -411,6 +411,54 @@ final class APIClient: ObservableObject {
         try await post("/companion/pairing-code")
     }
 
+    // MARK: - Devices workspace
+
+    /// The most recent ledger rows. `device` filters to one device's activity,
+    /// which is how the device detail shows what that device actually did.
+    func audit(limit: Int = 50, device: String? = nil) async throws -> [APIModels.AuditRecord] {
+        var path = "/audit?limit=\(limit)"
+        if let device, !device.isEmpty {
+            path += "&device=\(device.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? device)"
+        }
+        return try await get(path)
+    }
+
+    /// The tool catalogue, so a permission list can offer real capability names
+    /// rather than a hand-written subset that drifts from the engine.
+    func tools() async throws -> [APIModels.ToolInfo] {
+        try await get("/tools")
+    }
+
+    /// Explicit grant/denial rows the policy engine currently honours.
+    func permissionPolicy() async throws -> [APIModels.PermissionRow] {
+        try await get("/permissions/policy")
+    }
+
+    /// Grant a tool to one device. Same route the engine reads at evaluate()
+    /// step 3, so a grant made here takes effect on the next action.
+    ///
+    /// There is deliberately no grant call here. `POST /permissions/{tool}/grant`
+    /// does not exist, and `policy.grant` has no caller anywhere -- writing
+    /// granted=1 also downgrades a CONFIRM-tier tool to EXECUTE for reversible
+    /// actions, so it hands out authority the owner was never offered. The UI
+    /// must not grow a button for it. What does exist is taking a capability
+    /// away and lifting a denial again; those are the two mutations below, and
+    /// they return the tool to its declared policy rather than widening it.
+
+    /// Take a tool away from one device.
+    func revokePermission(tool: String, device: String?) async throws {
+        struct Body: Encodable { let device: String? }
+        let _: [String: AnyCodable] = try await post("/permissions/\(tool)/revoke",
+                                                    body: Body(device: device))
+    }
+
+    /// Lift an explicit denial, returning the tool to its declared policy.
+    func restorePermission(tool: String, device: String?) async throws {
+        struct Body: Encodable { let device: String? }
+        let _: [String: AnyCodable] = try await post("/permissions/\(tool)/restore",
+                                                    body: Body(device: device))
+    }
+
     func mcpStatus(probe: Bool = true) async throws -> APIModels.MCPStatus {
         try await get("/mcp/status?probe=\(probe)")
     }

@@ -320,10 +320,23 @@ class AuditLog:
         except OSError as exc:  # pragma: no cover - disk issues only
             log.info("audit file write failed", extra_fields={"error": str(exc)})
 
-    def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
-        rows = self.db.query(
-            "SELECT * FROM action_logs ORDER BY created_at DESC LIMIT ?", (limit,)
-        )
+    def recent(self, limit: int = 50, device: str = "") -> List[Dict[str, Any]]:
+        """The newest ledger rows, optionally only those attributed to one device.
+
+        `device` exists for the Devices workspace: a device detail has to be
+        able to show what *that* device did, and filtering in the route would
+        otherwise mean reading a global window and losing older rows for a
+        quiet device behind a noisy one.
+        """
+        if device:
+            rows = self.db.query(
+                "SELECT * FROM action_logs WHERE device = ? "
+                "ORDER BY created_at DESC LIMIT ?", (device, limit)
+            )
+        else:
+            rows = self.db.query(
+                "SELECT * FROM action_logs ORDER BY created_at DESC LIMIT ?", (limit,)
+            )
         out: List[Dict[str, Any]] = []
         for row in rows:
             item = dict(row)
