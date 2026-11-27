@@ -98,8 +98,12 @@ class CompanionServer:
         in ``status.detail`` so the caller can surface it instead of pretending.
         """
         s = self._s()
-        if not s.lan_mode:
-            return GatewayStatus(False, self.port, "LAN mode is off")
+        # The gateway runs whether or not LAN mode is on. LAN mode decides only
+        # how *widely* it binds. This is what lets an emulator or a USB device
+        # pair over a loopback transport (adb reverse) without the Mac opening
+        # its backend -- or this gateway -- to the local network. Before this,
+        # "LAN mode off" meant "no companion at all", so the only way to pair a
+        # phone was to widen the binding to 0.0.0.0.
         if self._alive():
             return self.status()
 
@@ -119,7 +123,12 @@ class CompanionServer:
         cmd = [
             sys.executable, "-m", "uvicorn",
             "jarvis.companion.gateway:build_companion_app", "--factory",
-            "--host", "0.0.0.0",
+            # Loopback unless the owner explicitly turned LAN mode on. A
+            # loopback bind is reachable from the Android emulator through
+            # `adb reverse tcp:<port> tcp:<port>`, and from a USB device the
+            # same way, because both make the port appear on the device's own
+            # 127.0.0.1 -- so no network exposure is needed to pair.
+            "--host", ("0.0.0.0" if s.lan_mode else "127.0.0.1"),
             "--port", str(self.port),
             "--ssl-keyfile", str(key),
             "--ssl-certfile", str(cert),
