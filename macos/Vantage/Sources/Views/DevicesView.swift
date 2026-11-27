@@ -274,6 +274,19 @@ private struct ThisMacDetail: View {
     let onChanged: () -> Void
 
     @State private var pairing: APIModels.PairingCode?
+    /// Set when the connection details were copied, so the button can confirm
+    /// it did something. Reset when a new code is minted.
+    @State private var copiedDetails = false
+    /// When this code was minted, so the panel can stop presenting it as live.
+    /// The backend rejects an expired code (403), but the UI kept showing a dead
+    /// code beside "expires in 120s" forever — measured on 2026-11-28: a code
+    /// minted at 00:27 still read "expires in 120s" at 00:31 and was refused by
+    /// `/companion/pairing-redeem`. The phrase was the static TTL constant, with
+    /// nothing counting down.
+    @State private var mintedAt: Date?
+    /// Ticks once a second only while a code is on screen, which is what makes
+    /// the countdown move and the expiry notice appear on its own.
+    @State private var now = Date()
     @State private var isMinting = false
     @State private var errorMessage: String?
     @State private var showSetup = false
@@ -380,13 +393,30 @@ private struct ThisMacDetail: View {
 
                     if let pairing {
                         Divider().padding(.vertical, V.Space.xs)
+                        if isExpired(pairing) {
+                            // A dead code must not look redeemable. The backend
+                            // already refuses it, so the only honest thing to
+                            // show is that this one is spent and how to get a
+                            // fresh one.
+                            VStack(alignment: .leading, spacing: V.Space.xs) {
+                                Text(pairing.code)
+                                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(V.textSecondary)
+                                    .strikethrough()
+                                    .textSelection(.enabled)
+                                Text("This code expired. It can no longer pair a device — start pairing again for a fresh one.")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
                         VStack(alignment: .leading, spacing: V.Space.xs) {
                             Text("Pairing code").font(V.Font.caption)
                                 .foregroundStyle(V.textSecondary)
                             Text(pairing.code)
                                 .font(.system(size: 22, weight: .semibold, design: .monospaced))
                                 .textSelection(.enabled)
-                            Text("Single use · expires in \(pairing.expires_in_seconds)s. If it expires, start pairing again.")
+                            Text("Single use · expires in \(secondsRemaining(pairing))s. If it expires, start pairing again.")
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.warning)
                             labelled("Certificate fingerprint",
@@ -402,6 +432,17 @@ private struct ThisMacDetail: View {
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: V.Space.s) {
+                                Button(copiedDetails ? "Copied" : "Copy connection details") {
+                                    copyConnectionDetails(pairing)
+                                }
+                                .buttonStyle(VSecondaryButtonStyle())
+                                .help("Copy the address, fingerprint and code as one block")
+                                Spacer()
+                            }
+                            .padding(.top, V.Space.xs)
+                        }
                         }
                     }
                 }
@@ -435,6 +476,18 @@ private struct ThisMacDetail: View {
         .sheet(isPresented: $showSetup) {
             SetupGuideSheet(onChanged: onChanged)
         }
+        // Tick once a second while a code is on screen, so the countdown moves
+        // and the expiry notice appears without the user touching anything.
+        .task(id: mintedAt) {
+            guard let mintedAt, let pairing else { return }
+            while !Task.isCancelled {
+                let left = pairing.expires_in_seconds - Int(Date().timeIntervalSince(mintedAt))
+                if left <= 0 { now = Date(); break }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                now = Date()
+            }
+        }
     }
 
     private func mintPairingCode() async {
@@ -443,9 +496,43 @@ private struct ThisMacDetail: View {
         defer { isMinting = false }
         do {
             pairing = try await api.issuePairingCode()
+            mintedAt = Date()
+            now = Date()
+            copiedDetails = false
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Copy the three things a person has to type on the phone: address,
+    /// fingerprint and code.
+    ///
+    /// They are copied together on purpose: the fingerprint is 64 hex
+    /// characters and the code is 16 more, and transcribing either by hand is
+    /// how a pairing fails for a reason that looks like a rejected code. The
+    /// address carries its port, which the guide used to omit; the phone's own
+    /// field placeholder shows a port for the same reason.
+    private func copyConnectionDetails(_ code: APIModels.PairingCode) {
+        let text = """
+        Address: 127.0.0.1:\(String(code.companion_port))
+        Fingerprint: \(code.certificate_fingerprint)
+        Pairing code: \(code.code)
+        """
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+        copiedDetails = true
+    }
+
+    /// Seconds left on the code, floored at zero.
+    private func secondsRemaining(_ code: APIModels.PairingCode) -> Int {
+        guard let mintedAt else { return code.expires_in_seconds }
+        let elapsed = Int(now.timeIntervalSince(mintedAt))
+        return max(code.expires_in_seconds - elapsed, 0)
+    }
+
+    private func isExpired(_ code: APIModels.PairingCode) -> Bool {
+        secondsRemaining(code) == 0
     }
 
     private func decide(_ id: String, approved: Bool) async {
@@ -851,7 +938,7 @@ private struct SetupGuideSheet: View {
             step(1, "Start pairing on this Mac",
                  "Press Start Pairing. The Mac mints a single-use code that expires in two minutes.")
             step(2, "Enter it on the device",
-                 "On the phone open Vantage → Connect. Enter address 127.0.0.1, the certificate fingerprint shown here, and the code.")
+                 "On the phone open Vantage → Connect and fill in its three fields: laptop address, certificate fingerprint and code. The panel on this page has a Copy button that puts all three on the clipboard, so none of them has to be transcribed by hand.")
             step(3, "The device appears here",
                  "Once the device redeems the code it is registered and shows as Connected. Redeeming the code is what records its identity.")
             step(4, "Decide what it may do",

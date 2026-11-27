@@ -2598,6 +2598,58 @@
       ],
       "attempts": 1,
       "max_attempts": 3
+    },
+    "R8.13-pairing-code-expiry-visible": {
+      "title": "The pairing panel stops presenting an expired code as live",
+      "status": "completed",
+      "priority": 7,
+      "acceptance": [
+        "The panel shows a countdown that tracks real elapsed time, not the static TTL constant.",
+        "When the code's window closes the panel states it has expired and does not present the code as redeemable.",
+        "The backend still refuses an expired code (no weakening of enforcement)."
+      ],
+      "blockers": [],
+      "files": [
+        "macos/Vantage/Sources/Views/DevicesView.swift"
+      ],
+      "evidence": [
+        "2026-11-28: observed defect on pid 54863 — code 3f9b34332627bacb minted ~00:27 still read 'Single use · expires in 120s' when re-read ~00:31. The string was Text(\"... expires in \\(pairing.expires_in_seconds)s ...\") at DevicesView.swift:389, the static server constant, with no countdown and no expiry branch.",
+        "Backend enforcement verified NOT broken: POST https://127.0.0.1:8766/companion/pairing-redeem with the expired code returned HTTP 403 {\"detail\":\"Invalid or expired pairing code\"} (--cacert ~/.jarvis-forge/companion/companion.crt; certificate verification not disabled).",
+        "Fix: mintedAt state + secondsRemaining() + isExpired() + .task(id: mintedAt) 1s ticker. Expired branch renders the code struck through with 'This code expired...' and hides fingerprint/address, which no longer describe anything actionable.",
+        "VERIFIED LIVE after rebuild+reinstall (pid 56818, window 2653): code 684ebe3316074a13 minted; countdown read back through AX as 117s -> 100s -> 85s -> 77s -> 59s -> 49s -> 26s, tracking wall clock.",
+        "VERIFIED LIVE: expired-state transition observed by a background poll that exited on first match — 'EXPIRED-STATE-SEEN after 24 polls', panel then read: code 684ebe3316074a13 (struck) + 'This code expired. It can no longer pair a device - start pairing again for a fresh one.' No user action was involved; the ticker drove it.",
+        "swift build -c release: Build complete (44-46s), no errors. assemble_app.sh release: codesign ok, 273M. Installed via mv-aside to Vantage.app.bak.20261128_0045 then ditto (backup kept, not deleted).",
+        "Backend regression suite after the change: pytest tests/test_companion_gateway.py tests/test_phone_device_identity.py -> 54 passed, 1 skipped, exit 0."
+      ],
+      "attempts": 1,
+      "max_attempts": 3
+    },
+    "R8.14-copy-connection-details": {
+      "title": "The pairing panel can copy the connection details",
+      "status": "implemented_not_accepted",
+      "priority": 6,
+      "acceptance": [
+        "A control copies address, certificate fingerprint and pairing code as one block.",
+        "The button confirms the copy happened.",
+        "The Setup Guide's address line states the port instead of a bare 127.0.0.1."
+      ],
+      "blockers": [
+        "Screen locked at time of writing, so the button has not been pressed on screen.",
+        "Clipboard contents not read back after a press."
+      ],
+      "files": [
+        "macos/Vantage/Sources/Views/DevicesView.swift"
+      ],
+      "evidence": [
+        "Gap confirmed by source: DevicesView.swift contained no NSPasteboard/copy code at all, while the V28 brief §2 lists 'copy connection details' as required Devices UI acceptance.",
+        "The certificate fingerprint is 64 hex characters and the code 16 more; both are typed by hand on the phone today.",
+        "Implemented copyConnectionDetails(): copies 'Address: 127.0.0.1:<port>' / 'Fingerprint: ...' / 'Pairing code: ...' via NSPasteboard.general, matching the existing copy pattern in ConnectionsView.swift:393. Button label flips to 'Copied'; reset on mint.",
+        "Setup Guide step 2 corrected: it said 'Enter address 127.0.0.1' with no port, while the panel beside it correctly reads 127.0.0.1:8766. Android's own field placeholder is '192.168.1.50:8766', confirming the port is expected (SetupScreen.kt:105).",
+        "Corrected an earlier draft of that copy which claimed the block was ordered 'in the order the device asks for them': the phone screen uses three named fields, so no cross-field order exists. The claim was removed rather than shipped.",
+        "swift build -c release: Build complete (44.55s). Not yet assembled/reinstalled for the final text, and not yet pressed on screen — the display was locked (full-screen capture entirely black, AX reporting 0 windows, System Events 'Invalid index -1719')."
+      ],
+      "attempts": 1,
+      "max_attempts": 3
     }
   }
 }

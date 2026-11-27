@@ -7368,3 +7368,98 @@ Rebuilt (`swift build -c release` 44.28 s), reassembled
 - The rest of §2 (pairing expiry, copy details, approval, permission
   revoke/restore, audit filtering, empty/error states, light/dark, keyboard nav,
   close/reopen, relaunch) is still unexercised on screen.
+
+## 52. The pairing panel presented a dead code as live (2026-11-28)
+
+### Symptom
+
+The Add a Device panel, after a code was minted, read:
+
+> Pairing code
+> `3f9b34332627bacb`
+> Single use · expires in 120s. If it expires, start pairing again.
+
+Four minutes later it read exactly the same. The code had already been refused
+by the backend, but nothing on screen said so.
+
+### What was actually wrong
+
+`DevicesView.swift:389` interpolated `pairing.expires_in_seconds` — the static
+TTL constant the server sends once — into a fixed sentence. There was no
+elapsed-time source and no expiry branch, so the panel could not change no
+matter how long the panel stayed open. It was not a countdown that had frozen;
+it was a sentence that never counted.
+
+The backend was already correct and was left alone:
+`consume_pairing_code` (`jarvis/companion/gateway.py:148`) compares
+`time.monotonic()` against the stored expiry and returns `None`. Confirmed
+against the live gateway — redeeming the four-minute-old code returned
+**HTTP 403 `{"detail":"Invalid or expired pairing code"}`** over TLS with
+`--cacert ~/.jarvis-forge/companion/companion.crt` (verification not disabled).
+So no code was ever accepted after expiry; the defect was that the screen said
+otherwise, and the anti-phishing signal the panel exists to give was the false
+part.
+
+### Fix
+
+`mintedAt` records when the code arrived; `secondsRemaining` derives from it and
+`isExpired` reads that. A `.task(id: mintedAt)` ticker advances `now` once a
+second while a code is on screen. The live branch now says
+`expires in \(secondsRemaining(pairing))s`; the expired branch renders the code
+struck through with "This code expired. It can no longer pair a device — start
+pairing again for a fresh one." and drops the fingerprint and address, which no
+longer describe anything the user can act on.
+
+### Verified on screen
+
+Rebuilt (44.81 s), reassembled (codesign ok, 273M), reinstalled to
+`/Applications/Vantage.app`, relaunched as pid 56818.
+
+| Check | Result |
+|---|---|
+| Countdown tracks wall clock | **PASS** — 117 → 100 → 85 → 77 → 59 → 49 → 26 s |
+| Expiry transition, unattended | **PASS** — background poll exited on first match after 24 polls; panel then showed the struck code and "This code expired…" |
+| Backend still refuses an expired code | **PASS** — HTTP 403 |
+
+### Also found and implemented: no way to copy the connection details
+
+Brief §2 lists "copy connection details" as required acceptance. The file
+contained no pasteboard code at all, so the address, the 64-hex-character
+certificate fingerprint and the 16-character code all had to be transcribed by
+hand from a screen — a pairing failure that looks like a rejected code.
+
+Added `copyConnectionDetails(_:)` (same `NSPasteboard.general` pattern as
+`ConnectionsView.swift:393`) and a "Copy connection details" button that flips to
+"Copied". Also corrected Setup Guide step 2, which said "Enter address
+127.0.0.1" with no port while the panel beside it correctly showed
+`127.0.0.1:8766`; Android's own field placeholder is `192.168.1.50:8766`
+(`SetupScreen.kt`), confirming the port is expected.
+
+Status: **implemented, not accepted.** The build is clean and the backend suite
+still passes (54 passed, 1 skipped), but the button has not been pressed, and
+the clipboard has not been read back — the display was locked before that step
+could run.
+
+### Two measurements I got wrong, and why the record says so
+
+- **"The Setup Guide sheet dismisses itself after ~2.7 s."** False. A scripted
+  loop re-pressed "Setup Guide" while the sheet was already open, and the press
+  landed on the overlay. Measured properly — window id 2722 stayed on screen at
+  1 s, 6 s and past the 10 s refresh tick; "Done" dismisses it normally. No
+  defect filed. The earlier reading was an artifact of the test, not the app.
+- **Clicks.** An earlier `CGEvent.post(tap: .cghidEventTap)` call sent a click
+  into the user's browser instead of Vantage, because that API targets whatever
+  is frontmost. All interaction after that went through
+  `AXUIElementPerformAction`, which targets the element and does not depend on
+  focus, and captures used `screencapture -l <windowid>` so a background window
+  can be read without raising it.
+
+### Not done
+
+- Copy button: not pressed on screen; clipboard not verified.
+- The remaining §2 items (pending approval, permission revoke/restore, audit
+  filtering, empty/error states, light/dark, keyboard nav, close/reopen,
+  relaunch) are still unexercised. **The display was locked** at the end of this
+  session: a full-screen capture came back entirely black, AX reported 0
+  windows and System Events returned `Invalid index (-1719)`. Per the brief, UI
+  acceptance waits for the Mac to be unlocked; the lock was not worked around.
