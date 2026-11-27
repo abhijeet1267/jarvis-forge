@@ -23,13 +23,16 @@ struct DevicesView: View {
     /// (never a Device value — a row that is revoked or disappears must not
     /// leave the detail pane showing a stale copy of it).
     ///
-    /// This Mac used to be tagged `nil`, which SwiftUI's macOS List reads as
-    /// "not a selectable row": clicking it left the selection on whichever
-    /// device was already selected, so once a device had been opened there was
-    /// no way back to the page where pairing starts -- and pairing can only be
-    /// started from this Mac. Verified by clicking the row and reading the
-    /// outline's selected row back: it never changed.
-    @State private var selection: String? = Self.hostSelection
+    /// Not `String?`. `row(id:)` takes an optional and passes it to `.tag(_:)`,
+    /// which makes the tag `Optional<String>` — and SwiftUI documents that a
+    /// row whose tag is `Optional.none` is *not selectable at all*. Tagging This
+    /// Mac with `nil` therefore made the only page that can start a pairing
+    /// unreachable once any device had been opened. Verified by clicking the row
+    /// and reading the outline's selected row back: it never moved.
+    ///
+    /// Making the row type non-optional removes `Optional.none` from the system
+    /// entirely, so no row can be unselectable by accident.
+    @State private var selection: String = Self.hostSelection
 
     /// Tag for the Mac's own row. Not a device id: real ids look like
     /// `phone_c6ea4582` or `EMU-EG34`, so this cannot collide.
@@ -137,7 +140,7 @@ struct DevicesView: View {
     /// One selectable row. The pill is the *live* state, and the words beside it
     /// say the same thing, so a device that was paired last week but is not
     /// connected right now never reads as connected.
-    private func row(id: String?, title: String, subtitle: String,
+    private func row(id: String, title: String, subtitle: String,
                      symbol: String, pill: (StatusKind, String)) -> some View {
         HStack(spacing: V.Space.s) {
             Image(systemName: symbol)
@@ -164,8 +167,8 @@ struct DevicesView: View {
     private var detail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: V.Space.l) {
-                if let id = selection, id != Self.hostSelection,
-                   let device = devices.first(where: { $0.device_id == id }) {
+                if selection != Self.hostSelection,
+                   let device = devices.first(where: { $0.device_id == selection }) {
                     DeviceDetail(device: device,
                                  companion: companion,
                                  onChanged: { Task { await load() } })
@@ -389,7 +392,13 @@ private struct ThisMacDetail: View {
                             labelled("Certificate fingerprint",
                                      pairing.certificate_fingerprint,
                                      mono: true)
-                            Text("On the device: Vantage → Connect, then enter address 127.0.0.1:\(pairing.companion_port), this fingerprint, and the code.")
+                            // `\(pairing.companion_port)` is an Int, and
+                            // interpolating an Int into Text groups the digits
+                            // for the current locale: the panel read
+                            // "127.0.0.1:8,766", which is not a port anyone
+                            // can type. A port is an identifier, not a
+                            // quantity, so it is converted as one.
+                            Text("On the device: Vantage → Connect, then enter address 127.0.0.1:\(String(pairing.companion_port)), this fingerprint, and the code.")
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)

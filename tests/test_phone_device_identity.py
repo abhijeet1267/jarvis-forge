@@ -373,6 +373,61 @@ def test_the_gateway_stamps_activity_on_authenticated_requests():
     )
 
 
+def test_the_session_lookup_speaks_tls_and_verifies_the_gateway(monkeypatch):
+    """It must ask over TLS, with verification on.
+
+    The first version of this helper called `http://`, but the gateway is
+    TLS-only. Every call raised, every device was reported `unknown`, and the
+    card would have said "the gateway could not be asked" forever -- a silent
+    degradation that no route test would catch, because "unknown" is also the
+    honest answer when the gateway really is down.
+    """
+    from jarvis.api.app import _live_gateway_sessions
+    from jarvis.config import get_settings
+
+    seen = {}
+
+    class Recorder:
+        def __init__(self, *a, **kw):
+            seen["verify"] = kw.get("verify")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, **kw):
+            seen["url"] = url
+
+            class R:
+                status_code = 200
+
+                @staticmethod
+                def json():
+                    return {"sessions": {"phone_tls": 120}}
+
+            return R()
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", Recorder)
+    monkeypatch.setattr(get_settings(), "companion_port", 8766, raising=False)
+
+    sessions = _live_gateway_sessions()
+
+    assert seen.get("url", "").startswith("https://"), (
+        "the gateway is TLS-only; an http:// call always raises and every "
+        "device silently reports 'unknown'")
+    assert seen.get("verify") is not None, (
+        "the TLS context was dropped, so the certificate was not checked")
+    # A context that verifies: certificate verification is never relaxed here.
+    assert seen["verify"].verify_mode.name == "CERT_REQUIRED"
+    assert seen["verify"].check_hostname is True, (
+        "hostname checking was disabled even though the certificate carries "
+        "IP 127.0.0.1 as a subject alternative name")
+    assert sessions == {"phone_tls": 120}
+
+
 def _free_port() -> int:
     """An unused loopback port, so the app's lifespan never binds the real one."""
     import socket
@@ -452,18 +507,30 @@ def test_session_state_is_separate_from_trust_and_reachability():
 
 
 def test_the_devices_route_carries_the_session_state(monkeypatch):
-    """The route must send it to the client, or the card has nothing to show."""
+    """The route must send it to the client, or the card has nothing to show.
+
+    The lookup is replaced with a known answer, because the real one now
+    reaches the gateway over TLS and this test is about the route's wiring, not
+    about the gateway -- `test_the_session_lookup_speaks_tls_and_verifies_the_gateway`
+    covers the transport.
+    """
+    import sys
+
     from fastapi.testclient import TestClient
 
-    from jarvis.api.app import app, get_core
-    from jarvis.config import get_settings
+    from jarvis.api.app import app as fastapi_app
     from jarvis.core.models import DeviceSpec
     from jarvis.registry.devices import DeviceRegistry
 
-    monkeypatch.setattr(
-        get_settings(), "companion_port", _free_port(), raising=False)
+    # `jarvis.api.app` is both the module and the FastAPI object it defines, and
+    # the package exports the *object*, so `import jarvis.api.app as m` hands
+    # back the object. The module is only reachable through sys.modules, and it
+    # is the module the route closure resolves the helper in.
+    appmod = sys.modules["jarvis.api.app"]
+    monkeypatch.setattr(appmod, "_live_gateway_sessions",
+                        lambda *a, **kw: {"phone_session_row": 4242})
 
-    with TestClient(app) as client:
+    with TestClient(fastapi_app) as client:
         from tests.conftest import AUTH_HEADERS
         headers = {**AUTH_HEADERS, "Host": "127.0.0.1"}
         writer = DeviceRegistry()
@@ -474,7 +541,23 @@ def test_the_devices_route_carries_the_session_state(monkeypatch):
         rows = client.get("/devices", headers=headers).json()
 
     row = next(r for r in rows if r["device_id"] == "phone_session_row")
-    # No gateway is listening on the test's free port, so the honest answer is
-    # "could not ask" -- never "expired".
-    assert row["session_state"] == "unknown"
-    assert "session_seconds_left" in row
+    assert row["session_state"] == "valid"
+    assert row["session_seconds_left"] == 4242
+
+
+def test_an_unreachable_gateway_reads_unknown_not_expired(monkeypatch):
+    """A device with no live session is not the same as a gateway we could not ask.
+
+    The distinction is the point of the card: "signed out" is a fact about the
+    device, "unknown" is a fact about this Mac's ability to check. Conflating
+    them would tell the owner a phone had signed out when the gateway was
+    simply not running.
+    """
+    from jarvis.api.app import _session_state
+    from jarvis.core.models import DeviceSpec
+
+    device = DeviceSpec(device_id="d1", type="android", auth_state="paired")
+
+    assert _session_state(device, {"d1": 60}) == "valid"
+    assert _session_state(device, {}) == "expired"
+    assert _session_state(device, None) == "unknown"

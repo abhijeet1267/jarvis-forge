@@ -1434,20 +1434,39 @@ def _live_gateway_sessions(timeout: float = 1.5) -> Optional[Dict[str, int]]:
     Loopback only, short timeout, and never raises: this feeds a display, and a
     slow gateway must not slow the Devices list.
     """
+    import ssl
+
     import httpx
 
+    from ..companion.cert import cert_path, ensure
     from ..config import get_settings
     settings = get_settings()
     if not settings.companion_port:
         return None
+    # The gateway is TLS-only, so a plain http:// call gets an empty reply and
+    # this silently degraded to "unknown" for every device -- the card would
+    # then have claimed, forever, that it could not ask.
+    #
+    # Verified the same way the pairing-code call verifies it: the gateway's own
+    # certificate is the trust anchor and CERT_REQUIRED rejects anything else.
+    # The certificate carries `IP Address:127.0.0.1` as a subject alternative
+    # name, so hostname checking works against the loopback address this call
+    # uses and is left ON. Nothing here relaxes verification.
     try:
-        resp = httpx.get(
-            f"http://127.0.0.1:{settings.companion_port}/companion/sessions",
-            timeout=timeout,
-        )
-        if resp.status_code != 200:
-            return None
-        body = resp.json()
+        ensure(settings)
+        context = ssl.create_default_context()
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(str(cert_path(settings)))
+    except Exception:  # noqa: BLE001 - no usable cert means we cannot ask
+        return None
+    try:
+        with httpx.Client(timeout=timeout, verify=context) as client:
+            resp = client.get(
+                f"https://127.0.0.1:{settings.companion_port}/companion/sessions",
+            )
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
     except Exception:  # noqa: BLE001 - unreachable gateway is a known state
         return None
     sessions = body.get("sessions") if isinstance(body, dict) else None
