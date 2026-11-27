@@ -52,6 +52,7 @@ KINDS: Tuple[str, ...] = (
     "process_running",   # a process name is present in the process table
     "port_listening",    # a local TCP port accepts a connection
     "app_frontmost",     # macOS: the frontmost application is (or is not) a name
+    "desktop_element",   # macOS: an AX element is present, and optionally enabled
 )
 
 #: The only argv a ``command_output`` observer will run. An observer that runs
@@ -437,8 +438,51 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
         return lambda: observe_app_frontmost(
             name, absent=bool(parsed.get("absent")),
             timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
+    if kind == "desktop_element":
+        app = str(parsed.get("application") or "")
+        keyword = str(parsed.get("keyword") or "")
+        if not keyword:
+            return None
+        # A desktop step's own act-then-verify: the element it pressed is read
+        # back afterwards. `role` narrows an otherwise ambiguous name; `absent`
+        # inverts it for a step whose point is that the element went away.
+        return lambda: observe_desktop_element(
+            app, keyword, role=str(parsed.get("role") or ""),
+            absent=bool(parsed.get("absent")),
+            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
     return None
 
+
+def observe_desktop_element(application: str, keyword: str, *, role: str = "",
+                            absent: bool = False,
+                            timeout: float = DEFAULT_TIMEOUT_S) -> Tuple[bytes, bytes]:
+    """Observe whether an Accessibility element is present (and enabled).
+
+    This is the honest half of a desktop action: the action reports only that
+    the OS accepted it, and this reads back whether the element the person
+    aimed at is really there afterwards. It never opens, presses or types --
+    it reads -- so it is safe to run after any step.
+
+    Absence is reported as a value rather than an error so a "the dialog went
+    away" condition can be satisfied without treating a missing element as a
+    failure of the check itself.
+    """
+    try:
+        from ..desktop import executor  # imported lazily: the observer must not
+        # require a desktop on import, only when a desktop condition runs.
+        found = executor.read_element(application, keyword, role=role)
+    except Exception as exc:  # noqa: BLE001 - a broken observer is a failed check
+        return (b"", f"observer error: {type(exc).__name__}: {exc}".encode())
+    element = found.get("element") if isinstance(found, dict) else None
+    present = bool(element)
+    if absent:
+        return (b"present" if present else b"absent",
+                b"absent" if not present else b"present")
+    if not present:
+        return (b"absent", f"{keyword!r} not found in {application}".encode())
+    enabled = bool(element.get("enabled", True)) if isinstance(element, dict) else True
+    return (b"present-enabled" if enabled else b"present-disabled",
+            f"{keyword!r} in {application}".encode())
 
 def verifier_from_spec(spec: str, condition_id: str):
     """A ``Verifier`` for the mission runner, backed by an assurance observer.
@@ -478,4 +522,7 @@ def supported_kinds() -> List[Dict[str, Any]]:
          "carries": "a loopback connect"},
         {"kind": "app_frontmost", "question": "is this application in front (or not)?",
          "carries": "one System Events query, permission-gated"},
+        {"kind": "desktop_element",
+         "question": "is this UI element present in the application (or gone)?",
+         "carries": "one Accessibility read through the desktop executor"},
     ]

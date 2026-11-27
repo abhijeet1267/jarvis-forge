@@ -29,6 +29,33 @@ from ..core.missions import (
 )
 
 
+def _desktop_conditions(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The verifiable conditions a desktop plan can carry.
+
+    Only actuations with a *named* element are observable: the element is read
+    back by name and role after the step ran. A coordinate click or a keystroke
+    leaves nothing stable to name, so it yields no condition and its mission
+    stays UNKNOWN rather than claiming a verification that never happened.
+    """
+    conditions: List[Dict[str, Any]] = []
+    for step in steps:
+        if step.get("tool") != "desktop_press_element":
+            continue
+        params = step.get("params") or {}
+        keyword = str(params.get("keyword") or "").strip()
+        app = str(params.get("application") or "").strip()
+        if not keyword or not app:
+            continue
+        conditions.append({
+            "condition_id": step["step_id"],
+            "statement": f"{keyword!r} is still present in {app} after the press",
+            "verifier": {"kind": "desktop_element", "application": app,
+                         "keyword": keyword,
+                         "role": str(params.get("role") or "")},
+        })
+    return conditions
+
+
 def build_router(require_auth) -> APIRouter:
     """The mission router, with the app's own auth attached to every route.
 
@@ -172,9 +199,15 @@ def build_router(require_auth) -> APIRouter:
                 "idempotency_key": "",
             })
 
+        # Give each actuating step something its outcome can be judged by.
+        # A desktop mission used to carry no conditions at all, so its verdict
+        # could never be "verified" and a completed run was always UNKNOWN --
+        # the click accepted, the result unprovable. The element a step presses
+        # is exactly what can be read back afterwards.
+        conditions = _desktop_conditions(steps)
         service = _service()
         try:
-            mission = service.create(request, conditions=[], steps=steps,
+            mission = service.create(request, conditions=conditions, steps=steps,
                                      intent=_intent_json(mission_id=None,
                                                          request=request, body=body))
         except ValueError as exc:
