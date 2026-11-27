@@ -278,12 +278,20 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     let app = resolveApplication(application)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     let needle = keyword.lowercased()
+    // An empty keyword means "the element with this role" -- there is no name
+    // to match, which before this made a role-only target impossible to reach
+    // (every field failed `contains("")` and the lookup answered
+    // target_not_found). It is only honoured when a role names what is wanted,
+    // and only when exactly one element has it, so it cannot become "whatever
+    // was found first".
+    let roleOnly = needle.isEmpty && !role.isEmpty
 
     // Match on identifier first (most stable), then label, then title. A
     // missing identifier is common; that is why the fallbacks exist and why an
     // ambiguous result is reported rather than guessed.
     func matches(_ d: [String: Any]) -> Bool {
         if !role.isEmpty, (d["role"] as? String) != role { return false }
+        if roleOnly { return true }
         // `value` matters: a Finder file row carries its display name there and
         // nowhere else, so without it an icon is unreachable by name (measured:
         // the only matches were two menu items whose *title* happened to be the
@@ -318,7 +326,7 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
             return s.lowercased() == needle
         }
     }
-    let exactTarget: [String: Any]? = exact.count == 1 ? exact.first : nil
+    let exactTarget: [String: Any]? = (needle.isEmpty ? nil : (exact.count == 1 ? exact.first : nil))
 
     /// The element the re-walk should adopt: the exact hit when there is one,
     /// otherwise the first substring hit.

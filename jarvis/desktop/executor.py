@@ -354,6 +354,20 @@ def press_element(application: str, keyword: str, *, role: str = "",
     return _run("press_element", args)
 
 
+def set_element_value(application: str, keyword: str, value: str, *,
+                      role: str = "") -> Dict[str, Any]:
+    """Type into a text field by naming it, instead of clicking then typing.
+
+    The executor refuses a secure field, a non-text role, and a field that says
+    it is not settable, and reads the value back after writing -- so `verified`
+    here means the field really holds the text, not that a key was posted at
+    whatever happened to be focused. It requires an application: there is
+    deliberately no "frontmost" fallback for a write.
+    """
+    return _run("set_element_value", [f"application={application}",
+                                      f"keyword={keyword}", f"role={role}",
+                                      f"value={value}"])
+
 def verify_change(application: str, keyword: str, *, key: str, value: str,
                   role: str = "") -> Dict[str, Any]:
     """Re-read one element and compare it with what the action claimed.

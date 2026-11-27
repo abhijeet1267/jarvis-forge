@@ -404,6 +404,23 @@ async def desktop_verify_change(ctx: ToolContext, application: str = "",
                    f"Checked {keyword!r} for {key} = {value}")
 
 
+async def desktop_set_element_value(ctx: ToolContext, application: str = "",
+                                    keyword: str = "", value: str = "",
+                                    role: str = "", **_: Any) -> Any:
+    """Write into a text field by naming it, and read the result back.
+
+    Distinct from `desktop_type_text`, which posts keystrokes at whatever has
+    focus: this names the field, refuses a secure or non-text one, and checks
+    the value afterwards, so `verified` means the field really holds the text.
+    """
+    if not application:
+        return fail("desktop_set_element_value",
+                    "Name the application to write into; this never guesses a target.",
+                    device=ctx.device_id)
+    result = executor.set_element_value(application, keyword, value, role=role)
+    return _finish("desktop_set_element_value", result, ctx,
+                   f"Wrote {value!r} into {keyword or role} in {application}")
+
 async def desktop_control_probe(ctx: ToolContext, **_: Any) -> Any:
     """Move the pointer in a small, bounded square and report what moved back.
 
@@ -500,6 +517,22 @@ async def desktop_identity(ctx: ToolContext, **_: Any) -> Any:
                    note=result.get("grant_caveat") or "")
 
 SPECS = [
+    (
+        ToolSpec(
+            name="desktop_set_element_value",
+            description=("Write text into a named text field (not the focused one), and "
+                         "verify by reading the value back. Refuses secure and non-text "
+                         "fields."),
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=False,
+            parameters={"application": "string", "keyword": "string",
+                        "value": "string", "role": "string"},
+            tags=["desktop", "write", "destructive"],
+        ),
+        desktop_set_element_value,
+    ),
+
     (
         ToolSpec(
             name="desktop_permissions",
