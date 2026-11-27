@@ -30,12 +30,21 @@ enum NavigationVerification {
         // Refuse to run against the person's real app preferences. The saved
         // destination lives in the bundle's UserDefaults domain, which is
         // shared by any instance of the app.
-        let home = ProcessInfo.processInfo.environment["JARVIS_HOME"] ?? ""
+        let env = ProcessInfo.processInfo.environment
+        let home = env["JARVIS_HOME"] ?? ""
         guard !home.isEmpty, !home.hasSuffix("/.jarvis-forge") else {
             print("REFUSED: set JARVIS_HOME to a throwaway profile (not the production home).")
             return 2
         }
-        print("verify-navigation: home=\(home)")
+        // The saved destination is UserDefaults. A packaged binary shares its
+        // domain with the installed app, so without a private suite this run
+        // would overwrite the person's real saved screen. Refuse rather than
+        // trust the caller to remember.
+        guard let suite = env["VANTAGE_DEFAULTS_SUITE"], !suite.isEmpty else {
+            print("REFUSED: set VANTAGE_DEFAULTS_SUITE to a throwaway defaults suite.")
+            return 2
+        }
+        print("verify-navigation: home=\(home) suite=\(suite)")
 
         Task { @MainActor in
             let status = self.exercise()
@@ -48,7 +57,7 @@ enum NavigationVerification {
     }
 
     private static func exercise() -> Int32 {
-        let saved = UserDefaults.standard.string(forKey: "vantage.nav.lastDestination")
+        let saved = LastDestination.read()?.rawValue
         print("starting saved destination: \(saved ?? "nil")")
 
         // ---- 1. The saved destination is where a fresh history starts --------
@@ -69,15 +78,15 @@ enum NavigationVerification {
               "current=\(recreated.current.destination.rawValue)")
 
         // ---- 2. An invalid saved value falls back to Home --------------------
-        UserDefaults.standard.set("this-is-not-a-screen",
-                                  forKey: "vantage.nav.lastDestination")
+        UserDefaults(suiteName: ProcessInfo.processInfo.environment["VANTAGE_DEFAULTS_SUITE"] ?? "")?
+            .set("this-is-not-a-screen", forKey: "vantage.nav.lastDestination")
         let invalid = NavigationHistory(initial: LastDestination.read() ?? .home)
         check("an invalid saved destination falls back to Home",
               invalid.current.destination == .home,
               "current=\(invalid.current.destination.rawValue)")
 
         // A missing value behaves the same way.
-        UserDefaults.standard.removeObject(forKey: "vantage.nav.lastDestination")
+        LastDestination.clearForTesting()
         let missing = NavigationHistory(initial: LastDestination.read() ?? .home)
         check("a missing saved destination falls back to Home",
               missing.current.destination == .home,

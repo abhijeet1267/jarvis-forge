@@ -121,15 +121,41 @@ final class NavigationHistory: ObservableObject {
 /// longer exist and a screen told to focus a missing mission would show an
 /// error on launch.
 enum LastDestination {
+    /// Where the saved destination lives.
+    ///
+    /// Inside the app this is the bundle's standard defaults. A verification run
+    /// must not write there: `--verify-navigation` driven from the packaged
+    /// binary shares `com.jarvisforge.vantage` with the installed app, so it
+    /// would overwrite the *person's* saved screen (measured: a run left
+    /// `codingWorkflow` where the app had `voiceOperator`). The override routes
+    /// it to a throwaway suite instead, the same pattern `VANTAGE_SUPPORT_DIR`
+    /// uses for the instance lock.
+    private static func defaults() -> UserDefaults {
+        guard let suite = ProcessInfo.processInfo.environment["VANTAGE_DEFAULTS_SUITE"],
+              !suite.isEmpty,
+              let scoped = UserDefaults(suiteName: suite) else {
+            return .standard
+        }
+        return scoped
+    }
+
     private static let key = "vantage.nav.lastDestination"
 
     static func read() -> NavItem? {
-        guard let raw = UserDefaults.standard.string(forKey: key) else { return nil }
+        guard let raw = defaults().string(forKey: key) else { return nil }
         return NavItem(rawValue: raw)
     }
 
     static func write(_ item: NavItem) {
-        UserDefaults.standard.set(item.rawValue, forKey: key)
+        defaults().set(item.rawValue, forKey: key)
+    }
+
+    /// Remove the saved value, so `--verify-navigation` can prove the
+    /// "nothing saved" case. Goes through the same scoped defaults as
+    /// `read`/`write`, so a verification run can never delete the person's
+    /// saved screen.
+    static func clearForTesting() {
+        defaults().removeObject(forKey: key)
     }
 }
 
