@@ -6698,3 +6698,79 @@ window `#968`, 900×552 at (226,137), onscreen, title `Home` (Finding 1), not
 minimized. No files, databases or profiles deleted; nothing rebuilt or
 reinstalled. Evidence: `/tmp/vantage-accept/tool/` (`winlist`, `input`, `mini`,
 `axpress`, and `A.txt`/`BC.txt`/`D-final.txt`/`J2.txt`–`J6.txt`/`verify_spawn.txt`).
+
+## 44. Both §43 defects repaired — 2026-11-27
+
+Implements the two fixes §43 demonstrated. Source commits `fa872c1` (both
+repairs) and `8a17471` (verifier scoping). Not installed — see "Delivery".
+
+### Navigation restoration (was: Test D failed)
+
+`ContentView.selection` was `@State = .home` while the saved destination was
+written to `NavigationHistory`/`UserDefaults` and never read back. It is now a
+**computed read of `history.current`**, so the restored entry is the single
+source of truth rather than a second copy. `NavigationHistory.shared` already
+initialised from `LastDestination.read()`, so creation, window recreation and a
+full relaunch restore by the same path; an invalid value decodes to nil and
+falls back to Home. The sidebar's `@Binding` became a read-only value so a row
+cannot be a second writer that bypasses the history.
+
+### Intentional disconnect (was: Test J passed only by accident)
+
+`connect()` spawned whenever the port was free, so a window rebuilt after Close
+re-ran `ContentView.task` and restarted what the person had stopped. Added
+`LifecycleIntent` (`none` / `sceneAppearing` / `explicitReconnect` /
+`disconnected`): process-scoped and **not persisted**, so a fresh launch still
+connects normally. Scene appearance, health polling, wake and automatic
+recovery all refuse while disconnected; only an explicit Connect, Start,
+Restart or Retry clears the latch. Generation checks, single-flight recovery
+and the bounded budget are unchanged.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `--verify-navigation` (new) | **13/13, exit 0** |
+| `--verify-recovery` | **30/30, exit 0** (7 new intent checks) |
+| `--verify-window` | **12/12, exit 0** (unchanged) |
+| All three, run inside the packaged candidate | **55/55** |
+
+All backend runs used an isolated profile and ports 587xx; none touched 8765.
+
+**Driven live on the dev build with Accessibility** (the instruments §43
+invalidated were not reused):
+
+- Seeded `voiceOperator` / `codingWorkflow` / `research` → the **detail pane**
+  rendered Voice Operator / Coding / Research (checked by heading and body
+  text, not the window title alone). Seeded `not-a-screen` → Home.
+- Disconnect via the Backend menu → backend gone, UI "Stopped / User
+  disconnected". Then `Window ▸ Close` → `Window ▸ Show Main Window`: the
+  window returned **and no backend started** — no `CONNECT_BEGIN` after the
+  disconnect, no child process, UI still "Stopped / User disconnected".
+  An explicit `Backend ▸ Connect` then produced **exactly one** authenticated
+  backend (`intent=explicitReconnect`, `IDENTITY_ACCEPTED`).
+
+### A bug found in the verifier itself
+
+`--verify-navigation` run from the packaged binary shares the
+`com.jarvisforge.vantage` defaults domain with the installed app and **overwrote
+the person's saved destination** (`voiceOperator` → `codingWorkflow`). Caught by
+reading the value back after the run and restored. `LastDestination` now honours
+`VANTAGE_DEFAULTS_SUITE`, and the verifier refuses to run without one.
+
+### Delivery
+
+- **Not installed.** `/Applications/Vantage.app` is untouched (app 15650,
+  backend 15653, `/health` 200).
+- Candidate: `macos/Vantage/Vantage.app`, revision `8a17471`, version 0.2.0,
+  ad-hoc signed (`codesign --verify --strict` OK), binary sha256
+  `89787e11e6a21b49206f06bf4f48779d5c6b375705fd251912e4d3f847e58bba`,
+  `--check` reports "matches the checkout at 8a17471". `working_tree=dirty` with
+  `uncommitted_diff_sha256_16=e3b0c44298fc1c14` — that hash is the SHA-256 of
+  the **empty string**, which proves the tracked tree has no diff; the flag is
+  raised solely by the untracked `docs/PROJECT_REPORT_2026-11-21.md`, which is
+  pre-existing and deliberately left alone.
+
+**Remaining limitation:** streaming continuity (§43 case F / brief §11) is still
+**not verified**. It needs an authorized interaction with a live model response;
+no claim is made for it.
