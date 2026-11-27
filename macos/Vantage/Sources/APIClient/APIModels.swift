@@ -425,6 +425,27 @@ enum APIModels {
         let paired_at: String?
         let last_seen: String?
         let is_host: Bool?
+        /// Whether this Mac can prove the device is reachable *now*:
+        /// "connected" | "unreachable" | "unknown" | "revoked", derived
+        /// server-side from the age of the last authenticated request.
+        ///
+        /// Deliberately separate from `online`, which is the policy engine's
+        /// eligibility flag -- set at pairing and never cleared. Rendering
+        /// `online` as "Connected" claimed a live session with a phone that
+        /// had not been heard from since it paired.
+        let reachability: String?
+        /// Whether the gateway holds a live session token for this device:
+        /// "valid" | "expired" | "revoked" | "unknown".
+        ///
+        /// A third question, separate from trust (`auth_state`) and reachability
+        /// (`reachability`). Trust says the device is allowed; reachability says
+        /// the Mac heard from it recently; this says there is a credential the
+        /// device can still use. A phone that paired yesterday, sent a command
+        /// an hour ago and then signed out is paired, unreachable and expired --
+        /// all three at once, and none of them implies another.
+        let session_state: String?
+        /// Seconds left on that session, when one is live.
+        let session_seconds_left: Int?
         /// Server-side details the device reports about itself. `device_name`
         /// is the name the companion sent when it redeemed its pairing code;
         /// `gateway_client` is where it connected from.

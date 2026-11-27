@@ -19,10 +19,21 @@ struct DevicesView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
 
-    /// `nil` means the "This Mac" detail. Any other value is a device id, not a
-    /// Device value: a row that is revoked or disappears must not leave the
-    /// detail pane showing a stale copy of it.
-    @State private var selection: String?
+    /// The selected row: ``hostSelection`` for this Mac, otherwise a device id
+    /// (never a Device value — a row that is revoked or disappears must not
+    /// leave the detail pane showing a stale copy of it).
+    ///
+    /// This Mac used to be tagged `nil`, which SwiftUI's macOS List reads as
+    /// "not a selectable row": clicking it left the selection on whichever
+    /// device was already selected, so once a device had been opened there was
+    /// no way back to the page where pairing starts -- and pairing can only be
+    /// started from this Mac. Verified by clicking the row and reading the
+    /// outline's selected row back: it never changed.
+    @State private var selection: String? = Self.hostSelection
+
+    /// Tag for the Mac's own row. Not a device id: real ids look like
+    /// `phone_c6ea4582` or `EMU-EG34`, so this cannot collide.
+    private static let hostSelection = "\u{0}this-mac"
 
     private let api = APIClient.shared
 
@@ -70,7 +81,7 @@ struct DevicesView: View {
 
             List(selection: $selection) {
                 Section {
-                    row(id: nil,
+                    row(id: Self.hostSelection,
                         title: "This Mac",
                         subtitle: hostSubtitle,
                         symbol: "desktopcomputer",
@@ -153,7 +164,8 @@ struct DevicesView: View {
     private var detail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: V.Space.l) {
-                if let id = selection, let device = devices.first(where: { $0.device_id == id }) {
+                if let id = selection, id != Self.hostSelection,
+                   let device = devices.first(where: { $0.device_id == id }) {
                     DeviceDetail(device: device,
                                  companion: companion,
                                  onChanged: { Task { await load() } })
@@ -183,17 +195,20 @@ struct DevicesView: View {
         return companion.running ? (.connected, "Running") : (.idle, "Stopped")
     }
 
-    /// A device's state, from the two facts that decide it: whether it is
-    /// revoked, and whether it is connected now.
+    /// A device's state for the list row, from the facts that decide it:
+    /// trust (revoked / pending), then whether there is evidence it is
+    /// reachable *now*.
     ///
-    /// "Paired" is deliberately not a state this returns. Pairing happened in
-    /// the past; a device shown with a green pill has to be reachable now, and
-    /// one that is paired but silent says so.
+    /// The green pill used to come from `online`, which the gateway sets at
+    /// pairing and never clears — so a phone that paired days ago and had not
+    /// been heard from since still showed "Connected". A row may only read
+    /// Connected when the server has recent evidence (its evidence-derived
+    /// `connection`), never merely because pairing once set a flag.
     private func devicePill(_ device: APIModels.Device) -> (StatusKind, String) {
         if device.auth_state == "revoked" { return (.error, "Revoked") }
         if device.auth_state == "pending" { return (.pending, "Pending") }
-        if device.online == true { return (.connected, "Connected") }
-        if device.auth_state == "paired" { return (.idle, "Not connected") }
+        if device.reachability == "connected" { return (.connected, "Connected") }
+        if device.auth_state == "paired" { return (.idle, "Paired") }
         return (.idle, "Unpaired")
     }
 
@@ -456,37 +471,84 @@ private struct DeviceDetail: View {
             PageHeader(title: device.displayName,
                        subtitle: "\(device.deviceType) · \(device.device_id)")
 
+            SectionHeader("Trust")
+            Card {
+                VStack(alignment: .leading, spacing: V.Space.s) {
+                    HStack {
+                        Text("Is this device allowed?")
+                            .font(V.Font.cardTitle)
+                        Spacer()
+                        StatusPill(kind: trustPill.0, text: trustPill.1)
+                    }
+                    Text(trustExplanation)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let paired = device.paired_at, !paired.isEmpty {
+                        labelled("Paired at", paired)
+                    }
+                    if device.auth_state == "revoked" {
+                        Text("Revoked devices cannot reach this Mac. This is a trust decision, not a connection state — re-pairing is the only way back.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(V.Space.m)
+            }
+
             SectionHeader("Connection")
             Card {
                 VStack(alignment: .leading, spacing: V.Space.s) {
                     HStack {
-                        Text(stateWord).font(V.Font.cardTitle)
+                        Text("Can this Mac reach it now?")
+                            .font(V.Font.cardTitle)
                         Spacer()
-                        StatusPill(kind: pill.0, text: pill.1)
+                        StatusPill(kind: connectionPill.0, text: connectionPill.1)
                     }
-                    Text(stateExplanation)
+                    Text(connectionExplanation)
                         .font(V.Font.caption)
                         .foregroundStyle(V.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    labelled("Pairing", device.auth_state ?? "unknown")
-                    if let paired = device.paired_at, !paired.isEmpty {
-                        labelled("Paired at", paired)
-                    }
                     if let seen = device.last_seen, !seen.isEmpty {
-                        labelled("Last seen", seen)
+                        labelled("Last heard from", seen)
+                    } else {
+                        labelled("Last heard from", "never")
                     }
                     if let client = device.metadata?["gateway_client"], !client.isEmpty {
-                        labelled("Connected from", client)
+                        // The address it paired from -- a fact about the past.
+                        // Labelling it "Connected from" while the card says
+                        // Unknown reads as a live connection that contradicts
+                        // the word right above it.
+                        labelled("Last paired from", client)
                     }
-                    if device.online == true, !isGatewayReachable {
-                        // The device holds a live session, but the gateway is
-                        // down now, so it cannot actually reach this Mac. Saying
-                        // "connected" here would be the exact lie the workspace
-                        // must not tell.
+                    if device.reachability == "connected", !isGatewayReachable {
+                        // The device was heard from recently, but the gateway
+                        // is down now, so it cannot reach this Mac at all.
                         Text("The gateway is not running, so this device cannot reach this Mac right now.")
                             .font(V.Font.caption)
                             .foregroundStyle(V.warning)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(V.Space.m)
+            }
+
+            SectionHeader("Session")
+            Card {
+                VStack(alignment: .leading, spacing: V.Space.s) {
+                    HStack {
+                        Text("Can it act without pairing again?")
+                            .font(V.Font.cardTitle)
+                        Spacer()
+                        StatusPill(kind: sessionPill.0, text: sessionPill.1)
+                    }
+                    Text(sessionExplanation)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let left = device.session_seconds_left, left > 0 {
+                        labelled("Time left on it", Self.duration(left))
                     }
                 }
                 .padding(V.Space.m)
@@ -601,39 +663,103 @@ private struct DeviceDetail: View {
 
     private var isGatewayReachable: Bool { companion?.running == true }
 
-    private var pill: (StatusKind, String) {
-        if device.auth_state == "revoked" { return (.error, "Revoked") }
-        if device.auth_state == "pending" { return (.pending, "Pending") }
-        if device.online == true && isGatewayReachable { return (.connected, "Connected") }
-        if device.online == true { return (.pending, "Gateway down") }
-        if device.auth_state == "paired" { return (.idle, "Not connected") }
-        return (.idle, "Unpaired")
+    // MARK: the separate dimensions
+    //
+    // Trust, connection and session are different questions and must never be
+    // collapsed into one "online" word. This workspace used to show a
+    // "Connected" pill above a "Pairing: unpaired" line for the same device --
+    // two answers to one question, disagreeing. Each is now its own card.
+
+    /// Trust: is this device allowed to exist here? From `auth_state` only.
+    private var trustPill: (StatusKind, String) {
+        switch device.auth_state {
+        case "revoked": return (.error, "Revoked")
+        case "pending": return (.pending, "Pending")
+        case "paired":  return (.connected, "Paired")
+        case "unpaired": return (.idle, "Not paired")
+        default:        return (.idle, "Unknown")
+        }
     }
 
-    private var stateWord: String {
-        device.auth_state == "revoked" ? "Access revoked" : "Pairing"
+    private var trustExplanation: String {
+        switch device.auth_state {
+        case "revoked":
+            return "Its key is destroyed and its trust removed. This outranks any connection state."
+        case "pending":
+            return "It asked to pair and is waiting for your approval."
+        case "paired":
+            return "You approved this device. Pairing is permission to exist here — it is not a claim that the device is reachable."
+        case "unpaired":
+            return "This device has never been paired. It follows the default policy and cannot act on this Mac beyond what that allows."
+        default:
+            return "The server did not report a trust state for this device."
+        }
     }
 
-    /// The plain-language version of the pill, so the state is never carried by
-    /// a colour alone.
-    private var stateExplanation: String {
+    /// Connection: can this Mac reach it right now? From the server's
+    /// evidence-derived `connection`, never from the `online` flag.
+    private var connectionPill: (StatusKind, String) {
+        if device.auth_state == "revoked" { return (.idle, "Not applicable") }
+        switch device.reachability {
+        case "connected":   return (.connected, "Connected")
+        case "unreachable": return (.idle, "Not reachable")
+        default:            return (.idle, "Unknown")
+        }
+    }
+
+    private var connectionExplanation: String {
         if device.auth_state == "revoked" {
-            return "This device is no longer trusted. Revoked devices cannot reach this Mac."
+            return "A revoked device has no connection to show."
         }
-        if device.online == true && isGatewayReachable {
-            return "Connected now: this device has a live session and the gateway is running."
+        switch device.reachability {
+        case "connected":
+            if isGatewayReachable {
+                return "It sent an authenticated request recently, and the gateway is running."
+            }
+            return "It was heard from recently, but the gateway is not running now, so it cannot reach this Mac."
+        case "unreachable":
+            return "It has not been heard from recently. It may be switched off, off the network, or simply idle — this Mac has no evidence either way beyond the time shown."
+        default:
+            return "This Mac has never received a request from it, so it has no basis to call it connected."
         }
-        if device.online == true {
-            return "The device holds a session, but the gateway is not running."
-        }
-        if device.auth_state == "paired" {
-            return "Paired, but not connected right now. Pairing is not the same as being online."
-        }
-        return "This device has not completed pairing."
     }
 
-    private func permissionRow(_ row: APIModels.PermissionRow, scoped: Bool) -> some View {
-        HStack(spacing: V.Space.s) {
+    /// Session: is there a credential it can still use? A third question, read
+    /// from the gateway's own store rather than inferred from trust or traffic.
+    private var sessionPill: (StatusKind, String) {
+        if device.auth_state == "revoked" { return (.error, "Revoked") }
+        switch device.session_state {
+        case "valid":   return (.connected, "Active")
+        case "expired": return (.idle, "Not signed in")
+        default:        return (.idle, "Unknown")
+        }
+    }
+
+    private var sessionExplanation: String {
+        if device.auth_state == "revoked" {
+            return "Its trust is revoked, so any session it held is void. Pairing again with a new code is the only way back."
+        }
+        switch device.session_state {
+        case "valid":
+            return "The gateway holds a live session token for it, so it can talk to this Mac until that expires or it signs out."
+        case "expired":
+            return "It holds no live session: it either signed out or its token expired. Being paired is unchanged — it can redeem a new pairing code when you mint one."
+        default:
+            return "The gateway could not be asked, so this Mac cannot say whether it holds a session. This is an unknown, not a sign-out."
+        }
+    }
+
+    /// "7h 58m" — long enough that a session is not left as a raw second count.
+    static func duration(_ seconds: Int) -> String {
+        if seconds >= 3600 {
+            let h = seconds / 3600, m = (seconds % 3600) / 60
+            return m == 0 ? "\(h)h" : "\(h)h \(m)m"
+        }
+        if seconds >= 60 { return "\(seconds / 60)m" }
+        return "\(seconds)s"
+    }
+
+    private func permissionRow(_ row: APIModels.PermissionRow, scoped: Bool) -> some View {        HStack(spacing: V.Space.s) {
             Image(systemName: row.isGranted ? "checkmark.seal" : "nosign")
                 .foregroundStyle(row.isGranted ? V.success : V.danger)
                 .font(.system(size: 11))

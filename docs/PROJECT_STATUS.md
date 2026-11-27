@@ -7098,3 +7098,98 @@ restore a denial back to declared policy.
   the paired-state fix. The fix is in the code and is what a new pairing writes;
   the existing rows are stale data, not a live defect. Re-pairing, or a
   one-time correction of those two rows, would clear it.
+
+## 49. Update — 2026-11-27 (device state is four facts; the Mac's own row was unreachable)
+
+The previous entry left two things open: `EMU-EG34` and `phone_c6ea4582` still
+read `auth_state: "unpaired"`, and the Mac's own page was unreachable. Both are
+now understood; one is fixed, the other is deliberately left alone.
+
+### 49.1 A device that had never been heard from was shown as Connected
+
+Measured in the live profile: **every** device row had `last_seen = NULL` while
+paired phones carried `online = 1`. `online` is set by the gateway at redeem and
+is never cleared, and `jarvis/security/policy.py:243` refuses actions aimed at a
+device whose `online` is false — so it is the policy engine's eligibility flag
+and could not be made to expire. The Mac rendered it as "Connected".
+
+The connection word now comes from evidence: the gateway stamps `mark_seen` on
+every authenticated proxy request (`_note_activity`), and `/devices` derives
+`reachability` from the age of `last_seen` (15-minute window). The field is
+named `reachability` because `DeviceSpec.connection` already carries the
+transport list — the first attempt reused that name and silently blanked it.
+
+Proven end to end: a throwaway probe device redeemed a real code, made one
+proxied request, and its `last_seen` advanced `16:46:02 → 16:46:38`; the probe
+was then revoked and its row deleted. The owner's four rows were untouched.
+
+### 49.2 "Connected" and "paired" were still not enough: Session had no data
+
+The gateway's `_sessions` stored `(expiry, surface, client)` and never the
+device id, so nothing could honestly say whether a device held a live session.
+"Paired but signed out" and "never paired" were indistinguishable. The store now
+carries the bound device id, and `/companion/sessions` — **loopback only, ids
+and second counts only, never a token** — lets the backend's `/devices` report
+`session_state` as `valid` / `expired` / `revoked` / `unknown`. `unknown` means
+the gateway could not be asked and must not be rendered as a sign-out.
+
+The Devices detail pane now has four separate cards: **Trust** (from
+`auth_state`), **Connection** (from request evidence), **Session** (from the
+gateway's store) and **Capabilities**, plus Permissions, Activity and Danger
+Zone. No single boolean is asked to answer more than one question.
+
+### 49.3 The Mac's own row could not be selected
+
+Found by pressing the real control: "This Mac" was tagged `nil` in a
+`List(selection: String?)`, which SwiftUI treats as *not a selectable row*. The
+outline's selected row never changed when it was clicked (read back via
+`AXSelectedRows`). This predates the session's work — present since `53cc7f3`.
+
+It matters because pairing can only be started from the This Mac page
+(`/companion/pairing-code` is loopback-only), so after opening any device there
+was no way back to the only place a pairing begins. Fixed with a reserved
+`hostSelection` tag and a default selection.
+
+### 49.4 The two stale rows: the evidence says re-pair, not rewrite
+
+Both `EMU-EG34` and `phone_c6ea4582` carry `metadata` keys that only the
+gateway's `_register_device` writes (`gateway_client`, `device_name` — no other
+writer in the tree), so a redeem did happen, under a gateway build older than
+the paired-state fix.
+
+They were **not** rewritten to `paired`. `is_paired` is an authorization gate in
+both directions: `jarvis/tools/phone.py` refuses `send_to_device`,
+`ping_device` and `remove_phone` without it, and `policy.py::_trust_sensitive`
+returns True — *always confirm* — for an unpaired target. Setting these rows to
+paired would remove a mandatory confirmation from devices whose `key_ref` and
+`fingerprint` are both empty on disk. `EMU-EG34`'s single audit row
+(`2026-11-27T14:27:09`, "what is the mac connection status") proves the caller
+reached `/command` through an authenticated session; it does not prove the HMAC
+`authenticate()` path ran, and `paired_at` is empty.
+
+The honest resolution is to leave them and let them re-pair: the gateway now
+writes `auth_state="paired"`, `paired_at`, `last_seen`, `key_ref` and
+`fingerprint` on redeem.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_phone_device_identity.py` | **17 passed** (route test fails with the fix reverted, passes restored) |
+| `tests/test_companion_gateway.py` | **35 passed, 1 skipped** |
+| `test_companion_server` + `test_r87_android_companion_state` + `test_phase97_phone_mac_workflow` + `test_phase71_phone_authority_hardening` + `test_command_idempotency_route` | **52 passed, 3 skipped** |
+| `swift build -c release --package-path macos/Vantage` | exit 0 (48.65s) |
+| Python import of `jarvis.api.app` + `jarvis.companion.gateway` | ok |
+| Live UI (installed bundle, before the Session work) | sidebar Unpaired for both emulator rows; detail TRUST "Not paired", CONNECTION "Unknown", "Last heard from: never" |
+
+### Not verified
+
+- **The Session card and the This Mac selection fix were not seen on screen.**
+  The installed bundle was not replaced — the running app holds the
+  single-instance lock and the owner did not authorize a reinstall — so both are
+  source-verified and compile-verified only. The rebuilt bundle sits at
+  `macos/Vantage/Vantage.app` (provenance `53cc7f3 (dirty)`).
+- `This Mac` was also not reachable during the UI session for the same reason it
+  is fixed for: the click was issued, the selection did not move.
+- Physical Android, Wi-Fi posture, missions and a verified release candidate
+  remain untouched by this entry.

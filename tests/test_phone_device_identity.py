@@ -265,9 +265,216 @@ def test_devices_route_reloads_devices_written_by_another_process(monkeypatch):
     assert row["online"] is True
 
 
+# ---------------------------------------------------------------------------
+# "Connected" is evidence, not a flag
+# ---------------------------------------------------------------------------
+def test_a_device_never_heard_from_is_not_connected():
+    """`online: true` with no `last_seen` must not read as Connected.
+
+    Measured 2026-11-27 in the live profile: every device row had
+    `last_seen = NULL`, while phones that had paired showed `online = 1` --
+    because the gateway sets `online` at redeem and never clears it. The Mac
+    rendered that as "Connected", so it claimed a live session with a phone it
+    had never heard from since pairing.
+
+    `online` is the policy engine's eligibility flag and must stay as it is;
+    the connection word has to come from evidence instead.
+    """
+    from jarvis.api.app import _connection_from_evidence
+
+    assert _connection_from_evidence(None) == "unknown", (
+        "a device with no recorded activity was reported as reachable")
+
+
+def test_a_device_heard_from_just_now_is_connected():
+    from datetime import datetime, timezone
+
+    from jarvis.api.app import _connection_from_evidence
+
+    assert _connection_from_evidence(datetime.now(timezone.utc)) == "connected"
+
+
+def test_a_device_heard_from_long_ago_is_unreachable():
+    """Age, not the flag, decides. A week-old `online: true` is not a session."""
+    from datetime import datetime, timedelta, timezone
+
+    from jarvis.api.app import DEVICE_CONNECTION_WINDOW, _connection_from_evidence
+
+    stale = datetime.now(timezone.utc) - timedelta(
+        seconds=DEVICE_CONNECTION_WINDOW + 60)
+    assert _connection_from_evidence(stale) == "unreachable"
+
+
+def test_the_devices_route_reports_connection_from_evidence(monkeypatch):
+    """The route actually carries the derived state to the client.
+
+    The three tests above would pass even if `/devices` never called the
+    helper, so this one pins the wiring: a paired device with no activity is
+    `connection: "unknown"`, and one seen a second ago is `"connected"`.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi.testclient import TestClient
+
+    from jarvis.api.app import app, get_core
+    from jarvis.config import get_settings
+    from jarvis.core.models import DeviceSpec
+    from jarvis.registry.devices import DeviceRegistry
+
+    monkeypatch.setattr(
+        get_settings(), "companion_port", _free_port(), raising=False)
+
+    with TestClient(app) as client:
+        from tests.conftest import AUTH_HEADERS
+        headers = {**AUTH_HEADERS, "Host": "127.0.0.1"}
+
+        writer = DeviceRegistry()
+        writer.register(DeviceSpec(
+            device_id="phone_never_seen", type="android", platform="android",
+            online=True, auth_state="paired",
+        ))
+        writer.register(DeviceSpec(
+            device_id="phone_just_now", type="android", platform="android",
+            online=True, auth_state="paired",
+            last_seen=datetime.now(timezone.utc),
+        ))
+        writer.register(DeviceSpec(
+            device_id="phone_revoked_one", type="android", platform="android",
+            online=False, auth_state="revoked",
+            last_seen=datetime.now(timezone.utc) - timedelta(days=7),
+        ))
+        assert "phone_never_seen" not in get_core().devices._cache
+
+        rows = client.get("/devices", headers=headers).json()
+
+    by_id = {r["device_id"]: r for r in rows}
+    assert by_id["phone_never_seen"]["reachability"] == "unknown", (
+        "a phone that has never been heard from was shown as connected")
+    assert by_id["phone_never_seen"]["online"] is True, (
+        "the eligibility flag the policy engine reads must not be rewritten "
+        "to fix a presentation bug")
+    assert by_id["phone_just_now"]["reachability"] == "connected"
+    assert by_id["phone_revoked_one"]["reachability"] == "revoked", (
+        "revocation is a trust fact and outranks any activity evidence")
+
+
+def test_the_gateway_stamps_activity_on_authenticated_requests():
+    """Real traffic is what makes `last_seen` mean anything.
+
+    Nothing called `mark_seen` on inbound phone requests, so the evidence
+    could never exist. The gateway is the one place that sees them.
+    """
+    source = (REPO / "jarvis" / "companion" / "gateway.py").read_text(
+        encoding="utf-8")
+    proxy = source[source.find("async def proxy("):]
+    assert "_note_activity(" in proxy, (
+        "the proxy never records that the device was heard from, so last_seen "
+        "stays null and every device is unknown forever"
+    )
+
+
 def _free_port() -> int:
     """An unused loopback port, so the app's lifespan never binds the real one."""
     import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# ---------------------------------------------------------------------------
+# Session is a fourth question, not a synonym for paired or connected
+# ---------------------------------------------------------------------------
+def test_a_redeemed_session_is_bound_to_the_device(backend):
+    """The session store has to remember which device the token belongs to.
+
+    It stored `(expiry, surface, client)` only. A session and a device are
+    different facts -- "paired but signed out" and "never paired" are not the
+    same state -- so the Devices screen could not have told them apart no
+    matter what it computed from `last_seen`.
+    """
+    from jarvis.companion.gateway import device_has_session
+
+    client = backend
+    code = client.post("/companion/pairing-code").json()["code"]
+    response = client.post("/companion/pairing-redeem", json={
+        "code": code, "device_id": "phone_sess01", "device_name": "Session Probe",
+    })
+    assert response.status_code == 200, response.text
+
+    left = device_has_session("phone_sess01")
+    assert left is not None, "the redeemed session was not bound to its device"
+    assert 0 < left <= 8 * 60 * 60
+    assert device_has_session("phone_other") is None, (
+        "a device with no session must not read as having one")
+
+
+def test_the_loopback_sessions_route_reports_ids_and_no_tokens(backend):
+    """The backend may ask who is signed in -- and must never be handed a token."""
+    client = backend
+    code = client.post("/companion/pairing-code").json()["code"]
+    client.post("/companion/pairing-redeem", json={
+        "code": code, "device_id": "phone_sess02",
+    })
+
+    body = client.get("/companion/sessions").json()
+    assert body["sessions"]["phone_sess02"] > 0
+    # `counting` is every live session in this process, not just this test's:
+    # the store is module-level, so the earlier tests' sessions are still open.
+    # What must hold is that it agrees with the map it accompanies.
+    assert body["counting"] == len(body["sessions"])
+    # The response carries ids and second counts only. A token would let anyone
+    # who can read this route act as the device.
+    assert "phone_sess02" in body["sessions"]
+    for value in body["sessions"].values():
+        assert isinstance(value, int), "the route leaked something other than a count"
+    assert "session_token" not in body
+
+
+def test_session_state_is_separate_from_trust_and_reachability():
+    """The three words come from three different sources, and never converge.
+
+    A revoked device has no session regardless of what the gateway says; a
+    device the gateway was never asked about is *unknown*, not expired -- the
+    difference between "signed out" and "we did not look" is the whole point.
+    """
+    from jarvis.api.app import _session_state
+    from jarvis.core.models import DeviceSpec
+
+    paired = DeviceSpec(device_id="d1", type="android", auth_state="paired")
+    revoked = DeviceSpec(device_id="d2", type="android", auth_state="revoked")
+
+    assert _session_state(paired, {"d1": 60}) == "valid"
+    assert _session_state(paired, {}) == "expired"
+    assert _session_state(paired, None) == "unknown", (
+        "an unanswered question was reported as a sign-out")
+    assert _session_state(revoked, {"d2": 60}) == "revoked", (
+        "revocation outranks a session the gateway still holds")
+
+
+def test_the_devices_route_carries_the_session_state(monkeypatch):
+    """The route must send it to the client, or the card has nothing to show."""
+    from fastapi.testclient import TestClient
+
+    from jarvis.api.app import app, get_core
+    from jarvis.config import get_settings
+    from jarvis.core.models import DeviceSpec
+    from jarvis.registry.devices import DeviceRegistry
+
+    monkeypatch.setattr(
+        get_settings(), "companion_port", _free_port(), raising=False)
+
+    with TestClient(app) as client:
+        from tests.conftest import AUTH_HEADERS
+        headers = {**AUTH_HEADERS, "Host": "127.0.0.1"}
+        writer = DeviceRegistry()
+        writer.register(DeviceSpec(
+            device_id="phone_session_row", type="android", platform="android",
+            online=True, auth_state="paired",
+        ))
+        rows = client.get("/devices", headers=headers).json()
+
+    row = next(r for r in rows if r["device_id"] == "phone_session_row")
+    # No gateway is listening on the test's free port, so the honest answer is
+    # "could not ask" -- never "expired".
+    assert row["session_state"] == "unknown"
+    assert "session_seconds_left" in row

@@ -275,9 +275,10 @@ def test_redeem_with_missing_code_field(backend) -> None:
 def test_expired_session_is_rejected(backend) -> None:
     client, _ = backend
     token = _valid_session(client)
-    # Force the stored session past its expiry.
-    exp, surface, info = gw._sessions[token]
-    gw._sessions[token] = (time.monotonic() - 1, surface, info)
+    # Force the stored session past its expiry, keeping every other field
+    # (surface, client, bound device id) as it was.
+    entry = gw._sessions[token]
+    gw._sessions[token] = (time.monotonic() - 1, *entry[1:])
     resp = client.get("/devices", headers=AUTH(token))
     assert resp.status_code == 401
 
@@ -285,8 +286,8 @@ def test_expired_session_is_rejected(backend) -> None:
 def test_expired_sessions_are_pruned_on_validation(backend) -> None:
     client, _ = backend
     token = _valid_session(client)
-    exp, surface, info = gw._sessions[token]
-    gw._sessions[token] = (time.monotonic() - 1, surface, info)
+    entry = gw._sessions[token]
+    gw._sessions[token] = (time.monotonic() - 1, *entry[1:])
     assert gw.validate_session(token) is None
     assert token not in gw._sessions  # removed, not left to linger
 

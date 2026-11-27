@@ -1345,6 +1345,9 @@ async def devices(_: None = Protected) -> List[Dict[str, Any]]:
     # state the Devices workspace must never show.
     registry = get_core().devices
     registry.refresh()
+    # Asked once for the whole list, not once per row: the gateway is a single
+    # loopback call and a per-device request would multiply the latency.
+    sessions = _live_gateway_sessions()
     rows = []
     for device in registry.all():
         row = device.model_dump()
@@ -1352,8 +1355,126 @@ async def devices(_: None = Protected) -> List[Dict[str, Any]]:
         # way to know what machine it is talking to. Say so, instead of letting the page
         # guess from a device id it would have to invent.
         row["is_host"] = device.device_id == HOST_DEVICE_ID
+        # What the Mac can actually prove about this device, kept apart from
+        # `online`.
+        #
+        # `online` is an eligibility flag the policy engine reads: it is set
+        # when a device is trusted and the engine refuses actions aimed at a
+        # device that lacks it. It is NOT liveness -- it is set once at pairing
+        # and never cleared, so a phone that paired last week and has not been
+        # seen since still reads `online: true`. Presenting that as
+        # "Connected" is the exact lie the Devices workspace must not tell.
+        #
+        # `last_seen` is the real evidence: the gateway stamps it on every
+        # authenticated request. The client derives connection state from its
+        # age, so this route only has to report the evidence as it stands.
+        #
+        # Named `reachability`, not `connection`: `DeviceSpec.connection`
+        # already carries the device's transport list (mqtt, obd2, ...), and
+        # overwriting it would have silently blanked real data.
+        if device.auth_state == "revoked":
+            row["reachability"] = "revoked"
+        else:
+            row["reachability"] = _connection_from_evidence(device.last_seen)
+        # A fourth, separate question: is there a live credential right now?
+        # "paired" does not mean "signed in", and "heard from an hour ago" does
+        # not mean "signed out". Both halves of that are visible above, and
+        # neither answers this one.
+        row["session_state"] = _session_state(device, sessions)
+        row["session_seconds_left"] = (sessions or {}).get(device.device_id)
         rows.append(row)
     return rows
+
+
+#: How long after the last authenticated request a device still counts as
+#: reachable. The Android client has no heartbeat -- it speaks only when the
+#: user acts -- so this is deliberately generous: calling a phone "unreachable"
+#: because nobody has pressed a button in a couple of minutes would be a
+#: different lie from the one being fixed.
+DEVICE_CONNECTION_WINDOW = 15 * 60  # seconds
+
+
+def _connection_from_evidence(last_seen) -> str:
+    """Connected / Unreachable / Unknown, from the only evidence there is.
+
+    Never returns "Connected" without a recent ``last_seen``: the whole point
+    is that the word has to be earned by a request the Mac actually received.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if last_seen is None:
+        return "unknown"
+    if isinstance(last_seen, str):
+        try:
+            last_seen = datetime.fromisoformat(last_seen)
+        except ValueError:
+            return "unknown"
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - last_seen <= timedelta(
+            seconds=DEVICE_CONNECTION_WINDOW):
+        return "connected"
+    return "unreachable"
+
+
+def _live_gateway_sessions(timeout: float = 1.5) -> Optional[Dict[str, int]]:
+    """Which devices hold a live gateway session, asked of the gateway itself.
+
+    Session state cannot be derived from this process's data. The gateway mints
+    session tokens into an in-memory store in its own process, and deletes them
+    on sign-out and expiry; nothing about that is written to the device table.
+    So a device whose trust is "paired" and whose last request was an hour ago
+    might still hold a perfectly valid 8-hour session -- or might have signed
+    out. Guessing from `last_seen` would answer the wrong question.
+
+    Returns ``{device_id: seconds_remaining}``, or None when the gateway cannot
+    be asked (not running, older build without the route, timed out). None means
+    "cannot know", which the caller must render as Unknown -- not as Expired.
+
+    Loopback only, short timeout, and never raises: this feeds a display, and a
+    slow gateway must not slow the Devices list.
+    """
+    import httpx
+
+    from ..config import get_settings
+    settings = get_settings()
+    if not settings.companion_port:
+        return None
+    try:
+        resp = httpx.get(
+            f"http://127.0.0.1:{settings.companion_port}/companion/sessions",
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None
+        body = resp.json()
+    except Exception:  # noqa: BLE001 - unreachable gateway is a known state
+        return None
+    sessions = body.get("sessions") if isinstance(body, dict) else None
+    if not isinstance(sessions, dict):
+        return None
+    out: Dict[str, int] = {}
+    for device_id, seconds in sessions.items():
+        try:
+            out[str(device_id)] = int(seconds)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _session_state(device, sessions: Optional[Dict[str, int]]) -> str:
+    """The device's session, kept apart from its trust and its reachability.
+
+    "valid"      -- the gateway holds a live session token for this device
+    "expired"    -- the gateway is reachable and holds none for it
+    "revoked"    -- the device's trust was revoked; any session it had is void
+    "unknown"    -- the gateway could not be asked
+    """
+    if device.auth_state == "revoked":
+        return "revoked"
+    if sessions is None:
+        return "unknown"
+    return "valid" if device.device_id in sessions else "expired"
 
 
 @app.get("/permissions")

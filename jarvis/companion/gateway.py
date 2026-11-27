@@ -79,8 +79,15 @@ PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/",)
 # ---------------------------------------------------------------------------
 #: pairing_code -> (expires_at, surface)
 _pairing_codes: Dict[str, Tuple[float, str]] = {}
-#: session_token -> (expires_at, surface, client_info)
-_sessions: Dict[str, Tuple[float, str, str]] = {}
+#: session_token -> (expires_at, surface, client_info, device_id)
+#
+# The device id is kept because a session and a device are different facts and
+# the Mac has to be able to show both: "_no_ live session" is not the same as
+# "no such device", and "paired but its session expired" is not the same as
+# "never paired". Without this field the backend could only guess a session
+# state from `last_seen`, which is evidence of past traffic, not of a live
+# credential.
+_sessions: Dict[str, Tuple[float, str, str, str]] = {}
 
 SESSION_CAP = 500
 BOOTSTRAP_CAP = 20
@@ -151,16 +158,42 @@ def consume_pairing_code(code: str) -> Optional[str]:
     return surface
 
 
-def create_session(surface: str, client: str = "unknown") -> str:
-    """Issue a gateway session token."""
+def create_session(surface: str, client: str = "unknown",
+                   device_id: str = "") -> str:
+    """Issue a gateway session token, bound to the device that redeemed it."""
     _capped_cleanup(_sessions, SESSION_CAP)
     token = new_id("CMP")
     expires = time.monotonic() + SESSION_TTL_SECONDS
-    _sessions[token] = (expires, surface, client)
+    _sessions[token] = (expires, surface, client, device_id)
     log.info("companion session created", extra_fields={
         "surface": surface, "ttl": SESSION_TTL_SECONDS,
+        "device_id": device_id or None,
     })
     return token
+
+
+def device_has_session(device_id: str) -> Optional[int]:
+    """Seconds left on this device's live session, or None if it has none.
+
+    Several sessions can be open for one device (a phone that pairs, signs out
+    and pairs again), so the longest-lived one is the answer: the device is not
+    signed out while any of its sessions is still valid.
+
+    This reads the gateway's own credential store. It is only meaningful inside
+    the gateway process -- the backend keeps sessions in a different store and
+    must not pretend to know about these.
+    """
+    if not device_id:
+        return None
+    _capped_cleanup(_sessions, SESSION_CAP)
+    now = time.monotonic()
+    remaining: list = []
+    for expires, _surface, _client, bound in _sessions.values():
+        if bound and bound == device_id and expires > now:
+            remaining.append(expires - now)
+    if not remaining:
+        return None
+    return int(max(remaining))
 
 
 def _register_device(device_id: str, device_name: str, client: str) -> None:
@@ -209,13 +242,41 @@ def _register_device(device_id: str, device_name: str, client: str) -> None:
     log.info("companion device registered", extra_fields={"device_id": device_id})
 
 
+def _note_activity(device_id: str) -> None:
+    """Record that this device was heard from, now.
+
+    The registry's ``online`` flag is set once when a phone redeems its pairing
+    code and is never cleared, so it says "this device is trusted to be acted
+    on" -- not "this device is here right now". A row with
+    ``online: true, last_seen: null`` is the giveaway: the Mac showed it as
+    Connected having never once heard from it since pairing. Measured
+    2026-11-27: every row in the live profile had ``last_seen = NULL``.
+
+    The gateway is where real traffic arrives, so this is the only place that
+    can honestly answer "when did we last hear from it". It runs in its own
+    process, so it writes through its own registry instance straight to the
+    shared table rather than touching this process's cache.
+
+    Never raises: a bookkeeping write must not refuse the command the phone is
+    making.
+    """
+    if not device_id:
+        return
+    try:
+        from ..registry.devices import get_device_registry
+        get_device_registry().mark_seen(device_id)
+    except Exception as exc:  # noqa: BLE001 - liveness is not worth a failed request
+        log.warning("could not record device activity",
+                    extra_fields={"device_id": device_id, "error": str(exc)})
+
+
 def validate_session(token: str) -> Optional[str]:
     """Check a gateway session token. Returns surface or None."""
     _capped_cleanup(_sessions, SESSION_CAP)
     entry = _sessions.get(token)
     if entry is None:
         return None
-    expires, surface, _ = entry
+    expires, surface, _client, _device = entry
     if time.monotonic() > expires:
         del _sessions[token]
         return None
@@ -290,7 +351,6 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Invalid or expired pairing code")
 
         client = request.client.host if request.client else "unknown"
-        token = create_session(surface, client)
 
         # The device id the phone calls itself. Redeeming the code is where the
         # phone's identity is established, so this is where the backend should
@@ -301,6 +361,9 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         if isinstance(body, dict):
             device_id = str(body.get("device_id") or "").strip()
             device_name = str(body.get("device_name") or "").strip()
+
+        token = create_session(surface, client, device_id)
+
         if device_id:
             _register_device(device_id, device_name, client)
 
@@ -309,6 +372,32 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             "surface": surface,
             "expires_in": SESSION_TTL_SECONDS,
         }
+
+    # -- Loopback-only: which devices hold a live session right now --------
+    # The Devices screen runs in the backend process, which keeps its own
+    # session store and therefore cannot see this one. A device's session state
+    # is a different fact from its trust and its reachability, so it is asked
+    # for rather than inferred. Loopback-only for the same reason code issuance
+    # is: it is the owner's own panel asking, and no remote peer has any use for
+    # a list of live session ids. It reports *ids and seconds left*, never a
+    # token.
+    @app.get("/companion/sessions")
+    async def live_sessions(request: Request):
+        peer = request.client.host if request.client else ""
+        if not _is_local_peer(peer):
+            raise HTTPException(
+                status_code=403,
+                detail="Session state may only be read from the Mac itself.",
+            )
+        now = time.monotonic()
+        out: Dict[str, int] = {}
+        for expires, _surface, _client, bound in list(_sessions.values()):
+            if not bound or expires <= now:
+                continue
+            left = int(expires - now)
+            if out.get(bound, -1) < left:
+                out[bound] = left
+        return {"sessions": out, "counting": len(out)}
 
     # -- Health check (no auth needed) ----------------------------------
     @app.get("/companion/health")
@@ -378,6 +467,11 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # Preserve the Android's device identity for audit trails
         if request.headers.get("X-Vantage-Device-Id"):
             headers["X-Vantage-Device-Id"] = request.headers["X-Vantage-Device-Id"]
+            # A request that reached here carried a valid session *and* named
+            # its device: that is the evidence the Mac's Devices panel needs
+            # to show it as connected right now, rather than trusting a flag
+            # set at pairing time.
+            _note_activity(request.headers["X-Vantage-Device-Id"])
         # The surface this session belongs to.
         #
         # The gateway replaces the session token with the master token, so the
