@@ -6869,3 +6869,51 @@ navigation 13/13, recovery 30/30, production untouched throughout.
    not a regression from this work, and was left alone.
 3. The installed bundle reports `revision: null` through `/health/identity`
    (`fingerprint 0.2.0@unknown`); provenance is correct on disk. Pre-existing.
+
+## 46. E12 release readiness — closed 2026-11-27
+
+`E12-release` was the last unblocked task in the queue. Its actual blocker was
+*"installed-app replacement is a user action"* — which §45 satisfied, so the
+task could be completed rather than deferred.
+
+### What was produced
+
+| Artifact | Value |
+|---|---|
+| DMG | `dist/Vantage-0.2.0.dmg`, 99 MB, signed and verified |
+| bundled app | `com.jarvisforge.vantage`, version 0.2.0 |
+| provenance | `revision=3e23836`, now present on the DMG path |
+| installed app | `/Applications/Vantage.app`, revision `2d938d4` |
+
+The DMG's Swift binary is a separate clean release build (`715e0ff…`) from the
+installed bundle (`36d6db2…`); they differ because each is its own signed
+release build, and `strings` confirms the DMG binary carries every repair
+(`verify-navigation`, `CONNECT_REFUSED`, `explicitReconnect`, `sceneAppearing`,
+and both harness guards).
+
+### A real release defect found and fixed
+
+**The DMG shipped a bundle with no `BUILD_PROVENANCE.txt`.** Two build paths
+produce this bundle — `scripts/build_native_bundle.py` (stamped provenance) and
+`macos/Vantage/assemble_app.sh`, which the DMG actually uses (did not). The
+one artifact a person installs was the one that could not be traced to a
+commit. Fixed in `9e4d62e`; both paths now stamp `version=`, `revision=` and
+`working_tree=`, and two tests pin it.
+
+### Verification
+
+`tests/test_r106_dmg_ships_either_artifact.py tests/test_release_pipeline.py`
+→ **11 passed** (6 existing + 5 after adding the two provenance tests; the DMG
+test file ran 5 passed on its own).
+
+### Queue state
+
+102 tasks: **98 completed**, 4 blocked, 0 pending. Every remaining task needs an
+owner decision or hardware that is not here:
+
+- `R6.4-capability-registry-gate-or-delete` — wire the capability registry as a
+  live gate (which would refuse a working provider) **or** delete the module.
+- `R6.4c-email-organize-operations` — implement a real gated IMAP/Maildir
+  archive operation **or** keep the honest "not supported" reply.
+- `R7-android-companion` — needs a device or emulator; none is present.
+- `V15-desktop-automation` — P0 desktop automation, measured end to end.
