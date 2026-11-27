@@ -57,7 +57,12 @@ struct VantageApp: App {
     var body: some Scene {
         WindowGroup(id: Self.mainWindowID) {
             ContentView()
-                .frame(minWidth: 800, minHeight: 520)
+                // 880, not 800: the Devices page's own minimums are the app
+                // sidebar's 200 + its list's 300 + its detail's 380, so a 800
+                // window floor makes SwiftUI compress the sidebar below its
+                // declared floor and clip its leading edge. Measured on screen
+                // at 860 (clipped) and 880 (clean).
+                .frame(minWidth: 880, minHeight: 520)
                 // Report the hosting NSWindow to `MainWindowRegistry` so a Dock
                 // click can bring the same window back after it is closed. Zero
                 // size, no interaction: it only names the window.
