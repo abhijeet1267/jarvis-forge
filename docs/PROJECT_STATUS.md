@@ -7463,3 +7463,63 @@ could run.
   session: a full-screen capture came back entirely black, AX reported 0
   windows and System Events returned `Invalid index (-1719)`. Per the brief, UI
   acceptance waits for the Mac to be unlocked; the lock was not worked around.
+
+## 53. Capability presets without a grant backdoor (2026-11-28)
+
+### Gap
+
+Brief §5 separates *authorization* (may a device use a capability at all) from
+*confirmation* (must an action be approved before running) and asks for four
+presets: Observer, Assistant, Operator, Custom. Grepping `jarvis/permissions/`
+and `jarvis/security/` found none of the four anywhere.
+
+### Design
+
+[`jarvis/security/presets.py`](jarvis/security/presets.py) derives each preset
+from the registry's own `RiskLevel` (`core.tools.all()`), never a hand-written
+tool list that drifts as tools are added:
+
+| Preset | Ceiling | Effect |
+|---|---|---|
+| `observer` | `READ` | Denies everything above read |
+| `assistant` | `EXTERNAL` | Adds low-risk and external writes |
+| `operator` | `DESTRUCTIVE` | Adds destructive actions; `PHYSICAL` stays out of reach |
+| `custom` | none | No preset in force; individual denials speak |
+
+Three properties are enforced rather than hoped for:
+
+1. **Denials only, never grants.** A preset writes rows through
+   `PolicyStore.revoke`. Writing `granted=1` would downgrade every `CONFIRM`-tier
+   reversible tool in that tier to `EXECUTE`, handing out unattended execution
+   the user never offered — the exact hole `/permissions/{tool}/restore` avoids.
+2. **Existing denials survive.** Moving from `observer` to `operator` does not
+   delete earlier denials; lifting one remains `restore`'s job, one capability
+   at a time.
+3. **The emergency stop stays reachable.** Testing caught a real bug before it
+   landed: `emergency_stop` is `RiskLevel.PHYSICAL`, so a naive risk ceiling
+   denied the safety door on every device at once — the very action
+   `permission_revoke` refuses with HTTP 409. Added `PRESET_EXEMPT`.
+
+### Routes and verification
+
+- `GET /permissions/presets` — live descriptions and counts from `core.tools.all()`
+- `POST /permissions/presets/{preset}` — optional `{"device": ...}` scope;
+  unknown preset returns `400` with no writes; recorded under
+  `action_logs` (`intent='permission.preset'`)
+
+| Suite | Result |
+|---|---|
+| `tests/test_capability_presets.py` | **12 passed**, exit 0 |
+| `tests/test_phase54_the_two_safety_doors.py` + `tests/test_policy.py` | **54 passed**, exit 0 |
+
+Status: **implemented, not accepted.** The API and enforcement are verified,
+but there is no Mac or web UI picker yet (`R9.1-capability-presets`).
+
+### Gateway trust boundary (§6)
+
+Reviewed all five routes and the proxy in `jarvis/companion/gateway.py`:
+`/companion/pairing-code` and `/companion/sessions` are loopback-only (`403`
+otherwise); `/companion/health` carries only public TLS-pinning metadata;
+`/companion/session` requires `X-JARVIS-Token`; the proxy validates the token,
+enforces `PHONE_ALLOWED` before forwarding, and swaps in the master token. No
+live gap found; nothing changed to manufacture churn (`R9.2-gateway-boundary-review`).

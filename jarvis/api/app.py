@@ -47,6 +47,7 @@ from ..security.providers import (
     KeychainStorage,
 )
 from ..security.privacy import PrivacyManager, describe_privacy
+from ..security import presets as capability_presets
 from ..permissions import describe_permissions
 from ..devices.pairing import HostDeviceError, PairingManager
 from ..registry.devices import HOST_DEVICE_ID
@@ -3944,6 +3945,66 @@ async def permission_restore(
             "standing_grant": core.policy.is_granted(canonical),
         },
     }
+
+
+@app.get("/permissions/presets")
+async def permission_presets(_: None = Protected) -> List[Dict[str, Any]]:
+    """The presets and what each would deny, read from the live tool registry.
+
+    Deliberately a description of `RiskLevel` ceilings rather than a list of tool
+    names: the registry is the thing that knows which tools exist and how risky
+    each is, and a second copy of that list here would drift out of step with it
+    without anything failing.
+    """
+    core = get_core()
+    specs = core.tools.all()
+    return [capability_presets.describe(name, specs)
+            for name in capability_presets.PRESET_ORDER]
+
+
+class PresetBody(BaseModel):
+    """A preset is applied to one device when named, and to all of them otherwise.
+
+    Both are refusals rather than defaults the server picks silently: which
+    devices a preset governs is the user's decision, and a wrong default here
+    either over-reaches or leaves a device ungoverned.
+    """
+    device: Optional[str] = None
+
+
+@app.post("/permissions/presets/{preset}")
+async def permission_preset_apply(
+    preset: str, body: PresetBody = PresetBody(), _: None = Protected
+) -> Dict[str, Any]:
+    """Apply a capability preset by writing denials through the policy store.
+
+    Authorization, not confirmation. A preset says which capabilities may run at
+    all; whether a given action must be approved still comes from the risk
+    classifier and the autonomy dial, neither of which this touches.
+
+    It writes denials and never grants, because a grant row downgrades a
+    CONFIRM-tier reversible tool to EXECUTE -- the hole `restore` exists to
+    avoid. It also never lifts an existing denial: moving a device to a
+    permissive preset does not retract a decision the user made by hand.
+    """
+    core = get_core()
+    try:
+        result = capability_presets.apply(
+            core.policy, preset, core.tools.all(), device=body.device)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    core.audit.record(
+        intent="permission.preset", tool="apply_preset", target=result["preset"],
+        risk="high", confirmation=False, result="success",
+        detail={
+            "device": body.device,
+            "denied_count": result["denied_count"],
+            "already_denied": len(result["already_denied"]),
+            "granted_anything": False,
+        },
+    )
+    return result
 
 
 @app.post("/devices/{device_id}/endpoint")

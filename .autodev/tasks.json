@@ -2650,6 +2650,61 @@
       ],
       "attempts": 1,
       "max_attempts": 3
+    },
+    "R9.1-capability-presets": {
+      "title": "Capability authorization is separate from confirmation, with named presets",
+      "status": "implemented_not_accepted",
+      "priority": 8,
+      "acceptance": [
+        "Authorization (may this capability run at all) is a distinct control from confirmation (must this action be approved).",
+        "Observer / Assistant / Operator / Custom exist and are derived from the tool registry, not a hand-written list.",
+        "Applying a preset never writes a standing grant.",
+        "No preset can deny the emergency stop.",
+        "Widening a preset does not silently lift a denial the user made by hand."
+      ],
+      "blockers": [
+        "No SwiftUI surface yet: presets are reachable by HTTP but no Mac control calls them.",
+        "Screen locked, so no UI verification possible."
+      ],
+      "files": [
+        "jarvis/security/presets.py",
+        "jarvis/api/app.py",
+        "tests/test_capability_presets.py"
+      ],
+      "evidence": [
+        "Gap confirmed: no Observer/Assistant/Operator/Custom existed anywhere under jarvis/permissions or jarvis/security; grepping for the four names returned nothing.",
+        "Design: presets are risk ceilings over ToolSpec.risk (RiskLevel IntEnum READ<LOW<EXTERNAL<DESTRUCTIVE<PHYSICAL) read from core.tools.all(), so a newly registered tool is classified without anyone editing a list.",
+        "Applied as DENIALS through PolicyStore.revoke, never as grants, because a granted row downgrades CONFIRM-tier reversible tools to EXECUTE (the exact hole /permissions/{tool}/restore documents and avoids).",
+        "DEFECT FOUND AND FIXED DURING TESTING: emergency_stop is RiskLevel.PHYSICAL, so a plain ceiling would have had every preset deny the safety door on every device at once -- the thing permission_revoke already refuses per device with HTTP 409. Added PRESET_EXEMPT; verified by test_no_preset_ever_denies_the_emergency_stop.",
+        "Tests: tests/test_capability_presets.py -> 12 passed, exit 0. Covers escalation order, registry-derived counts, PHYSICAL unreachable, no grants written, engine actually BLOCKs a denied tool, hand-made denial survives widening, device scoping, unknown preset 400 with no writes, audit record, and idempotent re-application.",
+        "Regression: tests/test_phase54_the_two_safety_doors.py + tests/test_policy.py -> 54 passed, exit 0.",
+        "Routes: GET /permissions/presets and POST /permissions/presets/{preset} register and respond; verified by route listing and by the test client.",
+        "NOT DONE: no UI. The brief asks for presets the user can pick; today they are an API. PROJECT_STATUS records this as implemented-not-accepted."
+      ],
+      "attempts": 1,
+      "max_attempts": 3
+    },
+    "R9.2-gateway-boundary-review": {
+      "title": "Gateway trust boundary reviewed: no live gap found",
+      "status": "completed",
+      "priority": 5,
+      "acceptance": [
+        "Every gateway route's exposure is known and justified.",
+        "Code issuance and session enumeration are loopback-only.",
+        "The proxy enforces the phone allowlist before reaching the backend."
+      ],
+      "blockers": [],
+      "files": [
+        "jarvis/companion/gateway.py"
+      ],
+      "evidence": [
+        "Enumerated all five routes: POST /companion/pairing-code (loopback-only, 403 otherwise), POST /companion/pairing-redeem (public by design, consumes a single-use code), GET /companion/sessions (loopback-only), GET /companion/health (public: status, cert fingerprint, port -- the fingerprint is public by design, it is what the phone pins), DELETE /companion/session (requires a valid X-JARVIS-Token), and the catch-all proxy.",
+        "Proxy order verified: session token validated -> non-phone paths rejected with 403 BEFORE the backend is reached -> forward with the master token. The allowlist is enforced at the gateway as well as the backend, as CLAUDE.md requires.",
+        "revoke_session pops by exact token; validate_session checks expiry and evicts. Tokens are new_id('CMP') generated, so the dict lookup keys on a high-entropy secret.",
+        "No change made: nothing here is a live gap, and inventing a hardening change without a threat it closes would be churn. Recorded so a later session does not re-open it blindly."
+      ],
+      "attempts": 1,
+      "max_attempts": 2
     }
   }
 }
