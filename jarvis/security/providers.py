@@ -212,20 +212,78 @@ class CapabilityRegistry:
                           required_capabilities: List[CapabilityType]) -> bool:
         """Check if a provider/model can handle all required capabilities.
 
-        Conservative by design and **not** wired as a request gate: this reads
-        only the *declared* profiles (``DEFAULT_CAPABILITIES`` plus anything
-        explicitly ``update_model_capabilities``-ed). A provider that is
-        genuinely serving traffic may have no declared profile here, so this
-        can report a working model as unable to chat -- which is why a gate
-        built on it would refuse real requests, and why the live path never
-        consults it for that. Real, observed capability evidence is reported
-        separately by :meth:`capability_report`, from the route-health ledger
-        that records every actual completion.
+        Evidence-aware since the repair recorded in this module's own history:
+        a capability is granted when it is *declared* (``DEFAULT_CAPABILITIES``
+        plus ``update_model_capabilities``) **or**, for ``TEXT`` only, when the
+        route-health ledger holds a real completion for this provider/model.
+
+        The earlier version read declarations alone, so a provider genuinely
+        serving traffic with no hand-written profile was reported unable to
+        chat. That is why it stayed out of the live path. Now the live evidence
+        counts, and anything that cannot be evidenced still returns ``False``
+        rather than being assumed -- absence of evidence is not capability.
+
+        This answers capability. It does not answer permission, authorization or
+        safety, which remain enforced by the permission engine, and it does not
+        infer non-text capabilities from a text success.
         """
         for cap in required_capabilities:
             if not self.supports_capability(provider_id, model, cap):
-                return False
+                # Not declared. Before refusing, ask whether the runtime has
+                # *evidence* this model can do it. A completion recorded in the
+                # route-health ledger is exactly that for TEXT: the model
+                # answered a text request, observed, not claimed. This is the
+                # defect this method carried -- "no static profile" was treated
+                # as "cannot", so a provider serving traffic right now (9router)
+                # was judged incapable and a gate built on it would have refused
+                # every real request.
+                #
+                # Deliberately limited to TEXT. A successful completion proves a
+                # text request worked; it says nothing about vision or tool
+                # calling, and inferring those from a single answer is the
+                # "name in a registry means it can do it" error this subsystem
+                # exists to prevent. Permissions, authorization and genuine
+                # refusals remain the caller's to enforce -- this answers
+                # capability only.
+                if cap is not CapabilityType.TEXT or not self._observed_text(provider_id, model):
+                    return False
         return True
+
+    def _observed_text(self, provider_id: str, model: str) -> bool:
+        """Whether TEXT is evidenced for this provider/model.
+
+        Two sources, because the runtime holds the evidence in two places:
+
+        1. The route-health ledger — a recorded completion. It is *in-process*,
+           so it answers only within the process that made the call (the gateway),
+           but when it is present it is the strongest evidence there is.
+        2. The provider catalogue — the durable declaration of which provider
+           types serve which capability, derived from the configured provider
+           list. The API process can always read this, which is what lets the
+           gate answer for the provider actually configured on this machine
+           instead of only for six hand-written OpenAI/Gemini keys.
+
+        Neither implies any capability other than TEXT. A failure recorded for
+        the route does not make the provider incapable of text, and a catalogue
+        entry for `vision` still does not grant `vision` here — that stays the
+        report's job to state as declared/unverified.
+        """
+        try:
+            from ..gateway.route_health import get_route_health
+            entry = get_route_health().snapshot(provider_id, model) or {}
+            if entry.get("last_success_at"):
+                return True
+        except Exception:  # noqa: BLE001 - a missing ledger must not crash a gate
+            pass
+        return self._catalogue_declares_text(provider_id)
+
+    def _catalogue_declares_text(self, provider_id: str) -> bool:
+        """Whether the configured-provider catalogue lists this provider for text."""
+        try:
+            from ..gateway.provider_categories import CATEGORY_PROVIDERS
+        except Exception:  # noqa: BLE001
+            return False
+        return provider_id in tuple(CATEGORY_PROVIDERS.get("text", ()))
 
     def capability_report(self, provider_id: str, model: str) -> Dict[str, Any]:
         """What a provider/model's capability is, **as evidenced**, not as assumed.

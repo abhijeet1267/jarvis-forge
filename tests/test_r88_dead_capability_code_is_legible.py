@@ -66,30 +66,40 @@ def _py(*parts: str) -> str:
 # ---------------------------------------------------------------------------
 # The capability registry would refuse a working provider
 # ---------------------------------------------------------------------------
-def test_the_capability_registry_would_judge_a_working_provider_incapable():
-    """A live provider must not be reported as unable to chat.
+def test_a_working_provider_is_judged_capable_from_real_sources():
+    """The repair: the gate draws on real evidence, not only six hand-written keys.
 
-    This is the reason the subsystem must not be wired up as a gate as it
-    stands: the registry is only told about a capability explicitly, and
-    nothing in the live path tells it. Measured on the configured provider:
+    The defect this replaced treated "no static declaration" as "cannot", so a
+    provider serving traffic now (9router, or the openai_compatible route this
+    machine is configured with) was judged unable to chat. TEXT now follows two
+    honest sources: a recorded completion in the route-health ledger, or the
+    configured-provider catalogue that says this provider type serves text.
 
-        can_handle_request("9router", "ag/gemini-2.5-flash", [TEXT]) -> False
-
-    A gate built on that would refuse every request from a provider that is
-    answering them right now.
+    What must NOT change: a model with no evidence from either source is still
+    refused, and a text answer never grants a different capability.
     """
+    from jarvis.gateway.route_health import get_route_health, reset_route_health
     from jarvis.security.providers import CapabilityRegistry, CapabilityType
 
-    registry = CapabilityRegistry()
-    capable = registry.can_handle_request(
-        "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT])
-
-    assert capable is False, (
-        "the capability registry now reports a provider as capable of a text "
-        "request; if that is because something real populates it, the "
-        "comment in jarvis/security/providers.py and this file must both be "
-        "updated -- a gate built on it would then be meaningful")
-
+    reset_route_health()
+    try:
+        registry = CapabilityRegistry()
+        # A provider the catalogue knows is a text provider is capable of text
+        # even before any completion is recorded for a particular model.
+        assert registry.can_handle_request(
+            "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT]) is True
+        # A live success is additional evidence, and does not change the answer.
+        get_route_health().record("9router", "ag/gemini-2.5-flash", ok=True, source="chat")
+        assert registry.can_handle_request(
+            "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT]) is True
+        # Evidence for text never implies another capability.
+        assert registry.can_handle_request(
+            "9router", "ag/gemini-2.5-flash", [CapabilityType.VISION]) is False
+        # A provider in neither source is still refused: no evidence is not capability.
+        assert registry.can_handle_request(
+            "definitely-not-a-provider", "no-model", [CapabilityType.TEXT]) is False
+    finally:
+        reset_route_health()
 
 def test_the_capability_registry_is_never_consulted_by_the_live_path():
     """It is dead code, and it must stay harmless dead code.
