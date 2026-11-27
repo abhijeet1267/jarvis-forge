@@ -415,6 +415,16 @@ struct VoiceOperatorV2View: View {
                     Task { await chat.denyPendingDesktop() }
                 }
                 .buttonStyle(.bordered)
+
+                // Deny decides the parked step; cancel abandons the whole plan.
+                // Without this a person who changed their mind about a
+                // multi-step desktop plan could only deny one step, leaving the
+                // mission open.
+                Button("Cancel plan") {
+                    Task { await chat.cancelPendingDesktop() }
+                }
+                .buttonStyle(.bordered)
+                .help("Abandon the whole plan. Nothing else will run.")
             }
         }
         .padding(14)

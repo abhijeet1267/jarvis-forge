@@ -491,6 +491,34 @@ final class ConversationService: ObservableObject {
         }
     }
 
+    /// Abandon the plan that is waiting, rather than approving or denying it.
+    ///
+    /// Deny decides the parked step; cancel ends the whole mission. They are
+    /// different acts, and the Voice Operator screen could only offer the
+    /// first, so a person who changed their mind about a multi-step desktop
+    /// plan had no way to say "stop" — the mission stayed open with a step
+    /// awaiting a decision. Cancelling is the backend's own verb
+    /// (`POST /missions/{id}/cancel`), so nothing here invents a state.
+    func cancelPendingDesktop() async {
+        guard let pending = pendingDesktopApproval else { return }
+        pendingDesktopApproval = nil
+        lastError = nil
+        isThinking = true
+        defer { isThinking = false }
+        do {
+            let _: APIModels.Mission = try await api.post(
+                "/missions/\(pending.missionId)/cancel",
+                as: APIModels.Mission.self)
+            conversation.append(
+                "Cancelled. The plan was abandoned and nothing more will run.",
+                role: .tool, meta: ChatMessage.MessageMeta(model: "desktop-mission"))
+        } catch {
+            let reason = describe(error)
+            lastError = reason
+            conversation.appendError(reason)
+        }
+    }
+
     /// Run a mission once and return the mission as the backend left it.
     ///
     /// A failure is recorded as an error turn rather than returned as a
