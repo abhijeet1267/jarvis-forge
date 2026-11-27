@@ -410,7 +410,7 @@ struct ConnectionSettings: View {
                         HStack(spacing: V.Space.s) {
                             StatusPill(kind: stateKind, text: stateText)
                             Spacer(minLength: V.Space.s)
-                            Button("Connect") { Task { await backend.connect() } }
+                            Button("Connect") { Task { await backend.connect(intent: .explicitReconnect) } }
                                 .buttonStyle(VPrimaryButtonStyle())
                                 .disabled(isBusy || isRunning)
                                 .help(isRunning

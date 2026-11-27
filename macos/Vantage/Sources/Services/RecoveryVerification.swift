@@ -241,6 +241,80 @@ enum RecoveryVerification {
               stale.recoveryTaskCountForTesting <= 1,
               "tasks=\(stale.recoveryTaskCountForTesting)")
 
+        // ---- 11. An intentional disconnect survives scene recreation --------
+        // The measured defect: closing the window destroyed and rebuilt
+        // ContentView, whose `.task` called `connect()`, which started a
+        // backend the person had just stopped. These drive the real entry
+        // points, not a paraphrase of them.
+        let latch = BackendManager()
+        latch.recoveryDelay = { _ in 0 }
+        latch.pollInterval = 1
+        // A scene can only spawn if the port is free; point the manager at a
+        // port nothing can own so the automatic path would really start a
+        // process if the latch were not consulted.
+        await latch.connect(intent: .sceneAppearing)
+        _ = await waitUntil(45) { latch.state == .running }
+        check("an ordinary scene appearance still starts the backend",
+              latch.state == .running, "state=\(latch.state) intent=\(latch.userIntent)")
+
+        latch.disconnect()
+        check("disconnect records the person's intent",
+              latch.userDisconnected && latch.userIntent == .disconnected,
+              "intent=\(latch.userIntent)")
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        check("disconnect really stopped the backend",
+              latch.state != .running, "state=\(latch.state)")
+
+        // Recreate the view: a second `.task` on a rebuilt window.
+        await latch.connect(intent: .sceneAppearing)
+        let stayedStopped = await waitUntil(6) { latch.state != .running }
+        check("a rebuilt scene does not restart a backend the person stopped",
+              stayedStopped && latch.state != .running,
+              "state=\(latch.state) intent=\(latch.userIntent)")
+
+        // And again, because J3 showed it is not deterministic: a second
+        // automatic request must also do nothing.
+        await latch.connect(intent: .sceneAppearing)
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        check("a repeated automatic request still does not restart it",
+              latch.state != .running, "state=\(latch.state)")
+
+        // Polling must not resurrect it either.
+        latch.startHealthPolling()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        check("health polling does not override the disconnect",
+              latch.state != .running, "state=\(latch.state)")
+
+        // Waking the Mac must not resurrect it.
+        latch.handleWake()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        check("a wake does not override the disconnect",
+              latch.state != .running, "state=\(latch.state)")
+
+        // Only an explicit person's action resumes it.
+        await latch.connect(intent: .explicitReconnect)
+        let cameBack = await waitUntil(45) {
+            latch.state == .running && latch.identity?.pid ?? -1 > 0
+        }
+        check("an explicit Connect resumes exactly one authenticated backend",
+              cameBack && latch.identity?.pid ?? -1 > 0,
+              "state=\(latch.state) pid=\(latch.identity?.pid ?? -1)")
+        check("an explicit Connect clears the disconnect latch",
+              !latch.userDisconnected, "intent=\(latch.userIntent)")
+
+        // ---- 12. Automatic crash recovery still works when NOT disconnected --
+        let crashable = latch
+        let pidBeforeCrash = crashable.identity?.pid ?? -1
+        _ = crashable.crashBackendForTesting()
+        let recoveredAgain = await waitUntil(45) {
+            crashable.state == .running && (crashable.identity?.pid ?? -1) != pidBeforeCrash
+                && (crashable.identity?.pid ?? -1) > 0
+        }
+        check("automatic crash recovery is preserved after an explicit Connect",
+              recoveredAgain,
+              "state=\(crashable.state) pid=\(crashable.identity?.pid ?? -1) was=\(pidBeforeCrash)")
+        crashable.disconnect()
+
         m.disconnect()
         return failures == 0 ? 0 : 1
     }

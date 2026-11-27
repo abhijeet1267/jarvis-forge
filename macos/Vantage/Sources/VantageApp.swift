@@ -44,6 +44,11 @@ struct VantageApp: App {
         if arguments.contains("--verify-window") {
             exit(WindowVerification.run())
         }
+        // Navigation-restoration verification. Drives the real history and the
+        // real saved-destination store; exits before any window or backend.
+        if arguments.contains("--verify-navigation") {
+            exit(NavigationVerification.run())
+        }
     }
 
     /// The scene id, so the one rebuild path can name this window.
@@ -110,7 +115,7 @@ struct VantageApp: App {
                 .help("Bring the main window forward, restoring it if it was closed or minimized.")
                 Divider()
                 Button("Connect") {
-                    Task { await backend.connect() }
+                    Task { await backend.connect(intent: .explicitReconnect) }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("Restart Backend…") {

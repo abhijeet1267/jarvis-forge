@@ -188,6 +188,38 @@ final class BackendManager: ObservableObject {
     /// handler can tell "we stopped it" from "it crashed".
     private var intentionalStop = false
 
+    /// Who is asking for a connection, and what the person last said.
+    ///
+    /// `intentionalStop` above answers "was the exit we just saw a stop or a
+    /// crash?" and is cleared the moment the handler has decided. It therefore
+    /// cannot answer the other question: *should this request start anything at
+    /// all?* Those are different, and conflating them was a real defect — a
+    /// window rebuilt after Close re-runs `ContentView.task`, which called
+    /// `connect()`, which saw a free port and started a backend the person had
+    /// just stopped.
+    enum LifecycleIntent: String, Equatable {
+        /// Nobody has said anything; an ordinary launch.
+        case none
+        /// A scene appeared and asked to be connected: a first launch, a
+        /// window rebuilt after Close, a view whose `.task` ran again.
+        case sceneAppearing
+        /// The person pressed Connect, Start Backend, Restart, or Retry. The
+        /// only thing that may reverse a disconnect.
+        case explicitReconnect
+        /// The person pressed Disconnect or Stop Backend.
+        case disconnected
+    }
+
+    /// The person's last explicit word about whether the backend should run.
+    /// Survives scene recreation for the life of the process; not persisted, so
+    /// a fresh launch starts at `.none` and connects normally.
+    @Published private(set) var userIntent: LifecycleIntent = .none
+
+    /// True while the person's last word was Disconnect or Stop. Every
+    /// automatic entry point consults this; only `connect(intent:
+    /// .explicitReconnect)` clears it.
+    var userDisconnected: Bool { userIntent == .disconnected }
+
     /// Whether the next spawn is supervision's answer to a crash (as opposed to
     /// a first launch or a person pressing Restart). Only a crash-recovery uses
     /// the bounded retry budget.
@@ -389,6 +421,9 @@ final class BackendManager: ObservableObject {
     @discardableResult
     func migrateOrRestart() async -> String {
         guard !isLifecycleBusy else { return "A backend lifecycle operation is already running." }
+        // The person pressed this. It is a connect in every way that matters,
+        // so it must be able to reverse a Disconnect.
+        userIntent = .explicitReconnect
         isLifecycleBusy = true
         lifecycleBusyLabel = "Checking the backend…"
         lastLifecycleOutcome = nil
@@ -500,6 +535,8 @@ final class BackendManager: ObservableObject {
     @discardableResult
     func restartBackend() async -> String {
         guard !isLifecycleBusy else { return "A backend lifecycle operation is already running." }
+        // An explicit restart is a person's act: it reverses a Disconnect.
+        userIntent = .explicitReconnect
         isLifecycleBusy = true
         lifecycleBusyLabel = "Checking the backend…"
         lastLifecycleOutcome = nil
@@ -662,6 +699,8 @@ final class BackendManager: ObservableObject {
         guard !isLifecycleBusy else {
             return "A backend operation is already running."
         }
+        // Retry is a person pressing a button, so it clears the latch.
+        userIntent = .explicitReconnect
         // Coalesce: if automatic recovery is mid-flight, let it finish rather
         // than racing a second spawn at the same port.
         if supervision.isRecovering || recoveryTask != nil {
@@ -726,6 +765,9 @@ final class BackendManager: ObservableObject {
     @discardableResult
     func stopBackendForUser() async -> String {
         guard !isLifecycleBusy else { return "A backend operation is already running." }
+        // Record the person's word first: a scene that appears while this stop
+        // is still unwinding must not start what they just stopped.
+        userIntent = .disconnected
         isLifecycleBusy = true
         lifecycleBusyLabel = "Stopping the backend…"
         lastLifecycleOutcome = nil
@@ -853,6 +895,10 @@ final class BackendManager: ObservableObject {
     /// has produced before.
     func shutdown() {
         _ = bumpGeneration()
+        // The app is going away; a latch would not survive it anyway, but
+        // clearing it keeps "stopped" from being reported as the person's
+        // choice in anything that reads this before the process ends.
+        userIntent = .none
         recoveryTask?.cancel()
         recoveryTask = nil
         retryBackoffTask?.cancel()
@@ -876,6 +922,8 @@ final class BackendManager: ObservableObject {
     /// check. Supervision stays responsible for a crash.
     func handleWake() {
         guard supervisionEnabled else { return }
+        // Waking the Mac is not the person asking for the backend back.
+        guard !userDisconnected else { return }
         guard canRecover else { return }
         trace("WAKE_REFRESH", "re-checking the backend after sleep")
         Task { @MainActor [weak self] in
@@ -888,9 +936,32 @@ final class BackendManager: ObservableObject {
         }
     }
 
-    func connect() async {
+    /// Connect to the backend, starting one when the port is free.
+    ///
+    /// `intent` is the whole point of the signature change. A scene appearing —
+    /// a first launch, a rebuilt window, a view whose `.task` ran again — must
+    /// never override what the person last said. An explicit Connect does.
+    ///
+    /// Before this existed, a window rebuilt after Close re-ran
+    /// `ContentView.task`, which called `connect()`, which saw a free port and
+    /// started a backend the person had just deliberately stopped. The latch is
+    /// process-scoped and in-memory, so an ordinary launch still connects: a
+    /// fresh process starts at `.none`.
+    func connect(intent: LifecycleIntent = .sceneAppearing) async {
+        if intent == .explicitReconnect {
+            // The person asked. This is the only thing that reverses a
+            // disconnect, and it must also let a later close/reopen hand over
+            // to the ordinary scene path rather than re-arming the latch.
+            userIntent = .explicitReconnect
+        } else if userDisconnected {
+            // They said stopped. A scene appearance, a window rebuild and a
+            // second `.task` all land here and all do nothing.
+            trace("CONNECT_REFUSED", "the person disconnected; no automatic start")
+            return
+        }
+
         state = .checking
-        trace("CONNECT_BEGIN", "url=\(Self.backendBaseURL) profile=\(Self.resolvedHome()) explicit=\(Self.requestedProfileIsExplicit())")
+        trace("CONNECT_BEGIN", "url=\(Self.backendBaseURL) profile=\(Self.resolvedHome()) explicit=\(Self.requestedProfileIsExplicit()) intent=\(intent.rawValue)")
         let owned = await checkBackend()
         trace("CHECK_BACKEND_RESULT", "owned=\(owned)")
         if owned {
@@ -899,6 +970,17 @@ final class BackendManager: ObservableObject {
             // process, which would keep answering /health for the UI. Ask the
             // process who it is: `refresh()` consults /health and then
             // /health/identity, and concludes running / stale / foreign / old.
+            //
+            // The person said Disconnect, so this is a backend we are not
+            // attaching to: report it as unowned rather than adopting it. The
+            // alternative would be an app that says "Connected" about a
+            // process it was told to stop — the same cached-health lie the
+            // connection card exists to prevent.
+            if userDisconnected {
+                trace("CONNECT_REFUSED_ATTACH", "a backend owns the port but the person disconnected")
+                state = .stopped(reason: "User disconnected")
+                return
+            }
             await refresh()
             if state == .checking {
                 // The port answered, but /health neither decoded as healthy
@@ -922,7 +1004,12 @@ final class BackendManager: ObservableObject {
         }
     }
 
+    /// Stop the backend at the person's request and remember that they asked.
+    ///
+    /// The latch is set *before* anything is torn down, so a scene that appears
+    /// while the stop is still unwinding cannot race a start past it.
     func disconnect() {
+        userIntent = .disconnected
         stopHealthPolling()
         stopCompanionGateway()
         stopBackend()
@@ -1586,6 +1673,14 @@ final class BackendManager: ObservableObject {
             trace("SUPERVISION_DISABLED", "no automatic action")
             return
         }
+        // Automatic recovery must not override an intentional shutdown. Without
+        // this, a crash that arrived in the same breath as Disconnect could
+        // respawn the backend the person had just stopped — the brief's
+        // "automatic recovery must not override intentional shutdown".
+        guard !userDisconnected else {
+            trace("SUPERVISION_SKIPPED", "the person disconnected")
+            return
+        }
         let now = Date()
         // A crash after a long healthy run starts a fresh budget: three crashes
         // in two minutes is a crashloop; three in a week is three incidents.
@@ -1637,6 +1732,10 @@ final class BackendManager: ObservableObject {
             // If a person stopped or disconnected in the meantime, their state
             // wins: do not overwrite it with a spawn.
             if case .stopped = self.state { return }
+            if self.userDisconnected {
+                self.trace("SUPERVISION_SUPERSEDED", "the person disconnected during the backoff")
+                return
+            }
             await self.spawnForRecovery()
             // The spawn bumps the generation, so re-read it for the checks below
             // rather than comparing against the pre-spawn value.
@@ -1683,6 +1782,13 @@ final class BackendManager: ObservableObject {
     /// connection badge reflects reality when the backend goes away.
     internal func startHealthPolling() {
         stopHealthPolling()
+        // Health polling must not override an intentional shutdown: the poll
+        // can only ever *observe*, but a poll that settles `.running` would make
+        // the app claim "Connected" about a backend it was told to stop.
+        guard !userDisconnected else {
+            trace("POLL_REFUSED", "the person disconnected")
+            return
+        }
         healthPollTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(self.pollInterval * 1_000_000_000))

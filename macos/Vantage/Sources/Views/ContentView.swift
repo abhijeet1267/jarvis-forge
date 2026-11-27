@@ -32,7 +32,20 @@ struct ContentView: View {
     /// it keeps view identity — a live Command Center conversation, the Settings
     /// tab, and the scroll position all survive.
     @ObservedObject private var appearance = VantageAppearance.shared
-    @State private var selection: NavItem = .home
+    /// The screen the detail pane shows — **read from the history, never a copy**.
+    ///
+    /// This used to be `@State private var selection: NavItem = .home`, with the
+    /// saved destination written to `NavigationHistory` and never read back, so
+    /// every launch showed Home no matter what the person had been looking at.
+    /// Seeding a second `@State` from the history would have left two places
+    /// that can disagree; reading `history.current` makes the restored entry the
+    /// single source of truth, so creation, window recreation and a full relaunch
+    /// all restore the same way for the same reason.
+    ///
+    /// `NavigationHistory.shared` is initialised from `LastDestination.read()`,
+    /// so a fresh process starts on the saved screen; an invalid saved value
+    /// decodes to `nil` and falls back to Home.
+    private var selection: NavItem { history.current.destination }
     /// Back/Forward over every destination change, however it arrived — a
     /// sidebar click, a palette handoff, or a mission opened from a briefing.
     /// `selection` stays the thing the detail pane switches on; the history is
@@ -51,7 +64,7 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VantageSidebar(selection: $selection, backend: backend) { item in
+            VantageSidebar(selection: selection, backend: backend) { item in
                 navigate(to: NavLocation(destination: item))
             }
             .frame(width: 208)
@@ -132,7 +145,10 @@ struct ContentView: View {
         }
         .task {
             FlowRuntime.shared.attach { navigate(to: NavLocation(destination: .flows)) }
-            await backend.connect()
+            // A scene appearance, not a person's request: if they disconnected
+            // before this view was rebuilt, `connect` refuses and reports the
+            // stopped state rather than starting a backend they just stopped.
+            await backend.connect(intent: .sceneAppearing)
             // The footer can only say "Older backend — upgrade available" if
             // the script's verdict has been read. Status is a read-only
             // question, so asking at launch is safe and changes nothing.
@@ -157,11 +173,13 @@ struct ContentView: View {
     // MARK: - Navigation history
 
     /// The single place a navigation is recorded. Every path that changes the
-    /// screen calls this instead of assigning `selection` directly, so Back
-    /// reaches it.
+    /// screen calls this instead of assigning `selection`, so Back reaches it.
+    /// The pane follows `history.current`, so recording the move *is* showing it.
     private func navigate(to location: NavLocation) {
         guard history.navigate(to: location) else { return }
-        V.animate { selection = location.destination }
+        // No animation call here: the pane's own `.animation(..., value: selection)`
+        // drives the crossfade declaratively, and `navigate` only returns true for
+        // a real change, so it fires exactly when there is something to animate.
         LastDestination.write(location.destination)
     }
 
@@ -194,7 +212,6 @@ struct ContentView: View {
         if location.destination == .flows, let id = location.flowID {
             FlowsView.pendingFocus = id
         }
-        V.animate { selection = location.destination }
         LastDestination.write(location.destination)
     }
 
@@ -336,7 +353,10 @@ struct ContentView: View {
 // MARK: - Sidebar
 
 private struct VantageSidebar: View {
-    @Binding var selection: NavItem
+    /// The current screen, read-only. A row click goes through `onNavigate` so
+    /// the shell records history; a binding here would be a second writer that
+    /// could bypass it.
+    let selection: NavItem
     @ObservedObject var backend: BackendManager
     /// Called for a click on a row. The shell records history; the sidebar does
     /// not own navigation state.
