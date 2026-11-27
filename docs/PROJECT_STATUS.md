@@ -7026,3 +7026,75 @@ signature valid, DMG sha `7c83ec17…`.
 - Visual targeting (screen observation → click coordinates) exists as OCR word
   boxes but is not wired to `desktop_press_element`; semantic AX targeting
   covers the tested cases.
+
+## 48. Devices workspace — device state truth, and the workspace itself — 2026-11-27
+
+### What changed
+
+**Device-list truth (defect).** `GET /devices` served the registry's in-memory
+cache and never re-read it. The companion gateway runs in a *separate process*
+and writes device rows straight to SQLite when a phone pairs, so the backend
+kept showing a phone that was actively issuing commands as
+`online: true, auth_state: "unpaired"` — the online flag from one writer, the
+auth state from another. This is exactly the "shown as not connected although
+it is" state the Devices workspace must never present. The route now calls
+`registry.refresh()` first.
+
+The regression test (`test_devices_route_reloads_devices_written_by_another_process`)
+writes through a separate registry instance **after** the app has started and
+asserts the backend's cache really lacks the row. Both halves matter: a second
+`get_device_registry()` returns the backend's own instance, and a row written
+before startup is loaded by the core at first use — either would pass with the
+fix reverted. Verified by reverting: the test fails, then passes when restored.
+
+**LAN-off means loopback, not "no gateway".** The gateway used to refuse to
+start unless LAN mode was on, which made the only secure pairing path a
+widened backend — the trade the device platform must not make. It now starts
+either way; LAN mode decides only how widely it binds. The old test pinned the
+refusal, so it was rewritten to assert the stronger invariant: with LAN mode
+off the process *actually listens* on `127.0.0.1` alone, read from `lsof`
+rather than from the flag that was passed.
+
+**The workspace (feature).** `DevicesView` is now master-detail: "This Mac"
+(gateway binding, the running backend's identity from `/health/identity`,
+Start Pairing, pending approvals, a setup guide) and a page per device
+(connection state, capabilities, permission rows, per-device activity, revoke).
+Every control is backed by a route that exists. `GET /audit` gained an optional
+`device` filter so a device page can show that device's rows.
+
+Two states are kept apart deliberately: a device with a live session but a
+stopped gateway reads "Gateway down", and a paired but silent device reads
+"Not connected". Neither reads as connected.
+
+There is deliberately **no Grant control**: `POST /permissions/{tool}/grant`
+does not exist and `policy.grant` has no caller — writing `granted=1` also
+downgrades a CONFIRM-tier tool to EXECUTE, handing out authority the owner was
+never offered. The page offers the two mutations that exist: revoke, and
+restore a denial back to declared policy.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_companion_server.py` + `test_phone_device_identity.py` + `test_companion_gateway.py` | 53 passed, 1 skipped |
+| `tests/ -k audit` | 106 passed |
+| New regression test, fix reverted | FAIL (as intended) |
+| New regression test, fix restored | PASS |
+| `swift build --package-path macos/Vantage` | exit 0 |
+| `installers/macos/install_app.sh` | exit 0, backup `/Applications/Vantage.app.backup-20261127-204510` |
+| Live: `/companion/status` | `{"running":true,"port":8766,"lan_mode":false}` |
+| Live: `/audit?limit=5&device=EMU-EG34` | 1 row, device `EMU-EG34` |
+| Live: `POST /companion/pairing-code` | 16-char code, TTL 120s, fingerprint present |
+
+### Not verified
+
+- **The rendered workspace was not seen.** The Mac was at the lock screen
+  throughout, so the app had no capturable window and AX enumeration returned
+  zero windows. The code compiles and every route it calls answers live, but
+  the layout, the section flow and the button wiring were not visually
+  confirmed. Treat the screen as NOT TESTED until someone is at the machine.
+- Devices still show `auth_state: "unpaired"` for `EMU-EG34` and
+  `phone_c6ea4582`. Those rows were written by the **old** gateway bundle before
+  the paired-state fix. The fix is in the code and is what a new pairing writes;
+  the existing rows are stale data, not a live defect. Re-pairing, or a
+  one-time correction of those two rows, would clear it.
