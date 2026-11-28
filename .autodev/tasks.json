@@ -2796,6 +2796,57 @@
       ],
       "attempts": 1,
       "max_attempts": 3
+    },
+    "R9.6-android-bricks-on-corrupt-stored-fingerprint": {
+      "title": "The Android app crashes on launch if the stored cert fingerprint is malformed, with no recovery",
+      "status": "pending",
+      "priority": 3,
+      "acceptance": [
+        "A malformed stored fingerprint does not prevent the app from starting; the app clears the unusable value and shows the pairing screen, or fails that one connection with a readable message while the rest of the app runs.",
+        "A test covers the malformed-stored-value path and passes."
+      ],
+      "blockers": [],
+      "files": [
+        "android/app/src/main/kotlin/com/vantage/companion/data/api/PinnedCertificateTrustManager.kt",
+        "android/app/src/main/kotlin/com/vantage/companion/VantageApplication.kt",
+        "android/app/src/main/kotlin/com/vantage/companion/data/local/SessionStore.kt"
+      ],
+      "evidence": [
+        "OBSERVED 2026-11-28 on the eg34 emulator (com.vantage.companion): after a mistyped pairing field stored cert_fingerprint=2EFECBCBDC886707F71750AA344DA6DAB8127.0.0.1:8766 (47 chars), every launch died with:",
+        "  FATAL EXCEPTION: main / Process: com.vantage.companion",
+        "  java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication: java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars",
+        "  at android.app.ActivityThread.handleBindApplication",
+        "The validation itself is correct (PinnedCertificateTrustManager.normalize throws on a non-64-hex value). The defect is WHERE it throws: the check runs while the application object is being created, so a bad persisted value is fatal and the app cannot start to offer a way to fix it. `adb shell pm clear com.vantage.companion` was the only recovery.",
+        "Should be: catch the malformed value when loading the stored session, treat it as 'not paired' and show the Setup screen, so the user can re-pair. A stored credential that fails validation is a re-pair, not a crash."
+      ],
+      "attempts": 0,
+      "max_attempts": 3
+    },
+    "R9.7-gateway-forwarded-surface-ignored-on-command": {
+      "title": "A phone's command is recorded with surface=master, erasing the surface the gateway forwarded",
+      "status": "pending",
+      "priority": 2,
+      "blockers": [],
+      "acceptance": [
+        "A command proxied by the companion gateway is attributed to the phone's surface in the audit, not to master.",
+        "The value still comes from the gateway, never from a caller-supplied header or body field: a master-token caller that sets X-Vantage-Surface itself must not be able to claim a phone surface.",
+        "Tests cover both directions and pass."
+      ],
+      "files": [
+        "jarvis/api/app.py",
+        "jarvis/companion/gateway.py"
+      ],
+      "evidence": [
+        "OBSERVED 2026-11-28 on the installed candidate 4fb3a7a, eg34 emulator, real pairing via the UI: the phone sent 'Open calculator' from its Command Center.",
+        "The Mac executed it: 'Calculator was already open. Calculator is in front.' The audit row: open_application dev=laptop_main, detail={'ok': True, ..., 'requested_by': 'phone_2e063e88', 'surface': 'master'}.",
+        "The device attribution is right (requested_by is the phone) but the surface is wrong: it should be 'phone'/'mobile', because the request reached the backend through the companion gateway.",
+        "LOCATION: jarvis/api/app.py require_auth(). The session branch sets request.state.auth_surface = surface (correct). The master-token branch sets it to the literal 'master' unconditionally and never consults the X-Vantage-Surface header the gateway forwards (gateway.py sets headers['X-Vantage-Surface'] = surface). The /command route then uses request.state.auth_surface to decide request_model.source, so a proxied phone command is labelled with the operator's surface.",
+        "The /approvals route already handles this correctly (app.py ~1391 reads X-Vantage-Surface explicitly), so the two routes disagree about the same request.",
+        "SECURITY RELEVANCE: the surface is what the self-approval guard and the confirmation-origin rule compare on. Recording a phone request as 'master' makes those rules see the broadest surface. This is the 'internal proxy credential erases device-specific restrictions' failure the brief names.",
+        "FIX DIRECTION: in the master branch, accept X-Vantage-Surface ONLY when require_auth can tell the request really came through the gateway. A bare header is caller-controlled, so trusting it as-is would be the R9.3 mistake again. The gateway already has the HMAC assertion primitive (sign_device_assertion) -- the same treatment can prove the surface. Do not simply read the header."
+      ],
+      "attempts": 0,
+      "max_attempts": 3
     }
   }
 }
