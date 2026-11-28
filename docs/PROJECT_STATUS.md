@@ -8363,3 +8363,40 @@ The installed `/Applications/Vantage.app` still runs `4fb3a7a`. The candidate at
 none of which the installed build has. Replacing it needs candidate-specific
 authorization; the bundle path, revision and digests are reported to the owner for
 that decision. Nothing has been installed over production.
+
+## 64. Candidate ready for the owner's decision (2026-11-28)
+
+Built from a clean tree; nothing has been installed over production.
+
+| Fact | Value |
+| --- | --- |
+| Source / candidate revision | `e9bd538` |
+| Provenance stamp | `version=0.2.0 revision=e9bd538 working_tree=clean` |
+| Native executable SHA-256 | `2a99a9cf7e0a9500a294d5908f45c1e3ed90b9091d83b855a241db90a3cf972e` |
+| Android APK SHA-256 | `68497080914bcbe93271267780eba45c4a96bb7dc383219861218511ba8f7bda` |
+| APK package / version | `com.vantage.companion` / `1.0` (code 1) |
+| Signing | **ad-hoc** for the Mac bundle; **debug** for the APK. Neither is a distribution signature. |
+| Currently installed | `4fb3a7a`, which lacks every fix below |
+| Gateway listen | `127.0.0.1:8766` (loopback only) |
+| Backend listen | `127.0.0.1:8765` (loopback only) |
+
+Carried by this candidate and absent from the installed build:
+
+1. **R9.7 surface attribution** — a gateway-proxied command records the surface it
+   came from. Verified live on the source tree, and the packaged `app.py` contains
+   `_gateway_proof` (4 references; the installed copy has 0).
+2. **Revocation ends the session** — packaged `gateway.py` contains
+   `_device_is_still_trusted` (2 references; installed has 0).
+3. **No credential without a verified host** — Android side, `a3768d4`.
+4. **`assemble_app.sh` runs from the repo root**, and provenance no longer counts
+   untracked documentation as dirt.
+
+Installing needs the owner's approval of *this* candidate. Until then production
+is untouched and the two blocked tasks (`R9.5`, and the self-approval guard's
+precondition) stay blocked for the same reason.
+
+### What remains genuinely unverified
+
+Physical USB, multi-step missions with text readback, trusted Wi-Fi, Voice
+Operator end to end, native streaming continuity, and Mac→Android operations. Each
+is named as unverified in `docs/CONNECTING_A_DEVICE.md` rather than implied to work.
