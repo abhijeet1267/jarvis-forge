@@ -8991,3 +8991,63 @@ The APK required one ProGuard rule to build at all (R8, `tink`'s optional
 errorprone annotation); its DEX was checked for the serializers, but the
 release build was not driven on device -- the debug build of the same sources
 was. See the README there for the exact verified / not-verified split.
+
+## 73. V29.6: Mission Control resumes the parked step; the microphone's real limit (2026-11-29)
+
+### Fixed and verified
+
+**Mission Control could not settle the second of two parked steps.** A note
+mission parks each destructive step separately, so Run has to submit the
+confirmation for whichever step is parked *now*. The app found it by scanning
+step details for `"confirmation "` and taking the first hit -- which is an
+earlier step's *spent* id the moment that step has been approved and run (its
+detail keeps "approved by the operator; confirmation CONF-..." for the runner's
+own resume check). Mission-level Run then submitted an id the runner refused and
+the mission went back to waiting, while the person was looking at a button that
+had just reported success.
+
+The backend now reports `parked_confirmation` -- it is the side that knows which
+step is parked -- and the app reads the field instead of parsing English.
+Measured on `MIS-cc286d905c90`: after `Allow` on S2 the field named S2's live id;
+after the run stopped the field was `""`, exactly the condition Run needs. The
+old client rule is pinned in the same test file, asserting it returns the spent
+id, so the defect cannot quietly return.
+
+Allow's message also said "It runs when the mission runs", which reads as "press
+Run and it finishes"; it now says a later step may ask again, because that is
+what a two-step mission does and otherwise it looks like a failure.
+
+**The release APK's receipt works on device.** Pairing the *minified* release
+build to the isolated gateway (prefs seeded with `adb root`), raising a mission
+from it (`MIS-4c1265ab41c4`) and opening the receipt showed "Waiting for
+approval" with each step and its outcome, read live from `GET /missions/...`.
+This closes the item the previous round left as build evidence only.
+
+### The microphone: a measured negative, stated plainly
+
+The microphone does **not** hear anything on this machine, and it is not a
+permission problem:
+
+- `microphone_state()` reports `granted / authorized`.
+- `ffmpeg -f avfoundation -i ':0'` writes a valid WAV (3 s, 16 kHz, 48,000
+  frames) through the app's own recorder.
+- The captured level is a constant ~950 RMS with no structure: a silent room and
+  a loud `afplay` sound produce the same floor (941-1079 either way). A working
+  microphone hears a change; this one reports a saturated noise floor.
+- `macos_speech` -- the only available STT backend -- refuses from a terminal by
+  design: "this process was not attributable to the Vantage app ... Open
+  Vantage.app and try again". `whisper_cpp` and `openai_whisper` are not
+  installed.
+
+So: consent, device selection and the capture path are all verified; the
+*acoustic* result is not, and cannot be from this session. The honest status is
+that the Voice Operator has an unproven input, not a broken one -- the same WAV
+path would carry speech if the input carried it.
+
+### Also not verified
+
+The two-step flow completing **through the GUI**. The macOS screen was locked for
+the whole round (`CGSSessionScreenIsLocked = true`), so every desktop step failed
+at the activation guard with "TextEdit is not frontmost (it is loginwindow)".
+That is the guard working, not a defect -- but it means the end-to-end GUI
+approval run still needs an unlocked desktop.
