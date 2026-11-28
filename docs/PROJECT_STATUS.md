@@ -8214,3 +8214,72 @@ android/gradlew -p android :app:testDebugUnitTest
 ```
 
 `:app:assembleDebug` produces the APK; `adb install -r` puts it on the emulator.
+
+## 62. Security closure from a live device run (2026-11-28)
+
+Two security defects were found by **using the product** against the running
+installed app, not by reading the code. Each has a reproduction, a negative
+control, and a fix.
+
+### 62-A. A session token was sent to a host the app could not verify
+
+R9.6's recovery clears a fingerprint that does not parse, which is right. But it
+left a state the fix did not cover: a **session token** still in secure storage
+and **no pin**. With no pin, `VantageApiClient.buildClient` skipped its pinning
+block entirely and built a client with *system* trust, while `AuthInterceptor`
+attaches `X-JARVIS-Token` to every request. The companion would have handed its
+credential to whoever a public CA vouched for — while pinning exists precisely
+because the gateway's certificate is self-signed and no CA should be trusted for
+it.
+
+The rule now: a session token travels only over a connection pinned to a known
+certificate. A missing pin and an unparseable one fail identically, so corrupting
+the stored value cannot downgrade transport security.
+
+Verified on the emulator, with a 1144-byte session store and no `cert_fingerprint`:
+the app started (pid 10332), showed "Pair with your laptop", and the gateway log
+was **byte-identical** before and after (19093 → 19093). No request, so no
+credential left the device. Six tests in `VantageClientHostIdentityTest` cover the
+four states, certificate mismatch, and re-pairing recovery. Module: 132 tests, 0
+failures. Commit `a3768d4`.
+
+### 62-B. Revocation did not end a live session
+
+Measured against the running app: `POST /devices/phone_2e063e88/revoke` returned
+`{"state":"revoked"}` and set `auth_state='revoked'` in the registry. The handset
+then sent "Open Calculator" and **the Mac executed it**. The device record still
+read `auth_state=paired, session_state=valid, session_seconds_left=28588`.
+
+Root cause: the gateway keeps its own in-memory `_sessions` table and
+`validate_session` only compared expiry — it had no knowledge of the registry's
+auth state. Revocation took effect only when the 8-hour session aged out.
+
+`validate_session` now checks the bound device's trust in the shared registry on
+every request, drops the session when it is no longer paired, and fails closed on
+a missing or unreadable row. Negative control: reverting just the trust check
+reproduces it — *"a revoked device's session was still valid"* — and the three
+new tests fail; restored, `test_companion_gateway.py` is 39 passed, 1 skipped.
+Commit `9d32e26`.
+
+### Accepted in the same run
+
+* **Secure pairing restored** through the real Setup UI on the `eg34` emulator: a
+  fresh 2-minute code issued by the backend, three fields typed on the device,
+  Connect produced gateway log lines `pairing code redeemed` → `session created` →
+  `device registered`. Android then showed "Connected · 217 tools".
+* **Scenario A** — from the Android Command screen, "Open Calculator app" →
+  companion displayed "Calculator was already open. Calculator is in front.";
+  independently verified on the Mac (`ps` showed Calculator pid 87405). Audit row:
+  `tool=open_application`, target `laptop_main`, `requested_by=phone_2e063e88`.
+* **Second operation** — "Open TextEdit on my Mac" → Mac showed TextEdit pid 97575.
+* In both, the audit `surface` read **`master`**, because the installed backend is
+  `4fb3a7a` and predates R9.7. That reproduces the R9.7 defect in production and is
+  why the fixed source has to be deployed.
+
+### 62-C. `assemble_app.sh` could not run from the repo root
+
+`swift build --show-bin-path` resolved against the caller's directory (reporting
+`<repo>/.build`, which never exists) and the Info.plist copy used a bare
+`Resources/` path. From the repo root the documented invocation always failed:
+"Binary not found", then "cp: Resources/Info.plist: No such file". Both now
+resolve from the script's own location. Commit `b18aceb`.
