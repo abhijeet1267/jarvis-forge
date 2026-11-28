@@ -130,7 +130,6 @@ class MissionReceiptTest {
 
     @Test
     fun `the wire decoder tolerates fields the receipt projection does not send`() {
-        // The companion projection is an allow-list; a full internal record
         // (operator console, or a later backend) carries more. Decoding must not
         // fail on the fields a handset is not sent.
         val wire = """
@@ -142,5 +141,38 @@ class MissionReceiptTest {
         assertEquals("MIS-9", decoded.missionId)
         assertTrue(missionView(decoded).succeeded)
         assertEquals("S1", decoded.steps.single().stepId)
+    }
+
+    @Test
+    fun `a real backend receipt decodes`() {
+        // Captured from a live backend (`GET /missions/MIS-...`), trimmed. The
+        // field that broke this before was `condition_summary`: the backend sends
+        // an object of counts, and declaring it a String made every real receipt
+        // fail to decode -- so the screen offered "Retry" for a mission that was
+        // there. A hand-written fixture that omits it would not have caught that,
+        // which is why this one carries the real shape.
+        val wire = """
+            {"mission_id":"MIS-19133130b965",
+             "request":"Create a temporary TextEdit note containing x",
+             "outcome":"Create a temporary TextEdit note containing x",
+             "state":"awaiting_approval","scope":{"origin_device":"phone_96754562",
+             "origin_surface":"mobile"},
+             "conditions":[{"condition_id":"C1","statement":"TextEdit holds exactly the requested text",
+                            "status":"pending","evidence":[],"observation":"",
+                            "verifier":{"kind":"desktop_text","application":"TextEdit"}}],
+             "steps":[{"step_id":"S1","title":"Open TextEdit","tool":"open_application",
+                       "params":{},"status":"done","detail":"ok","satisfies":"",
+                       "idempotency_key":"","depends_on":[]}],
+             "created_at":1795891912.056501,"updated_at":1795891912.056501,
+             "evidence":[],"reason":"step S2 needs approval","recovery_attempts":0,
+             "version":1,"plan_revision":0,"intent":null,"is_terminal":false,
+             "condition_summary":{"verified":0,"failed":0,"unknown":0,"pending":1},
+             "verdict":"unknown","graph_errors":[]}
+        """.trimIndent()
+        val decoded = MissionJson.decodeFromString(MissionReceipt.serializer(), wire)
+        val view = missionView(decoded)
+        assertEquals("Waiting for approval", view.headline)
+        assertEquals(1, decoded.conditionSummary["pending"])
+        assertFalse(view.succeeded)
     }
 }

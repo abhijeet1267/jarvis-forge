@@ -26,10 +26,26 @@ data class MissionReceipt(
     val state: String = "",
     val reason: String = "",
     val verdict: String = "",
-    @SerialName("condition_summary") val conditionSummary: String = "",
+    /**
+     * Counts per condition status, not a sentence.
+     *
+     * The backend's `condition_summary()` returns an object like
+     * `{"verified": 1, "pending": 0, ...}`. Declaring this as a String made
+     * every decode of a real receipt fail, so the screen offered "Retry" for a
+     * mission that had loaded perfectly well.
+     */
+    @SerialName("condition_summary") val conditionSummary: Map<String, Int> = emptyMap(),
     @SerialName("is_terminal") val isTerminal: Boolean = false,
-    @SerialName("created_at") val createdAt: String = "",
-    @SerialName("updated_at") val updatedAt: String = "",
+    /**
+     * Unix seconds, as the backend stores them.
+     *
+     * A Double, not a String: the backend sends `1795891912.056501`, and typing
+     * these as text failed the decode with "Expected quotation mark, but had 1".
+     * The screen does not render them yet, so nothing formats them -- when it
+     * does, this is the value to format, not a pre-rendered label from the wire.
+     */
+    @SerialName("created_at") val createdAt: Double = 0.0,
+    @SerialName("updated_at") val updatedAt: Double = 0.0,
     val steps: List<MissionStep> = emptyList(),
     val conditions: List<MissionCondition> = emptyList(),
     val evidence: List<String> = emptyList(),
