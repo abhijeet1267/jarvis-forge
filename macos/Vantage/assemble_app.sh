@@ -8,10 +8,21 @@ MODE="${1:-release}"
 APP_NAME="Vantage"
 APP_BUNDLE="${APP_NAME}.app"
 
+# Where the package actually is, independent of the caller's directory.
+#
+# `swift build --show-bin-path` resolves against the *current* directory. Invoked
+# from the repo root -- which is how the docs and the release path call it --
+# there is no Package.swift there, so it reported `<repo>/.build/...`, a path that
+# never exists, and the run died at "Binary not found" no matter how recently the
+# binary had been built. Verified 2026-11-28: the binary was at
+# macos/Vantage/.build/arm64-apple-macosx/release/Vantage while the script looked
+# in <repo>/.build/arm64-apple-macosx/release/Vantage.
+PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 if [ "$MODE" = "release" ]; then
-    BIN_DIR=$(swift build -c release --show-bin-path)
+    BIN_DIR=$(swift build -c release --package-path "$PKG_DIR" --show-bin-path)
 else
-    BIN_DIR=$(swift build --show-bin-path)
+    BIN_DIR=$(swift build --package-path "$PKG_DIR" --show-bin-path)
 fi
 
 BINARY="${BIN_DIR}/${APP_NAME}"
@@ -46,7 +57,12 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp "${BINARY}" "${APP_BUNDLE}/Contents/MacOS/"
 
 # --- Info.plist ---
-cp Resources/Info.plist "${APP_BUNDLE}/Contents/"
+# `$(dirname "$0")`, not a bare relative path: this script is run from the repo
+# root but lives beside Resources/, so a bare "Resources/Info.plist" only worked
+# when the caller happened to cd into macos/Vantage first. Measured 2026-11-28:
+# run from the repo root it failed with "cp: Resources/Info.plist: No such file".
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cp "${SCRIPT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/"
 
 # --- Stage the backend inside the bundle --------------------------------------
 #
