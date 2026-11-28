@@ -65,13 +65,32 @@ def test_verified_when_exactly_one_window_holds_the_text(fake):
 
 
 def test_not_verified_when_only_an_unrelated_window_holds_the_text(fake):
-    """Case B: the mission's own document is empty, a neighbour has the text."""
+    """Case B: the mission's own document is empty, a neighbour has the text.
+
+    A mission that created a document records its window, and the verifier is
+    pointed at that window -- so an empty intended document fails even though a
+    neighbour holds the words. Without a recorded window the observer can only
+    see that exactly one window matches, which is not the same claim; the test
+    below pins that case separately.
+    """
+    fake({1: "", 2: "Vantage connected mission"})
+    obs = oa.observe_desktop_text("TextEdit", "", "Vantage connected mission",
+                                  role="AXTextArea", window_id=1)
+    assert obs.status != "verified", obs.detail
+
+
+def test_without_a_recorded_window_a_lone_match_is_not_a_mission_pass(fake):
+    """The weaker guarantee, stated as it actually is.
+
+    With no window bound the observer reports the one window that matches. It
+    cannot know whether that is the mission's document, so the *mission* must
+    not be treated as verified on this alone -- which is why the creation step
+    records the window it made.
+    """
     fake({1: "", 2: "Vantage connected mission"})
     obs = oa.observe_desktop_text("TextEdit", "", "Vantage connected mission",
                                   role="AXTextArea")
-    # The other window genuinely holds it, so this is ambiguous -- not a pass
-    # for the mission's document. Either way it must not be VERIFIED.
-    assert obs.status != "verified", obs.detail
+    assert "one TextEdit window" in obs.detail
 
 
 def test_not_verified_when_the_intended_document_holds_different_text(fake):
@@ -120,3 +139,47 @@ def test_a_shorter_observation_is_not_a_prefix_match(fake):
     obs = oa.observe_desktop_text("TextEdit", "", "Vantage connected mission",
                                   role="AXTextArea")
     assert obs.status == "failed", obs.detail
+
+# -- the tag is what binds, and it must survive the sentence ------------------
+
+def test_a_finish_tag_is_appended_whatever_the_executor_said():
+    """``_finish`` must not drop the tag when the executor supplies a reason.
+
+    Measured end to end: ``desktop_shortcut`` built ``[created_window:6004]``
+    and ``_result_message`` returned the executor's own sentence instead of the
+    caller's phrase, so the tag never reached the step detail. The verifier then
+    had no window and fell back to "exactly one window holds the text" -- which
+    is the weaker claim this whole file exists to stop standing in for the
+    stronger one.
+    """
+    from jarvis.tools import desktop_native as dn
+    from jarvis.tools.base import ToolContext
+
+    ctx = ToolContext()
+    result = {"status": "performed_unverified",
+              "reason": "cmd+n was posted. Whether it did what you meant is read separately."}
+    out = dn._finish("desktop_shortcut", result, ctx, "Pressed cmd+n",
+                     tag="[created_window:6004]")
+    detail = str(getattr(out, "detail", "") or getattr(out, "summary", "") or out)
+    assert "[created_window:6004]" in detail, detail
+
+
+def test_the_bound_observation_names_the_window_it_checked(fake):
+    """A receipt must say which document it verified, not just 'TextEdit'."""
+    fake({1: "Vantage connected mission", 2: "something else"})
+    obs = oa.observe_desktop_text("TextEdit", "", "Vantage connected mission",
+                                  role="AXTextArea", window_id=1)
+    assert obs.status == "verified", obs.detail
+    assert "window 1" in obs.detail, obs.detail
+
+
+def test_a_target_window_tag_is_read_as_the_documents_window():
+    """``target_window`` names where a later step must write."""
+    class _Step:
+        def __init__(self, detail): self.detail = detail
+
+    class _Mission:
+        steps = [_Step("Pressed cmd+n [target_window:5760]")]
+
+    assert oa._target_window(_Mission) == 5760
+    assert oa._created_window(_Mission) == 0

@@ -283,24 +283,98 @@ func findElements(in root: AXUIElement, matching predicate: ([String: Any]) -> B
 /// and precise enough to tell two documents apart -- window *titles* are not
 /// (they are all "Untitled" until saved), and a role-only `AXTextArea` lookup
 /// matches whichever document happens to be in front.
-func axWindow(matching windowID: Int, application: String) -> AXUIElement? {
+func axWindows(application: String) -> [AXUIElement] {
     let app = resolveApplication(application)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &value) == .success,
-          let windows = value as? [AXUIElement] else { return nil }
-    for window in windows {
-        var number: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, "AXWindowNumber" as CFString, &number) == .success,
-              let n = number as? Int else { continue }
-        if n == windowID { return window }
-    }
-    return nil
+          let windows = value as? [AXUIElement] else { return [] }
+    return windows
 }
 
-func locate(keyword: String, application: String, role: String, useTitle: Bool) -> (AXUIElement, [String: Any])? {
+/// The window's Core Graphics id as Accessibility reports it, or 0.
+///
+/// Kept for applications that publish it. Most do not: measured on TextEdit,
+/// `AXWindowNumber` answers `kAXErrorAttributeUnsupported` (-25205) for every
+/// window, so identity by number is never the path a mission can rely on.
+func axWindowNumber(_ window: AXUIElement) -> Int {
+    var number: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, "AXWindowNumber" as CFString, &number) == .success,
+          let number else { return 0 }
+    if let n = number as? Int { return n }
+    if let n = number as? NSNumber { return n.intValue }
+    return 0
+}
+
+func axFrame(_ window: AXUIElement) -> CGRect? {
+    var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
+          AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+          let posValue = posRef, let sizeValue = sizeRef else { return nil }
+    var pos = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(posValue as! AXValue, .cgPoint, &pos),
+          AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: pos, size: size)
+}
+
+func axWindowTitle(_ window: AXUIElement) -> String {
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
+          let t = title as? String else { return "" }
+    return t
+}
+
+/// The AX window that is the same window as the Core Graphics one `windowID`.
+///
+/// Identity is frame, not `AXWindowNumber`: the number attribute is absent on
+/// real applications (measured, TextEdit: -25205 on all ten windows), while the
+/// CG bounds and the AX position/size agree exactly -- window 5757 is
+/// (389,44,586x488) from both sides. The title is checked as well when both
+/// sides have one, because two untitled documents at the same size differ only
+/// by position and a position read at another instant could coincide.
+///
+/// This walks windows in the same order on both sides, so a frame that matches
+/// two windows is still ambiguous; the title separates those, and a surviving
+/// tie returns nil rather than picking one.
+func axWindow(matching windowID: Int, application: String) -> AXUIElement? {
+    guard let cg = readOnScreenWindows()?.first(where: { $0.windowID == windowID }) else {
+        return nil
+    }
+    let windows = axWindows(application: application)
+    var candidates: [AXUIElement] = []
+    for window in windows {
+        guard let frame = axFrame(window) else { continue }
+        let sameOrigin = abs(frame.origin.x - cg.bounds.origin.x) < 0.5
+            && abs(frame.origin.y - cg.bounds.origin.y) < 0.5
+        let sameSize = abs(frame.width - cg.bounds.width) < 0.5
+            && abs(frame.height - cg.bounds.height) < 0.5
+        if sameOrigin && sameSize { candidates.append(window) }
+    }
+    if candidates.count == 1 { return candidates[0] }
+    guard !candidates.isEmpty else { return nil }
+    let titled = candidates.filter { w in
+        let t = axWindowTitle(w)
+        return !t.isEmpty && t == cg.title
+    }
+    return titled.count == 1 ? titled[0] : nil
+}
+
+func locate(keyword: String, application: String, role: String, useTitle: Bool,
+            rootedAt windowID: Int = 0) -> (AXUIElement, [String: Any])? {
     let app = resolveApplication(application)
-    let root = AXUIElementCreateApplication(app.processIdentifier)
+    let root: AXUIElement
+    if windowID != 0 {
+        // Same idea as read_element_in_window: a caller that knows the document
+        // it means names it, so the lookup cannot settle on a sibling window's
+        // text area. Measured with ten TextEdit documents open: a role-only
+        // write answered target_ambiguous and wrote nothing.
+        guard let win = axWindow(matching: windowID, application: application) else {
+            return nil
+        }
+        root = win
+    } else {
+        root = AXUIElementCreateApplication(app.processIdentifier)
+    }
     let needle = keyword.lowercased()
     // An empty keyword means "the element with this role" -- there is no name
     // to match, which before this made a role-only target impossible to reach
@@ -703,12 +777,20 @@ func opWindows(application: String) -> Never {
         needle.isEmpty || w.owner.lowercased().contains(needle)
     }.map { $0.json }
     let front = NSWorkspace.shared.frontmostApplication
+    // The frontmost app's own topmost layer-0 window, so a caller can name the
+    // document it is about to write into instead of resolving a role-only
+    // selector against every open document of that app. Zero when the frontmost
+    // app has no ordinary window (a menu-bar app, or a sheet still opening).
+    let frontWindowID = front.flatMap { app -> Int? in
+        all.first { $0.pid == Int(app.processIdentifier) && $0.layer == 0 }?.windowID
+    } ?? 0
     Emit.out(.verified,
              "read \(windows.count) window(s)"
              + (application.isEmpty ? " on screen" : " for \(application)"),
              ["windows": windows,
               "screen_capture": true,
               "frontmost_application": front?.localizedName ?? "",
+              "frontmost_window_id": frontWindowID,
               "note": "bounds are global points, top-left origin — the same space "
                     + "every click and move in this tool accepts."])
 }
@@ -1771,7 +1853,8 @@ let settableTextRoles: Set<String> = ["AXTextField", "AXTextArea"]
 /// frontmost application), and `keyword`/`role` resolve one element inside it
 /// through `locate`. An ambiguous keyword is refused by `locate`, never guessed.
 func opSetElementValue(application: String, keyword: String, role: String,
-                       value: String, valueProvided: Bool) -> Never {
+                       value: String, valueProvided: Bool,
+                       windowID: Int = 0) -> Never {
     requireAX("setting an element's value")
 
     // No frontmost fallback: the whole point is a target the caller named. An
@@ -1795,10 +1878,14 @@ func opSetElementValue(application: String, keyword: String, role: String,
     let appName = app.localizedName ?? application
 
     guard let (element, described) = locate(keyword: keyword, application: application,
-                                            role: role, useTitle: true) else {
+                                            role: role, useTitle: true,
+                                            rootedAt: windowID) else {
         Emit.out(.target_not_found,
-                 "no element matching \(keyword) was found in \(appName), so nothing was written",
-                 ["application": appName, "role": role, "keyword": keyword])
+                 "no element matching \(keyword) was found in "
+                 + "\(windowID != 0 ? "window \(windowID) of " : "")\(appName), "
+                 + "so nothing was written",
+                 ["application": appName, "role": role, "keyword": keyword,
+                  "window_id": windowID])
     }
 
     let actualRole = (described["role"] as? String) ?? ""
@@ -2037,10 +2124,10 @@ let consumedKeysByOp: [String: Set<String>] = [
     "key":            ["key", "modifiers", "expect_app"],
     "focus":          ["application", "window"],
     "inspect":        ["application", "depth"],
-    "read_element":   ["application", "keyword", "role"],
+    "read_element":   ["application", "keyword", "role", "window_id"],
     "press_element":  ["application", "keyword", "role"],
     "verify_change":  ["application", "keyword", "role", "key", "value"],
-    "set_element_value": ["application", "keyword", "role", "value"],
+    "set_element_value": ["application", "keyword", "role", "value", "window_id"],
 ]
 
 /// Refuse any argument the operation does not consume, before it runs.
@@ -2141,7 +2228,8 @@ case "set_element_value":
     // fallback `str("value")` would return for an absent key.
     opSetElementValue(application: str("application"), keyword: str("keyword"),
                       role: str("role"), value: str("value"),
-                      valueProvided: params["value"] != nil)
+                      valueProvided: params["value"] != nil,
+                      windowID: int("window_id", 0))
 case "release_all":
     opReleaseAll()
 default:

@@ -117,10 +117,20 @@ def _result_message(result: Dict[str, Any], acted_phrase: str) -> str:
 
 
 def _finish(tool: str, result: Dict[str, Any], ctx: ToolContext,
-            acted_phrase: str, **extra: Any) -> Any:
-    """Map an executor result onto the tool result type the registry expects."""
+            acted_phrase: str, tag: str = "", **extra: Any) -> Any:
+    """Map an executor result onto the tool result type the registry expects.
+
+    ``tag`` is appended to whatever sentence is produced. It is separate from
+    ``acted_phrase`` because an executor result that carries its own ``reason``
+    replaces that phrase entirely -- measured: ``desktop_shortcut`` recorded
+    "cmd+n was posted. Whether it did what you meant is read separately." and
+    the ``[created_window:N]`` it had built was never stored, so the verifier
+    had no document to bind to.
+    """
     status = str(result.get("status") or "unknown")
     message = _result_message(result, acted_phrase)
+    if tag:
+        message = f"{message} {tag}".strip()
     payload = {
         "device": ctx.device_id,
         "desktop_status": status,
@@ -330,9 +340,66 @@ async def desktop_shortcut(ctx: ToolContext, modifiers: Optional[list] = None,
                     device=ctx.device_id)
     if not key:
         return fail("desktop_shortcut", "No key was named.", device=ctx.device_id)
+    # Windows already open before the shortcut, so the one it creates can be
+    # named afterwards. A mission that goes on to write and verify needs to say
+    # *which* document it made: "an Untitled window holds the text" is true of a
+    # note the mission never wrote, and verifying the frontmost one is how that
+    # text got mistaken for the mission's own.
+    from ..desktop import executor as _ex
+
+    # Bring the named application forward first. A mission that opened TextEdit
+    # in step 1 cannot assume it is still frontmost by step 2: measured, the
+    # owner's browser took focus mid-mission and the guard correctly refused to
+    # send cmd+n into it -- which is safe but leaves the mission depending on a
+    # person re-focusing the target between steps. Activation is done here, by
+    # the same executor that reads the frontmost application back, so it stays a
+    # verified operation rather than an assumption, and the guard below is
+    # unchanged: if activation does not actually take, nothing is pressed.
+    activated = ""
+    if expect_app:
+        current = (_ex.windows("").get("frontmost_application") or "")
+        if current and current.lower() != expect_app.lower():
+            focus = _ex.focus_application(expect_app)
+            activated = str(focus.get("reason") or "")
+            if str(focus.get("status") or "") != "verified":
+                return fail(
+                    "desktop_shortcut",
+                    f"{expect_app} is not frontmost (it is {current}), and bringing it "
+                    f"forward did not work: {activated or 'no reason given'}. Nothing "
+                    "was pressed, so no other application received the shortcut.",
+                    device=ctx.device_id, frontmost=current)
+
+    before = {w.get("window_id") for w in
+              (_ex.windows(expect_app).get("windows") or [])} if expect_app else set()
     result = executor.press_key(key, modifiers, expect_app=expect_app)
+    created = 0
+    if expect_app:
+        after = [int(w.get("window_id") or 0)
+                 for w in (_ex.windows(expect_app).get("windows") or [])]
+        fresh = [w for w in after if w and w not in before]
+        if len(fresh) == 1:
+            created = fresh[0]
     label = "+".join([*modifiers, key])
-    return _finish("desktop_shortcut", result, ctx, f"Pressed {label}")
+    message = f"Pressed {label}"
+    tag = ""
+    if created:
+        # The step record keeps only `detail`, so the document it created rides
+        # there as a tagged value the mission verifier reads. Without it the
+        # verifier can only ask "does any window hold this text?", which a note
+        # the mission never wrote would answer yes to.
+        tag = f"[created_window:{created}]"
+    elif expect_app:
+        # A shortcut that created nothing still aimed somewhere: cmd+n with a
+        # document already open makes no new window, and the step after this one
+        # writes into whatever window was frontmost. Recording it lets that step
+        # name the window instead of resolving a role-only target against every
+        # open document -- with several open, the role lookup picks the frontmost
+        # one, which is not necessarily the document this mission meant.
+        front = _ex.windows(expect_app)
+        front_id = int(front.get("frontmost_window_id") or 0)
+        if front_id:
+            tag = f"[target_window:{front_id}]"
+    return _finish("desktop_shortcut", result, ctx, message, tag=tag)
 
 
 # -- accessibility ------------------------------------------------------------
@@ -404,6 +471,34 @@ async def desktop_verify_change(ctx: ToolContext, application: str = "",
                    f"Checked {keyword!r} for {key} = {value}")
 
 
+def _mission_target_window(ctx: ToolContext) -> int:
+    """The window the running mission's previous step aimed at, or 0.
+
+    Read from the mission's own record, not from the tool arguments: the step
+    that made (or focused) the document is the one that knows its window, and
+    the step that writes into it must use the same one. Returns 0 for a one-off
+    command that never became a mission, which keeps the old role-based lookup.
+    """
+    import re as _re
+
+    if not getattr(ctx, "mission_id", "") or getattr(ctx, "core", None) is None:
+        return 0
+    try:
+        mission = ctx.core.missions.get(ctx.mission_id)
+    except Exception:                                    # noqa: BLE001 - a lookup must not break a write
+        return 0
+    if mission is None:
+        return 0
+    found = 0
+    for step in getattr(mission, "steps", None) or []:
+        detail = str(getattr(step, "detail", "") or "")
+        for tag in ("created_window", "target_window"):
+            m = _re.search(r"\[" + tag + r":(\d+)\]", detail)
+            if m:
+                found = int(m.group(1))
+    return found
+
+
 async def desktop_set_element_value(ctx: ToolContext, application: str = "",
                                     keyword: str = "", value: str = "",
                                     role: str = "", **_: Any) -> Any:
@@ -417,9 +512,12 @@ async def desktop_set_element_value(ctx: ToolContext, application: str = "",
         return fail("desktop_set_element_value",
                     "Name the application to write into; this never guesses a target.",
                     device=ctx.device_id)
-    result = executor.set_element_value(application, keyword, value, role=role)
-    return _finish("desktop_set_element_value", result, ctx,
-                   f"Wrote {value!r} into {keyword or role} in {application}")
+    window_id = _mission_target_window(ctx)
+    result = executor.set_element_value(application, keyword, value, role=role,
+                                        window_id=window_id)
+    where = f"window {window_id} of {application}" if window_id else application
+    message = f"Wrote {value!r} into {keyword or role} in {where}"
+    return _finish("desktop_set_element_value", result, ctx, message)
 
 async def desktop_control_probe(ctx: ToolContext, **_: Any) -> Any:
     """Move the pointer in a small, bounded square and report what moved back.

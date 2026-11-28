@@ -731,12 +731,16 @@ class JarvisCore:
                     or str(getattr(rules_plan, "intent", "")) == "unknown")
         if not misaligned and not unrouted:
             return None
-        if unrouted and not self.settings.llm_enabled:
-            return None
 
         plan = self._goal_mission_plan(request)
         route = "deterministic_goal"
         if plan is None:
+            # The model is the fallback, not a prerequisite: an offline backend
+            # still runs the goals the recogniser knows. Gating on the provider
+            # *before* the deterministic compile made every offline goal a
+            # "I did not understand", measured on the exact brief sentence.
+            if not self.settings.llm_enabled:
+                return None
             goal, error = await interpret(self.router.complete_json, request.text)
             if goal is None:
                 log.info("semantic goal not produced",

@@ -364,7 +364,7 @@ def press_element(application: str, keyword: str, *, role: str = "",
 
 
 def set_element_value(application: str, keyword: str, value: str, *,
-                      role: str = "") -> Dict[str, Any]:
+                      role: str = "", window_id: int = 0) -> Dict[str, Any]:
     """Type into a text field by naming it, instead of clicking then typing.
 
     The executor refuses a secure field, a non-text role, and a field that says
@@ -372,10 +372,15 @@ def set_element_value(application: str, keyword: str, value: str, *,
     here means the field really holds the text, not that a key was posted at
     whatever happened to be focused. It requires an application: there is
     deliberately no "frontmost" fallback for a write.
+
+    ``window_id`` roots the lookup at one document. A mission that created a
+    window passes it, so the write lands in that window even when the same
+    application has several documents open.
     """
     return _run("set_element_value", [f"application={application}",
                                       f"keyword={keyword}", f"role={role}",
-                                      f"value={value}"])
+                                      f"value={value}",
+                                      f"window_id={int(window_id)}"])
 
 def verify_change(application: str, keyword: str, *, key: str, value: str,
                   role: str = "") -> Dict[str, Any]:

@@ -466,9 +466,8 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
         # own, so requiring a keyword made every note mission unobservable.
         if not app or not (keyword or role) or not expected:
             return None
-        return lambda: observe_desktop_text(
-            app, keyword, expected, role=role,
-            window_id=int(parsed.get("window_id") or 0),
+        return lambda window_id=0: observe_desktop_text(
+            app, keyword, expected, role=role, window_id=window_id,
             timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
     return None
 
@@ -543,9 +542,14 @@ def observe_desktop_text(application: str, keyword: str, expected: str, *,
                 f"the intended document (window {window_id}) is no longer readable "
                 f"in {application}")
         if (actual == want) or (truncated and actual == want[:VALUE_CAP]):
-            return Observation("verified", f"{application} holds exactly the requested text")
+            return Observation(
+                "verified",
+                f"window {window_id} of {application} -- the document this mission "
+                "created -- holds exactly the requested text")
         return Observation(
-            "failed", f"{application} holds {actual[:80]!r}, not the requested text")
+            "failed",
+            f"window {window_id} of {application} holds {actual[:80]!r}, not the "
+            "requested text")
 
     # No recorded window: verify against content, and only when it is unique.
     matches, seen = [], 0
@@ -614,12 +618,62 @@ def verifier_from_spec(spec: str, condition_id: str):
                 "this build has no observer for that condition",
             ).to_verification(condition_id)
         try:
-            return observation().to_verification(condition_id)
+            # A step that created a window records it in its detail; the
+            # observer is pointed at that document rather than at whichever one
+            # happens to be in front. Read here, at verification time, because
+            # the id does not exist until the step has run.
+            bound = _created_window(mission)
+            if bound:
+                try:
+                    obs = observation(window_id=bound)
+                except TypeError:
+                    # An observer that does not take a window can only describe
+                    # the application, so a window-bound mission falls back to
+                    # its own unbound check rather than failing outright.
+                    obs = observation()
+            else:
+                obs = observation()
+            return obs.to_verification(condition_id)
         except Exception as exc:  # an observer must never crash a verification pass
             return Observation(_UNKNOWN, f"the observer raised: {exc}").to_verification(
                 condition_id)
 
     return verify
+
+
+def _created_window(mission) -> int:
+    """The window id a mission's steps recorded creating, or 0.
+
+    Only a step whose tool reported one carries it, and only the newest is
+    used: a mission that makes two documents is verified against the second,
+    which is the one a later "the note you made" refers to.
+    """
+    return _last_tagged_window(mission, "created_window")
+
+
+def _target_window(mission) -> int:
+    """The window id the mission's *next* step is aimed at, or 0.
+
+    ``created_window`` says what a step made; this reads the window a later step
+    was pointed at (``[target_window:N]``). The distinction matters when a write
+    follows a create: the write must go into the document the mission made, and
+    with several text areas open a role-only lookup has no way to tell them
+    apart -- measured, it answered ``target_ambiguous`` and wrote nothing.
+    """
+    return _last_tagged_window(mission, "target_window")
+
+
+def _last_tagged_window(mission, tag: str) -> int:
+    import re as _re
+
+    found = 0
+    pattern = _re.compile(r"\[" + tag + r":(\d+)\]")
+    for step in getattr(mission, "steps", None) or []:
+        detail = str(getattr(step, "detail", "") or "")
+        m = pattern.search(detail)
+        if m:
+            found = int(m.group(1))
+    return found
 
 
 def supported_kinds() -> List[Dict[str, Any]]:
