@@ -7838,3 +7838,63 @@ true record of a probe I ran; it is not evidence of a real device. It was left
 in place because the ledger is hash-chained and deleting a row would break the
 chain — verified intact afterwards: **193 links, 0 mismatches**. A future reader
 should read that one row as test traffic.
+
+## 58. R9.3 is deployed, from a clean tree (2026-11-28)
+
+### What unblocked it
+
+The blocker was a single uncommitted change to `macos/Vantage/assemble_app.sh`
+that refuses to package a binary older than its source. That guard is the fix for
+a real failure mode — a stale release binary was packaged once and the feature it
+lacked was reported as present — so it was committed as-is rather than stashed or
+reverted (`d50d87e`).
+
+The untracked `docs/PROJECT_REPORT_2026-11-21.md` was moved aside for the build
+and restored immediately afterwards, unchanged (12,226 bytes). No tracked file
+was modified.
+
+### The candidate
+
+| Field | Value |
+|---|---|
+| Source revision | `d50d87e` |
+| Working tree | **clean** |
+| Binary newer than every source | yes — verified before assembling (`09:10` vs newest source `09:09`) |
+| Signature | `com.jarvisforge.vantage`, valid on disk |
+| Bundle contents | `_validated_device_id` ×3, `sign_device_assertion` ×5 |
+
+Installed to `/Applications/Vantage.app`; the previous bundle is kept at
+`/Applications/Vantage.app.prefix.r9.3`, not deleted. Launched as pid 79893,
+backend 79910 running from the installed bundle.
+
+### Verified live on the installed app
+
+| Check | Before (fa77f1c) | After (d50d87e) |
+|---|---|---|
+| Master token + `X-Vantage-Device-Id: victim-phone` | `by=victim-phone surface=test` | **`by=laptop_main surface=master`** |
+| Body `source=native` | honoured | **ignored; surface=master** |
+
+The identical request, an hour apart, against a changed binary. The claimed
+device identity is discarded and the body-supplied origin is discarded.
+
+### Picker re-accepted after the rebuild
+
+| Step | Observed |
+|---|---|
+| Open phone_main | Effective preset **Operator**, 150 / 40 / 27 — persisted across a binary swap |
+| Choose Observer | "Use Observer for this device?" + "This restricts 168 more capabilities" (195−27, correct) |
+| Apply | Panel: **"Applied observer"**, 22 / 0 / 195 |
+| Backend cross-check | `preset=observer`, `{allowed:22, restricted_by_preset:195}` |
+| Restore | Operator restored; backend `{allowed:150, confirmation_required:40, restricted_by_preset:27}` |
+
+A mis-click during the restore also confirmed the UI's own honesty: pressing the
+button then at index 3 applied **Custom**, and the panel said so (160/57) rather
+than pretending. The list reorders once a preset is in force, so the index is not
+a stable handle — the alert title was checked before the second attempt.
+
+### Still open
+
+`R9.4-app-launch-blocked`: every `open_application` is refused as "/Applications
+is a protected system location" while reads execute. Unchanged by this build and
+unrelated to the identity work. Android → Mac *mutation* therefore still cannot
+be demonstrated; the read path was demonstrated in §56.
