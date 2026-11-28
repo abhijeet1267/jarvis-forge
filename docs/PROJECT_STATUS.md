@@ -8475,3 +8475,25 @@ deliberate: the local phone page uses them directly.
 product could not complete a pairing. The unit tests exercised each layer against
 a mock; nothing exercised the **two allowlists against each other**, and the one
 test that tried compared a copy. That is now a real assertion.
+
+### 65-A. A refused request destroyed a working pairing
+
+With the allowlist fixed, the 403 itself revealed a second defect behind it.
+
+`execute()` cleared the stored session **and** the certificate fingerprint on any
+403, treating it as `TokenRevoked`. A 403 does not mean that. The backend returns
+it for an out-of-surface path, a same-origin requirement, a refused bootstrap, and
+a session trying to manage sessions. So one refused request — including the
+client's own post-pairing `/health` probe — deleted the pairing the person had
+just completed, and the setup screen emptied itself while they were looking at it.
+
+401 is now the one code that clears the credential, because it is the one that
+means the credential is no longer accepted. A 403 carries the backend's own
+`detail` through as `ApiException.Forbidden` and leaves the pairing intact.
+
+Two handlers had to follow: `SetupViewModel` gained a `Forbidden` branch (the
+gateway answers a bad pairing code with 403, so that message is preserved), and
+`GoogleViewModel` maps it to the backend's reason.
+
+Tests: `a_forbidden_request_keeps_the_pairing` and `a_401_still_clears_the_session`
+pin both directions. Android module now 134 tests, 0 failures.
