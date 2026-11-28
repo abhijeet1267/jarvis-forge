@@ -76,7 +76,7 @@ class _Plan:
 #: sentence does not name the text, this declines and the ordinary routes
 #: handle it (usually by asking).
 _NOTE_TARGET = r"(?:a\s+)?(?:new\s+|temporary\s+|scratch\s+|temp\s+)*" \
-               r"(?:document|note|file|textedit\s+document)"
+               r"(?:textedit\s+)?(?:document|note|file|memo)"
 #: How the text is introduced. "type X" is as common as "containing X", and the
 #: V29 sentence uses both ("create ... document, type X, and verify the text"),
 #: so the verb form has to be one of the separators or the goal is missed
@@ -87,7 +87,7 @@ _NOTE_PAYLOAD = (r"(?:containing|contain|that\s+says|saying|with\s+the\s+text|"
                  r"[\"“']?(?P<body>.+?)[\"”']?\s*$")
 
 _NOTE_GOAL = re.compile(
-    rf"\b(?:create|make|open|write|type)\b.*?{_NOTE_TARGET}.*?{_NOTE_PAYLOAD}",
+    rf"\b(?:create|make|open|write|type|put|add|drop|save)\b.*?{_NOTE_TARGET}.*?{_NOTE_PAYLOAD}",
     re.I | re.S)
 
 #: Phrases that mean "and then show me it worked". Their presence is what makes
@@ -114,7 +114,11 @@ def note_goal(text: str) -> Optional[List[_Action]]:
     # the text X, not the sentence about verifying. The leading comma matters --
     # "document, type X, and verify the text" captured "X," and the comma would
     # have been typed into the document.
-    body = re.split(r"[,\s]+and\s+(?:then\s+)?(?:verify|check|confirm)\b",
+    body = re.split(r"[,\s]+and\s+(?:then\s+)?(?:verify|check|confirm|make\s+sure)\b",
+                    body, maxsplit=1, flags=re.I)[0]
+    # A trailing clause can also arrive with no "and": "… saying X, make sure the
+    # wording is right." The instruction is still not part of the note.
+    body = re.split(r"[,\s]+(?:and\s+)?(?:make\s+sure|verify|check|confirm)\b",
                     body, maxsplit=1, flags=re.I)[0]
     body = body.strip().strip(",;:").strip()
     if not body or len(body) > MAX_NOTE_CHARS:

@@ -1547,6 +1547,22 @@ class RulePlanner:
         # saw it. Hand the sentence on unchanged.
         if re.search(r"\bresearch\s+notes?\b", text):
             return None
+        # A *document* is its own store too. "Put a little reminder in a fresh
+        # TextEdit note saying X" matched "note ..." here and was filed as a
+        # long-term fact: measured 2026-11-29, the reply was "Got it. I will
+        # remember: saying my Vantage local intelligence is working", and the
+        # document the person asked for was never created. The verb is not the
+        # intent -- the destination is. When the sentence names a document,
+        # editor or file the note belongs in, this route declines and the
+        # sentence reaches the goal compiler.
+        if re.search(
+                r"\b(?:in|into|inside|on|to)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+)?"
+                r"(?:new\s+|fresh\s+|temporary\s+|temp\s+|scratch\s+)?"
+                r"(?:textedit\s+)?(?:note|document|file|memo)\b", text, re.I):
+            return None
+        if re.search(r"\b(?:textedit|word|pages|notes\.app|finder)\b", text, re.I) \
+                and re.search(r"\b(?:write|put|type|create|make|open)\b", text, re.I):
+            return None
         content = self._match(r"\b(?:remember|note|keep in mind)\b[:,]?\s+(?:that\s+)?(.+)", raw)
         if content is None:
             return None
