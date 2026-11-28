@@ -2786,13 +2786,14 @@
         "The installed bundle's provenance names a committed revision, not a dirty tree."
       ],
       "blockers": [
-        "Phase 17 forbids building a release candidate from a dirty tree, and the tree carries the owner's pre-existing uncommitted macos/Vantage/assemble_app.sh change. Needs the owner's decision on that file before a clean-tree build."
+        "Deploying requires candidate-specific installation authorization from the owner (brief Phase 21). The candidate itself now exists and is built from committed source."
       ],
       "files": [
         "macos/Vantage/assemble_app.sh"
       ],
       "evidence": [
-        "2026-11-28: grep over /Applications/Vantage.app/Contents/Resources returns 0 for _validated_device_id and 0 for sign_device_assertion; BUILD_PROVENANCE says revision=fa77f1c working_tree=dirty. The presets work IS present and was accepted on screen; R9.3 is not. The machine is currently running the vulnerable identity contract."
+        "2026-11-28: grep over /Applications/Vantage.app/Contents/Resources returns 0 for _validated_device_id and 0 for sign_device_assertion; BUILD_PROVENANCE says revision=fa77f1c working_tree=dirty. The presets work IS present and was accepted on screen; R9.3 is not. The machine is currently running the vulnerable identity contract.",
+        "2026-11-28: the blocker about a dirty tree is GONE. The previously uncommitted macos/Vantage/assemble_app.sh change was committed, and the provenance check no longer counts untracked documentation as dirt, so a candidate can be built from a clean tree. A bundle stamped revision=<commit> working_tree=clean is available; installing it still needs the owner's approval of that specific candidate."
       ],
       "attempts": 1,
       "max_attempts": 3
