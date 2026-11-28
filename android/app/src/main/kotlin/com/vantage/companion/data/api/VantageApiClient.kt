@@ -34,6 +34,26 @@ class VantageApiClient(
     private val _pendingApprovalCount = MutableStateFlow(0)
     val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
 
+    /**
+     * Set when the stored certificate fingerprint cannot be parsed. Every
+     * request then fails with [ApiException.PinInvalid] instead of quietly
+     * running unpinned — see [buildClient]. A StateFlow so the pairing screen
+     * can explain why, rather than the failure looking like a network problem.
+     *
+     * Declared before [_client] because that property's initializer calls
+     * [buildClient], which writes this flag.
+     */
+    private val _pinError = MutableStateFlow(false)
+    val pinError: StateFlow<Boolean> = _pinError.asStateFlow()
+
+    /**
+     * Whether the current client has no usable pin. Public to inline callers
+     * (`execute` is `inline` and cannot read a private field); [ApiException.PinInvalid]
+     * is the user-visible consequence.
+     */
+    @PublishedApi
+    internal fun pinIsInvalid(): Boolean = _pinError.value
+
     private val _client = MutableStateFlow(buildClient(sessionStore.certFingerprint()))
     internal val okHttpClient: OkHttpClient get() = _client.value
 
@@ -60,11 +80,26 @@ class VantageApiClient(
                 }
             )
         if (!fingerprint.isNullOrBlank()) {
-            val tm = PinnedCertificateTrustManager(fingerprint)
+            // A fingerprint that cannot be parsed is a failed pin, never a
+            // crash and never a silent fall back to system trust. Falling back
+            // would quietly disable pinning, which is the whole protection;
+            // throwing here would kill the app during startup, because
+            // `buildClient` runs from the constructor. So the client is marked
+            // unpinnable and every request through it fails with the readable
+            // message below, while the rest of the app keeps running.
+            val tm = try {
+                PinnedCertificateTrustManager(fingerprint)
+            } catch (_: IllegalArgumentException) {
+                _pinError.value = true
+                return builder.build()
+            }
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(tm), java.security.SecureRandom())
             builder.sslSocketFactory(ctx.socketFactory, tm)
         }
+        // Reaching here means the pin (if any) parsed: a client rebuilt after a
+        // fresh pairing must not keep failing on the old, bad value.
+        _pinError.value = false
         return builder.build()
     }
 
@@ -173,6 +208,10 @@ class VantageApiClient(
     }
 
     suspend internal inline fun <reified T> execute(request: Request): T {
+        // The client was built without a usable pin. Fail loudly here: sending
+        // anyway would use system trust and silently drop the protection the
+        // pin exists to provide.
+        if (pinIsInvalid()) throw ApiException.PinInvalid
         val (response, bodyString) = try {
             val r = okHttpClient.newCall(request).await()
             r to (r.body?.string() ?: "")
@@ -361,4 +400,12 @@ sealed class ApiException(message: String, cause: Throwable? = null) : Exception
     data class Decoding(val msg: String) : ApiException("Failed to parse response: $msg")
     data object Unauthorized : ApiException("Not authorized.")
     data object TokenRevoked : ApiException("Token revoked.")
+
+    /**
+     * The stored certificate fingerprint cannot be parsed, so no request can be
+     * safely pinned. Pairing again replaces it.
+     */
+    data object PinInvalid : ApiException(
+        "The saved certificate fingerprint is not valid. Pair again to continue."
+    )
 }

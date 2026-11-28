@@ -8116,3 +8116,91 @@ same pattern is used in `test_r97_proven_surface.py`.
 The installed `/Applications/Vantage.app` still runs the previously shipped code
 (`revision: null`), so R9.7 is proven in the working tree only. Deploying it
 requires candidate-specific installation authorization.
+
+## 61. R9.6: a corrupt stored fingerprint bricked the Android app (2026-11-28)
+
+### The defect
+
+A mistyped pairing field persisted a 47-character value
+(`2EFECBCBDC886707F71750AA344DA6DAB8127.0.0.1:8766`), and from then on every
+launch died before any screen appeared:
+
+```
+FATAL EXCEPTION: main / Process: com.vantage.companion
+java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication:
+  java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars
+  at android.app.ActivityThread.handleBindApplication
+```
+
+`pm clear com.vantage.companion` was the only recovery. The validation itself was
+correct — `PinnedCertificateTrustManager.normalize` should reject a non-64-hex
+value. The defect was *where* it ran: the check is in the trust manager's
+constructor, and the trust manager is constructed by `VantageApiClient`, which
+`VantageApplication.onCreate` builds. A bad persisted value was therefore fatal
+during application creation, so the app could never start far enough to offer the
+pairing screen that would fix it.
+
+Nothing ever validated the value before it was *stored*, either:
+`SetupViewModel.connect()` checked only `fp.isBlank()`.
+
+### The fix — three layers
+
+A stored credential the app cannot use is a re-pair, not a crash.
+
+1. **`SessionStore.certFingerprint()`** normalizes the stored value and, when it
+   is not a fingerprint, returns `null` *and removes it*. The app starts, reads
+   "no fingerprint", and shows Setup. Clearing it matters: leaving it would make
+   every launch quietly fail once instead of never.
+2. **`VantageApiClient`** no longer throws during construction. `buildClient`
+   catches the rejection, sets a `pinError` flag, and returns a client that is
+   deliberately *not* pinned — then every request fails with
+   `ApiException.PinInvalid`. Running unpinned instead would silently remove the
+   protection the pin exists for, so the failure is loud and readable.
+3. **`SetupViewModel.connect()`** validates the typed value before storing it, so
+   a typo is refused on the screen where it can be corrected.
+
+A later successful `setPinnedFingerprint` clears the flag, so re-pairing recovers
+without a restart.
+
+### Verification — BLOCKED, and stated as such
+
+**The Kotlin changes are written and reviewed but not compiled and not tested.**
+
+There is no JDK and no Android SDK on this machine:
+
+```
+$ java -version
+The operation couldn't be completed. Unable to locate a Java Runtime.
+$ /usr/libexec/java_home -V
+Unable to locate a Java Runtime.
+$ which adb
+adb not found
+$ cat android/local.properties
+(absent)
+```
+
+The toolchain that built the existing
+`android/app/build/outputs/apk/debug/app-debug.apk` and drove the `eg34` emulator
+has since been removed. Installing a JDK and SDK is a system-wide install the
+owner has not authorized, so this stays BLOCKED rather than being worked around.
+
+What *was* checked, by reading the diff only — not a substitute for a compiler:
+
+- Property-initialization order: `_pinError` is declared before `_client`, whose
+  initializer calls `buildClient`, which writes it.
+- `execute()` is `inline` and so cannot read a private field; the check goes
+  through `@PublishedApi internal fun pinIsInvalid()`.
+- `certFingerprint()` has one production caller (`VantageApiClient`) and one
+  pre-filler (`SetupViewModel`), both of which handle `null`.
+- The test file's structure (seven `@Test`s, companion object last) was verified.
+
+Tests written, awaiting a toolchain: `a_malformed_stored_fingerprint_reads_as_absent`
+(uses the measured 47-character value) and `a_person_typed_fingerprint_is_normalized`;
+`fingerprint_round_trips_and_blank_is_absent` was corrected to use a real 64-hex
+fingerprint, since its old partial value is precisely what the fix now rejects.
+
+### To unblock
+
+`.venv` cannot help; this needs a JDK (17+) and the Android SDK. With those,
+`cd android && ./gradlew test` runs the new tests and `./gradlew assembleDebug`
+produces an APK to install on `eg34`.

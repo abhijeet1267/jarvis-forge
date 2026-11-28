@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.vantage.companion.data.api.PinnedCertificateTrustManager
 import com.vantage.companion.data.api.PinnedCertificateTrustManager.MismatchException
 import java.util.UUID
 
@@ -98,6 +99,20 @@ class SetupViewModel(
             _state.value = SetupUiState.Error(
                 "Enter the certificate fingerprint shown on your laptop. " +
                     "Without it the connection can't be verified."
+            )
+            return
+        }
+        // Validate before storing. Measured 2026-11-28: this check did not
+        // exist, so a mistyped value went straight to disk and every later
+        // launch died in the trust manager's constructor — the app could not
+        // start to show this screen again. A wrong fingerprint is refused here,
+        // where it can still be corrected.
+        try {
+            PinnedCertificateTrustManager.normalize(fp)
+        } catch (_: IllegalArgumentException) {
+            _state.value = SetupUiState.Error(
+                "That is not a certificate fingerprint. It should be 64 hex " +
+                    "characters (the value shown on your laptop)."
             )
             return
         }

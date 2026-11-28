@@ -2799,13 +2799,16 @@
     },
     "R9.6-android-bricks-on-corrupt-stored-fingerprint": {
       "title": "The Android app crashes on launch if the stored cert fingerprint is malformed, with no recovery",
-      "status": "pending",
+      "status": "blocked",
       "priority": 3,
       "acceptance": [
         "A malformed stored fingerprint does not prevent the app from starting; the app clears the unusable value and shows the pairing screen, or fails that one connection with a readable message while the rest of the app runs.",
         "A test covers the malformed-stored-value path and passes."
       ],
-      "blockers": [],
+      "blockers": [
+        "No JDK and no Android SDK on this machine: `java` resolves to a stub that reports 'Unable to locate a Java Runtime', `/usr/libexec/java_home` finds nothing, adb/emulator are not on disk, and android/local.properties is absent. The toolchain that built the existing app-debug.apk and drove the eg34 emulator has since been removed.",
+        "So the Kotlin changes below are written and reviewed but NOT compiled and NOT tested. Installing a JDK/SDK is a system-wide install the owner has not authorized."
+      ],
       "files": [
         "android/app/src/main/kotlin/com/vantage/companion/data/api/PinnedCertificateTrustManager.kt",
         "android/app/src/main/kotlin/com/vantage/companion/VantageApplication.kt",
@@ -2817,10 +2820,17 @@
         "  java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication: java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars",
         "  at android.app.ActivityThread.handleBindApplication",
         "The validation itself is correct (PinnedCertificateTrustManager.normalize throws on a non-64-hex value). The defect is WHERE it throws: the check runs while the application object is being created, so a bad persisted value is fatal and the app cannot start to offer a way to fix it. `adb shell pm clear com.vantage.companion` was the only recovery.",
-        "Should be: catch the malformed value when loading the stored session, treat it as 'not paired' and show the Setup screen, so the user can re-pair. A stored credential that fails validation is a re-pair, not a crash."
+        "Should be: catch the malformed value when loading the stored session, treat it as 'not paired' and show the Setup screen, so the user can re-pair. A stored credential that fails validation is a re-pair, not a crash.",
+        "AUTHORED 2026-11-28, NOT COMPILED: SessionStore.certFingerprint() now normalizes the stored value via PinnedCertificateTrustManager.normalize and, on IllegalArgumentException, removes the key and returns null.",
+        "AUTHORED, NOT COMPILED: VantageApiClient gains a private _pinError StateFlow (declared before _client, whose initializer calls buildClient), a @PublishedApi internal pinIsInvalid() so the inline execute() can read it, and ApiException.PinInvalid. buildClient catches IllegalArgumentException, sets the flag and returns an unpinned-but-flagged client; execute() throws PinInvalid before sending.",
+        "AUTHORED, NOT COMPILED: SetupViewModel.connect() validates the typed fingerprint with PinnedCertificateTrustManager.normalize before store.saveCertFingerprint, showing a readable error instead of persisting an unusable value.",
+        "AUTHORED, NOT COMPILED: SessionStoreTest gains a_malformed_stored_fingerprint_reads_as_absent (using the measured 47-char value) and a_person_typed_fingerprint_is_normalized; fingerprint_round_trips_and_blank_is_absent now uses a real 64-hex fingerprint, because its old partial value is exactly what the fix rejects.",
+        "BLOCKED: cannot run ./gradlew test or assembleDebug here -- no JDK, no Android SDK, no adb.",
+        "REVIEWED BY READING THE DIFF ONLY: property-initialization order (_pinError before _client), inline visibility (@PublishedApi internal), and the absence of other certFingerprint() callers were each checked by hand. None of that is a substitute for a compiler."
       ],
-      "attempts": 0,
-      "max_attempts": 3
+      "attempts": 1,
+      "max_attempts": 3,
+      "fix": "Three layers, so a malformed fingerprint is a re-pair rather than a crash: (1) SessionStore.certFingerprint() validates the stored value and returns null (removing it) when it is not a fingerprint, so the app starts and shows Setup; (2) VantageApiClient.buildClient no longer throws when the trust manager rejects a value -- it sets pinError, and execute() then fails every request with ApiException.PinInvalid rather than silently running unpinned; (3) SetupViewModel.connect() validates before storing, so a mistyped value is refused where it can still be corrected."
     },
     "R9.7-gateway-forwarded-surface-ignored-on-command": {
       "title": "A phone's command is recorded with surface=master, erasing the surface the gateway forwarded",
