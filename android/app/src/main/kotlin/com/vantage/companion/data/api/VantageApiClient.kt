@@ -96,6 +96,28 @@ class VantageApiClient(
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(tm), java.security.SecureRandom())
             builder.sslSocketFactory(ctx.socketFactory, tm)
+        } else if (sessionStore.sessionToken() != null) {
+            // No usable pin, but a session credential is stored.
+            //
+            // This is the state a cleared corrupt fingerprint leaves behind:
+            // SessionStore now drops the unparseable value, so the next
+            // `certFingerprint()` returns null -- and with no pin the block
+            // above is skipped, so the client would be built with *system*
+            // trust. AuthInterceptor attaches X-JARVIS-Token to every request,
+            // so the companion would hand its session token to whoever the
+            // public CA system happens to vouch for. Pinning exists precisely
+            // because the gateway's certificate is self-signed and no CA should
+            // be trusted for it.
+            //
+            // A session token is not host identity. If the host cannot be
+            // verified, the token does not travel: mark the pin unusable and
+            // let execute() fail with a readable re-pair message. Declining to
+            // send is the whole point -- a null pin with *no* session is
+            // legitimate (unit tests against a local mock, and the pairing
+            // screen before anything is stored), which is why this branch is
+            // gated on a stored token rather than on the null alone.
+            _pinError.value = true
+            return builder.build()
         }
         // Reaching here means the pin (if any) parsed: a client rebuilt after a
         // fresh pairing must not keep failing on the old, bad value.
@@ -402,10 +424,15 @@ sealed class ApiException(message: String, cause: Throwable? = null) : Exception
     data object TokenRevoked : ApiException("Token revoked.")
 
     /**
-     * The stored certificate fingerprint cannot be parsed, so no request can be
-     * safely pinned. Pairing again replaces it.
+     * The host's certificate cannot be verified, so no request may be sent.
+     *
+     * Two states reach this: a stored fingerprint that does not parse, and a
+     * session token with no fingerprint to pin. In both cases the connection
+     * would otherwise fall back to system trust, which the gateway's
+     * self-signed certificate is deliberately not covered by. Pairing again
+     * establishes a verifiable host identity.
      */
     data object PinInvalid : ApiException(
-        "The saved certificate fingerprint is not valid. Pair again to continue."
+        "This phone cannot verify your laptop's certificate. Pair again to continue."
     )
 }

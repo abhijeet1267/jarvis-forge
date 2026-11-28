@@ -49,6 +49,11 @@ class GoogleViewModelTest {
         server.start()
         store = SessionStore(InMemorySharedPreferences(), InMemorySharedPreferences())
         store.saveBackendURL(server.url("/").toString().trimEnd('/'))
+        // A session token is only carried alongside a host it can be verified
+        // against, so the fixture pins. MockWebServer is plain http and never
+        // exercises the pin; its presence is what makes this the paired state.
+        store.saveCertFingerprint(
+            "3DF3CB13C0F3760315C86D71DA911286BA69E648421D4136348F0DDFE9E3E435")
         store.saveSession("CMP_test", "phone")
         client = VantageApiClient(store)
     }

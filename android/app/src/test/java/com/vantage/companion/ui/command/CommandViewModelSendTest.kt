@@ -70,6 +70,12 @@ class CommandViewModelSendTest {
     private fun viewModel(): CommandViewModel {
         val store = SessionStore(InMemorySharedPreferences(), InMemorySharedPreferences())
         store.saveBackendURL(server.url("/").toString().trimEnd('/'))
+        // The client refuses to carry a session token with no host to verify it
+        // against, so a fixture that stores one must pin too. MockWebServer is
+        // plain http, so the pin is never exercised -- its presence is what
+        // makes this the same state a paired device is in.
+        store.saveCertFingerprint(
+            "3DF3CB13C0F3760315C86D71DA911286BA69E648421D4136348F0DDFE9E3E435")
         store.saveSession("session-token", "phone")
         return CommandViewModel(VantageApiClient(store), store)
     }

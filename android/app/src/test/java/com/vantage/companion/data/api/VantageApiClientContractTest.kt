@@ -30,16 +30,30 @@ class VantageApiClientContractTest {
     @After
     fun tearDown() { runCatching { server.shutdown() } }
 
+    /**
+     * A fingerprint to pin in the fixtures.
+     *
+     * It never has to match anything: [MockWebServer] speaks plain http, so the
+     * pin's trust manager is simply unused. What matters is that the store
+     * holds *a* usable pin, because the client now refuses to carry a session
+     * token when it has none to verify the host against. Fixtures that skipped
+     * the pin would be exercising a state production no longer allows.
+     */
+    private val testFingerprint =
+        "3DF3CB13C0F3760315C86D71DA911286BA69E648421D4136348F0DDFE9E3E435"
+
     private fun storeWith(url: String, token: String? = null): SessionStore {
         val store = SessionStore(InMemorySharedPreferences(), InMemorySharedPreferences())
         store.saveBackendURL(url)
-        if (token != null) store.saveSession(token, "phone")
+        if (token != null) {
+            store.saveCertFingerprint(testFingerprint)
+            store.saveSession(token, "phone")
+        }
         return store
     }
 
     private fun client(url: String, token: String? = null): VantageApiClient =
         VantageApiClient(storeWith(url, token))
-
     private fun responseFrom(body: String, code: Int = 200): MockResponse =
         MockResponse().setResponseCode(code)
             .setHeader("Content-Type", "application/json").setBody(body)
