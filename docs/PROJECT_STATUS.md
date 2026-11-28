@@ -8162,45 +8162,55 @@ A stored credential the app cannot use is a re-pair, not a crash.
 A later successful `setPinnedFingerprint` clears the flag, so re-pairing recovers
 without a restart.
 
-### Verification — BLOCKED, and stated as such
+### Verification — compiled, unit-tested, and reproduced on device
 
-**The Kotlin changes are written and reviewed but not compiled and not tested.**
+**An earlier pass of this section reported BLOCKED. That was wrong**, and the
+correction is recorded rather than quietly overwritten: the toolchain *is* on
+this machine at `~/AppData/ActionMesh-fork/android-toolchain/{jdk,sdk}` (JDK
+17.0.21 Temurin, plus an SDK with `adb` and `emulator`). The first search looked
+only at `/Library/Java/JavaVirtualMachines`, `/opt/homebrew/opt` and
+`~/Library/Android/sdk` and missed it. Brief B authorizes using those existing
+binaries, and the ActionMesh project was not modified.
 
-There is no JDK and no Android SDK on this machine:
+**Compiled.** `android/gradlew -p android :app:testDebugUnitTest` →
+BUILD SUCCESSFUL, with `compileDebugKotlin` and `compileDebugUnitTestKotlin`
+both executing. The only warnings are pre-existing `MasterKeys` deprecations.
+
+**Unit tests.** The whole Android module is **126 tests, 0 failures, 0 errors, 0
+skipped**. `SessionStoreTest` is 8/8, including the two added here.
+
+**The defect, reproduced on the emulator first.** Wrote the measured 47-character
+value into `shared_prefs/vantage_prefs.xml` through `run-as`, then launched the
+previous build:
 
 ```
-$ java -version
-The operation couldn't be completed. Unable to locate a Java Runtime.
-$ /usr/libexec/java_home -V
-Unable to locate a Java Runtime.
-$ which adb
-adb not found
-$ cat android/local.properties
-(absent)
+FATAL EXCEPTION: main
+  java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication:
+    java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars
+    at PinnedCertificateTrustManager.<init>(PinnedCertificateTrustManager.kt:55)
+    at VantageApiClient.buildClient(VantageApiClient.kt:63)
 ```
 
-The toolchain that built the existing
-`android/app/build/outputs/apk/debug/app-debug.apk` and drove the `eg34` emulator
-has since been removed. Installing a JDK and SDK is a system-wide install the
-owner has not authorized, so this stays BLOCKED rather than being worked around.
+`pidof` returned nothing — the process died. That is the recorded defect, exactly.
 
-What *was* checked, by reading the diff only — not a substitute for a compiler:
+**Recovery, same persisted state.** `adb install -r` (which preserves data) kept
+the corrupt value in place. Launching the fixed build:
 
-- Property-initialization order: `_pinError` is declared before `_client`, whose
-  initializer calls `buildClient`, which writes it.
-- `execute()` is `inline` and so cannot read a private field; the check goes
-  through `@PublishedApi internal fun pinIsInvalid()`.
-- `certFingerprint()` has one production caller (`VantageApiClient`) and one
-  pre-filler (`SetupViewModel`), both of which handle `null`.
-- The test file's structure (seven `@Test`s, companion object last) was verified.
+| Case | Fatal exception | Process | Screen |
+| --- | --- | --- | --- |
+| corrupt value, session present | none | alive (pid 9822) | Home renders |
+| corrupt value, no session | none | alive (pid 9933) | **"Pair with your laptop"** |
 
-Tests written, awaiting a toolchain: `a_malformed_stored_fingerprint_reads_as_absent`
-(uses the measured 47-character value) and `a_person_typed_fingerprint_is_normalized`;
-`fingerprint_round_trips_and_blank_is_absent` was corrected to use a real 64-hex
-fingerprint, since its old partial value is precisely what the fix now rejects.
+In both cases the `cert_fingerprint` key was gone from prefs afterwards —
+cleared, not merely ignored. The second row is the bricked user's actual
+situation, and it now lands on the pairing screen instead of a crash.
 
-### To unblock
+### To use
 
-`.venv` cannot help; this needs a JDK (17+) and the Android SDK. With those,
-`cd android && ./gradlew test` runs the new tests and `./gradlew assembleDebug`
-produces an APK to install on `eg34`.
+```bash
+JAVA_HOME="$HOME/AppData/ActionMesh-fork/android-toolchain/jdk" \
+ANDROID_HOME="$HOME/AppData/ActionMesh-fork/android-toolchain/sdk" \
+android/gradlew -p android :app:testDebugUnitTest
+```
+
+`:app:assembleDebug` produces the APK; `adb install -r` puts it on the emulator.
