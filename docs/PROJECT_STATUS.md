@@ -8407,3 +8407,71 @@ while HEAD has moved to a later commit. The only difference is this file
 not in the assembler's staged list (`run.py jarvis dashboard scripts native
 pyproject.toml requirements.txt`). The packaged code is therefore byte-for-byte
 `e9bd538`'s, and the recorded executable digest is accurate for this artifact.
+
+## 65. Installing the candidate found a regression within minutes (2026-11-28)
+
+The install itself succeeded — provenance `e9bd538`, digest matched, data intact
+(150 chats, 395 messages, 106 memories, 147 missions, all identical to the
+pre-install snapshot), and the R9.7 fix proved live: a forged
+`X-Vantage-Surface: phone` from a master-token caller stayed `surface: master`.
+
+Then pairing failed at its **last** step.
+
+### What happened
+
+The gateway redeemed the code (`pairing code redeemed` → `session created`) and
+the device registered. The app then did what it is designed to do — prove the
+session works over the pinned link with an authenticated `/health` — and got:
+
+```
+HTTP 403  {"detail":"This phone is not allowed to reach /health.
+            The laptop can; this session cannot."}
+```
+
+`execute()` treats a 403 as `TokenRevoked` and calls `clearAll()`, so the app
+discarded the session **and** the fingerprint it had just stored, and returned to
+the setup screen with empty prefs. Every apparently-odd symptom (fields clearing,
+prefs empty, still on "Pair with your laptop") came from this one 403.
+
+### Root cause
+
+The gateway's `PHONE_ALLOWED` has always contained `/health`. The **backend's**
+did not. That was invisible before: a proxied request was seen as `master`, so the
+backend's phone allowlist was never applied to it. R9.7 made the surface real, and
+a real surface means the narrower list finally runs — on a path that had never
+been exercised.
+
+The test intended to catch this compared the gateway against a **hand-kept copy**
+of the backend list, and that copy had itself drifted: it listed `/projects`
+(which the backend does not allow a phone) and omitted `/health`. It also
+**excluded `/health`** from the subset assertion. Both defects hid each other.
+
+### Fix
+
+* `/health` added to the backend's `PHONE_ALLOWED` — it exposes no secret, changes
+  no state, and is the probe a session needs to confirm itself.
+* The subset test now reads the backend's real list from the module that enforces
+  it, with no exemption.
+
+Verified on an isolated source stack (`JARVIS_HOME` in `/tmp`, ports 18765/18766,
+production untouched):
+
+```
+/health through the gateway with a paired session   -> HTTP 200, {"status":"ok","tools":217,...}
+/permissions (outside the phone surface)            -> HTTP 403
+```
+
+The negative control also works: removing `/health` from the backend list makes
+the subset test fail.
+
+A sweep of every path the gateway forwards now reports **none** that the backend
+would refuse, so the two lists cannot disagree in the direction that matters. The
+three backend-only extras (`/tools`, `/voice/status`, `/voice/transcribe`) are
+deliberate: the local phone page uses them directly.
+
+### What this says about the test suite
+
+126 Android tests and 95 Python security tests all passed while the installed
+product could not complete a pairing. The unit tests exercised each layer against
+a mock; nothing exercised the **two allowlists against each other**, and the one
+test that tried compared a copy. That is now a real assertion.
