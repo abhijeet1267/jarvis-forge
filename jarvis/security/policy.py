@@ -577,6 +577,14 @@ class PermissionEngine:
         # un-run. `requested_surface` is written by the gate itself
         # (`missions_routes._gate_factory`), not by the caller, so this cannot
         # be sidestepped by asking for a different surface.
+        #
+        # `mission_id` alone is NOT the discriminator, and refusing on it broke
+        # the documented settlement path: a command that parks *before* any
+        # mission runs also records mission_id (so its approval can settle the
+        # mission it raised), and `/confirm` is exactly how those are answered
+        # (`test_approval_settles_mission.py`). What differs is the surface tag
+        # the gate stamps on a step parked by a *running* mission, which is what
+        # the runner's revision check needs -- so the tag is the rule.
         if str(record.get("requested_surface") or "") == "mission":
             log.warning(
                 "refused to resolve a mission-owned confirmation",

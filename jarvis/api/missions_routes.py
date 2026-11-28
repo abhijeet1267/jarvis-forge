@@ -940,7 +940,15 @@ def _gate_factory(core, *, requested_surface: str = "mission", source: str = "")
             device=str((step.params or {}).get("device") or "laptop_main"))
         result = core.policy.evaluate(
             action, session_id=f"mission:{mission.mission_id}",
-            requested_surface=requested_surface)
+            requested_surface=requested_surface,
+            # Without these the confirmation carried neither half of the link
+            # back to the work it approves: measured, a parked step's row had
+            # mission_id "" and mission_step "", so the native Approvals screen
+            # (which branches on the mission binding) offered Approve/Deny for a
+            # step only the mission can answer, and the backend then refused the
+            # answer it had invited. A mission with two steps of the same tool
+            # also had nothing identifying which step an answer belonged to.
+            mission_id=mission.mission_id, mission_step=step.step_id)
 
         # `PolicyDecision` is a str Enum whose values are UPPERCASE
         # ("EXECUTE"/"CONFIRM"/"BLOCK"). Comparing against lowercase made every

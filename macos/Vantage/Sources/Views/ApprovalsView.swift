@@ -216,7 +216,19 @@ struct ApprovalsView: View {
 struct ConfirmationCard: View {
     let confirmation: APIModels.Confirmation
 
-    /// A confirmation raised by a mission step, which only the mission can answer.
+    /// A confirmation a *running* mission is waiting on, which only that mission
+    /// can answer.
+    ///
+    /// Not keyed on `mission_id`. A command that parks *before* any mission runs
+    /// also records the mission it raised, and the standalone Approve button is
+    /// exactly how those are answered -- the backend settles that mission from
+    /// `/confirm` (`test_approval_settles_mission.py`). Sending those to Mission
+    /// Control would remove the only way to approve them.
+    ///
+    /// What distinguishes the two is `requested_surface == "mission"`, stamped
+    /// by the gate for a step parked by a mission already in progress. That is
+    /// the same value the backend refuses on `/confirm`, so the card and the
+    /// server agree on which screen answers which approval.
     private var isMissionOwned: Bool { confirmation.requested_surface == "mission" }
 
     /// The mission this confirmation belongs to, if it can be named.
