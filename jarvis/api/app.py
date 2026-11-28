@@ -599,6 +599,23 @@ async def require_auth(request: Request) -> None:
     # The master token: the local operator. One identity, whichever route it
     # reaches, so its idempotency scope is stable across surfaces.
     request.state.auth_scope = "master:" + _token_digest(presented)
+    # ...unless this request arrived through the companion gateway, which
+    # forwards under the master token precisely so the handset's own credential
+    # never reaches this process. R9.7: the surface was hardcoded "master" here,
+    # so a phone's command was audited as the operator's and the self-approval
+    # guard never saw a narrow surface. The proof is signed, so honouring it
+    # trusts a checked fact rather than a caller-chosen header.
+    #
+    # A proven surface may only *narrow* what this credential reaches: if it is
+    # narrow, the phone allowlist applies exactly as a phone session's would. It
+    # never widens -- reaching the allowlist check at all is stricter than the
+    # master token's current freedom, not looser.
+    _digest, proven_surface, _device = _gateway_proof(request)
+    if proven_surface:
+        if not _path_allowed(proven_surface, request.url.path):
+            _refuse_outside_surface(proven_surface, request.url.path, presented)
+        request.state.auth_surface = proven_surface
+        return
     request.state.auth_surface = "master"
 
 
@@ -618,8 +635,60 @@ def _token_digest(token: str) -> str:
 #: from the header's presence -- see `_validated_device_id`.
 DEVICE_HEADER = "X-Vantage-Device-Id"
 
+#: Header carrying the gateway's signature over (session, surface, device). See
+#: `jarvis.companion.gateway.sign_session_proof`.
+SESSION_PROOF_HEADER = "X-Vantage-Session-Proof"
+
 #: Scope prefix that marks a request authenticated by a *companion session*.
 _SESSION_SCOPE = "session:"
+
+
+def _gateway_proof(request: Optional[Request]) -> Tuple[str, str, str]:
+    """The (session digest, surface, device) the gateway signed, or all empty.
+
+    Only a **master-token** caller can carry one: the gateway is the only thing
+    that both holds the master token and forwards it, so a proof arriving
+    alongside a session credential was not minted for that request's transport
+    and is ignored. The signature is what is trusted; the headers around it are
+    only how it travels.
+
+    This is the fix for R9.7. Measured 2026-11-28: a command sent from the
+    paired phone through the gateway was recorded as ``surface: master``, and
+    the self-approval guard -- which refuses a narrow surface approving its own
+    request -- never saw a narrow surface at all. The gateway had forwarded
+    ``X-Vantage-Surface: phone`` the whole time; the backend simply never read
+    it on that route, and a bare header would not have been safe to read.
+    """
+    if request is None:
+        return "", "", ""
+    scope = str(getattr(request.state, "auth_scope", "") or "")
+    if not scope.startswith("master:"):
+        return "", "", ""
+    raw = request.headers.get(SESSION_PROOF_HEADER) or ""
+    if not raw:
+        return "", "", ""
+    from ..companion.gateway import verify_session_proof
+
+    digest, surface, device = verify_session_proof(raw)
+    if not digest:
+        log.info("discarded unverifiable gateway session proof",
+                 extra_fields={"scope": scope[:16]})
+    return digest, surface, device
+
+
+def _proven_device(surface: str, device_id: str) -> str:
+    """A gateway-proven device id, or "".
+
+    Device identity and the surface it arrived on are one fact, so a device is
+    honoured only when the proof says it came from a surface that phones are
+    allowed to be. A proof naming the operator's own surface cannot smuggle in a
+    device.
+    """
+    if not device_id or not surface:
+        return ""
+    if _surface_as_source(surface) not in ("mobile", "phone", "android"):
+        return ""
+    return device_id
 
 
 def _validated_device_id(request: Optional[Request]) -> str:
@@ -638,9 +707,17 @@ def _validated_device_id(request: Optional[Request]) -> str:
       a device id, and the id it asserts must be the one bound to that session.
       Anything the session does not vouch for is discarded rather than rejected,
       so a request still runs against the calling actor's own identity.
-    * A **master-token** caller (the local operator) is never a device. It cannot
-      assert one, because "the operator asked for this on behalf of phone X" is
-      exactly the claim that must be proven, not declared.
+    * A **session-scoped** caller proves its device with the gateway-signed
+      device assertion (the ``session:`` branch below), not with the session
+      proof: a proof is minted for the gateway's own forward, where the session
+      credential has already been replaced.
+    * A **master-token** caller with a verified gateway proof: the device the
+      proof names, and only from a device surface. The proof is signed with a key
+      derived from the master token, so only the gateway can mint one -- the
+      header is not trusted for arriving, the signature is trusted for verifying.
+    * A master-token caller with no proof is never a device. "The operator asked
+      for this on behalf of phone X" is exactly the claim that must be proven,
+      not declared.
     * No scope at all (auth disabled in local development) is likewise never a
       device.
 
@@ -651,7 +728,8 @@ def _validated_device_id(request: Optional[Request]) -> str:
         return ""
     scope = str(getattr(request.state, "auth_scope", "") or "")
     if not scope.startswith(_SESSION_SCOPE):
-        return ""
+        _digest, surface, device = _gateway_proof(request)
+        return _proven_device(surface, device)
     claimed = (request.headers.get(DEVICE_HEADER) or "").strip()
     assertion = (request.headers.get("X-Vantage-Device-Assertion") or "").strip()
     if not claimed or not assertion:
@@ -1388,9 +1466,14 @@ async def confirm(
     if not approver_surface and request is not None:
         approver_surface = _surface_of(_presented_credential(request)) or ""
     if not approver_surface and request is not None:
-        forwarded = request.headers.get("X-Vantage-Surface", "")
-        if forwarded:
-            approver_surface = forwarded
+        # Only a *verified* gateway proof counts. This used to read the bare
+        # `X-Vantage-Surface` header, which is a value any caller can set --
+        # trusting it is how a phone could approve its own request by claiming
+        # to be the laptop. The signed proof says which surface the gateway
+        # actually validated, and the guard compares on that.
+        _dup_digest, proven_surface, _dup_device = _gateway_proof(request)
+        if proven_surface:
+            approver_surface = proven_surface
 
     # 4. (Considered and rejected.) Treating a loopback peer as "the operator"
     #    would let the local /phone page approve its own requests, which it

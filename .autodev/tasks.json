@@ -2824,7 +2824,7 @@
     },
     "R9.7-gateway-forwarded-surface-ignored-on-command": {
       "title": "A phone's command is recorded with surface=master, erasing the surface the gateway forwarded",
-      "status": "pending",
+      "status": "completed",
       "priority": 2,
       "blockers": [],
       "acceptance": [
@@ -2843,10 +2843,20 @@
         "LOCATION: jarvis/api/app.py require_auth(). The session branch sets request.state.auth_surface = surface (correct). The master-token branch sets it to the literal 'master' unconditionally and never consults the X-Vantage-Surface header the gateway forwards (gateway.py sets headers['X-Vantage-Surface'] = surface). The /command route then uses request.state.auth_surface to decide request_model.source, so a proxied phone command is labelled with the operator's surface.",
         "The /approvals route already handles this correctly (app.py ~1391 reads X-Vantage-Surface explicitly), so the two routes disagree about the same request.",
         "SECURITY RELEVANCE: the surface is what the self-approval guard and the confirmation-origin rule compare on. Recording a phone request as 'master' makes those rules see the broadest surface. This is the 'internal proxy credential erases device-specific restrictions' failure the brief names.",
-        "FIX DIRECTION: in the master branch, accept X-Vantage-Surface ONLY when require_auth can tell the request really came through the gateway. A bare header is caller-controlled, so trusting it as-is would be the R9.3 mistake again. The gateway already has the HMAC assertion primitive (sign_device_assertion) -- the same treatment can prove the surface. Do not simply read the header."
+        "FIX DIRECTION: in the master branch, accept X-Vantage-Surface ONLY when require_auth can tell the request really came through the gateway. A bare header is caller-controlled, so trusting it as-is would be the R9.3 mistake again. The gateway already has the HMAC assertion primitive (sign_device_assertion) -- the same treatment can prove the surface. Do not simply read the header.",
+        "RESOLVED 2026-11-28: jarvis/companion/gateway.py gains sign_session_proof/verify_session_proof and SESSION_PROOF_HEADER; the proxy emits the proof on every request. jarvis/api/app.py gains _gateway_proof/_proven_device; require_auth's master branch and the /approvals route use them.",
+        "Tests: new tests/test_r97_proven_surface.py (18 tests) covers the primitive (round-trip; tampered surface and tampered device both rejected; malformed values return empty rather than raising), the backend's reading (verified proof honoured; bare header ignored; forged signature rejected; proof under a session credential ignored; device refused from a non-device surface), and the route end-to-end (proxied phone command recorded on the phone surface; unproven master command not; proven phone cannot reach /permissions).",
+        "Negative control: reverting only the require_auth half reproduced the original defect exactly -- detail={'requested_by': 'phone_A', 'surface': 'master'} -- and 2 tests failed; restored, 18 passed.",
+        "Live, through the real TLS gateway proxy on an isolated JARVIS_HOME (/tmp/r97home.ljOyPV, ports 18765/18766, never the production profile): pairing code issued by the backend, redeemed at the gateway for CMP-75bebc518cd5 surface=phone, then 'open calculator' sent through https://127.0.0.1:18766/command. Audit: tool=open_application requested_by=phone_r97_live surface=mobile.",
+        "Live negative controls on the same stack: master token with no proof -> surface=master; master token plus a forged bare 'X-Vantage-Surface: phone' and 'X-Vantage-Device-Id: victim_phone' -> surface=master, requested_by=forger_probe. The forgery did not become a phone.",
+        "Regression: 86 passed/1 skipped (r97+r93+phone guard+gateway+confirmation ownership). 185 passed/2 skipped across test_api, test_api_contract, test_policy, test_paths, test_companion_server, test_gateway_actor_identity, test_phase71_phone_authority_hardening, test_approval_settles_mission, test_r87_android_companion_state.",
+        "Also hardened tests/test_r93_device_identity.py::test_the_command_route_overrides_a_claimed_source, which judged from a shared recent-audit window and failed on run order once R9.7 began writing phone-attributed rows; it now judges the row its own command caused.",
+        "NOT verified on the installed bundle: /Applications/Vantage.app still runs the older shipped code (revision=null). The fix is proven in the working tree only. Deploying it needs candidate-specific installation authorization."
       ],
       "attempts": 0,
-      "max_attempts": 3
+      "max_attempts": 3,
+      "completed_at": "2026-11-28",
+      "fix": "The gateway mints an HMAC over (session digest, surface, device) under a key derived from the master token both processes already hold, and sends it as X-Vantage-Session-Proof. require_auth's master branch honours that proof only when it verifies, then applies the narrow-surface allowlist (narrowing, never widening). /confirm now reads the verified proof instead of the bare X-Vantage-Surface header. A bare header is never trusted."
     }
   }
 }

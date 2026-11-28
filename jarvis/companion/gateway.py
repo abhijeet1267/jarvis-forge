@@ -349,6 +349,62 @@ def verify_device_assertion(session_digest: str, device_id: str,
     return hmac.compare_digest(expected, assertion.strip())
 
 
+#: Header carrying the gateway's signed statement about the *whole* session it
+#: validated: which session, which surface, and which device. See
+#: `sign_session_proof`. One signature covers all three because they are one
+#: fact -- "this request is session X, on surface S, for device D" -- and three
+#: separately-trusted headers could be mixed and matched.
+SESSION_PROOF_HEADER = "X-Vantage-Session-Proof"
+
+
+def sign_session_proof(session_digest: str, surface: str,
+                       device_id: str = "") -> str:
+    """Sign the session, surface and device the gateway actually validated.
+
+    Why this exists (R9.7): the gateway forwards every request under the *master*
+    token, so the backend cannot look the session up and learn that the caller
+    was a phone. It used to be told by a bare ``X-Vantage-Surface`` header,
+    which is a value the caller chooses -- the same mistake R9.3 fixed for the
+    device id, one route over. Measured 2026-11-28: a phone's command was
+    recorded as ``surface: master``, and the self-approval guard therefore never
+    saw a narrow surface.
+
+    The backend needs a fact it can *check*. This is that fact: an HMAC over
+    (session digest, surface, device) under a key derived from the one secret
+    both processes hold. A companion holds only its own opaque session token,
+    whose digest it never learns, so it cannot mint or replay one.
+
+    The signature covers a tagged message (``session|<digest>|<surface>|<device>``)
+    so a caller cannot pair one request's surface with another request's device,
+    and the wire form is ``<digest>|<surface>|<device>|<signature>`` as a single
+    header value.
+    """
+    message = f"session|{session_digest}|{surface}|{device_id}".encode("utf-8")
+    return hmac.new(_assertion_key(), message, hashlib.sha256).hexdigest()
+
+
+def verify_session_proof(proof_header: str) -> Tuple[str, str, str]:
+    """Check a ``SESSION_PROOF_HEADER`` value, or return ``("", "", "")``.
+
+    The header carries ``digest|surface|device|signature``. Parsed defensively:
+    a malformed value is simply not a proof, never an exception on a request
+    path.
+    """
+    raw = (proof_header or "").strip()
+    if not raw:
+        return "", "", ""
+    parts = raw.split("|")
+    if len(parts) != 4:
+        return "", "", ""
+    digest, surface, device_id, signature = parts
+    if not digest or not surface:
+        return "", "", ""
+    expected = sign_session_proof(digest, surface, device_id)
+    if not hmac.compare_digest(expected, signature):
+        return "", "", ""
+    return digest, surface, device_id
+
+
 def device_bound_to_session(session_digest: str, device_id: str) -> bool:
     """Whether this process's live session table binds that digest to that device.
 
@@ -568,12 +624,13 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
                 detail="This session is not bound to the claimed device.",
             )
         forwarded_device = bound
+        session_digest = hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:32]
         if forwarded_device:
             headers["X-Vantage-Device-Id"] = forwarded_device
             # The backend cannot read this process's session table, so the
             # binding is proven by a signature only the gateway can mint.
             headers[DEVICE_ASSERTION_HEADER] = sign_device_assertion(
-                hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:32],
+                session_digest,
                 forwarded_device,
             )
             _note_activity(forwarded_device)
@@ -588,9 +645,21 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # (line above); forwarding it is what makes that validation reach the
         # rule it exists to enforce.
         #
-        # The header is set by the gateway, not by the client, so a client
-        # cannot claim to be a different surface than it is.
+        # R9.7 (measured 2026-11-28): this header was forwarded but the backend
+        # never read it on /command, so a phone's command was recorded as
+        # `surface: master`. Forwarding alone was never enough -- a bare header
+        # is a value the caller chooses. So it now travels with a signature over
+        # (session, surface, device), and the backend honours it only when that
+        # signature verifies. The header stays for readers that already trust
+        # it; the proof is what makes it evidence.
         headers["X-Vantage-Surface"] = surface or "unknown"
+        proven_surface = surface or "unknown"
+        headers[SESSION_PROOF_HEADER] = "|".join((
+            session_digest,
+            proven_surface,
+            forwarded_device,
+            sign_session_proof(session_digest, proven_surface, forwarded_device),
+        ))
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.request(

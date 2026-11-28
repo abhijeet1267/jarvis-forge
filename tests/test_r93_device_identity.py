@@ -135,15 +135,24 @@ def test_a_phone_session_cannot_call_itself_native():
 
 def test_the_command_route_overrides_a_claimed_source(client):
     """End to end: a master-token caller that claims "mobile" is still recorded
-    with the operator's own surface, because the credential decides."""
-    r = client.post("/command", json={"text": "what time is it", "source": "mobile"})
+    with the operator's own surface, because the credential decides.
+
+    Judged on *this* command's row, found by the device id it names. The suite
+    shares one database, and scanning a window of recent rows would let another
+    test's phone-attributed row (R9.7 writes some) be mistaken for this one.
+    """
+    r = client.post("/command",
+                    json={"text": "what time is it", "source": "mobile",
+                          "device_id": "laptop_r93_claimed_source"})
     assert r.status_code == 200, r.text
-    rows = client.get("/audit?limit=6").json()
-    # The audit rows are recorded under the authenticated surface, never the
+    rows = [row for row in client.get("/audit?limit=200").json()
+            if "laptop_r93_claimed_source" in str(row.get("detail") or "")]
+    assert rows, "the command produced no audit row to judge"
+    # The audit row is recorded under the authenticated surface, never the
     # claimed one. A master-token request must not appear as a phone request.
-    surfaces = {str(row.get("detail") or "") for row in rows}
-    assert not any("'surface': 'phone'" in s for s in surfaces), (
-        "a master-token request was recorded as having come from a phone")
+    detail = rows[0].get("detail") or {}
+    assert detail.get("surface") != "mobile", (
+        f"a master-token request was recorded as having come from a phone: {detail}")
 
 
 # -- the assertion primitives -------------------------------------------------

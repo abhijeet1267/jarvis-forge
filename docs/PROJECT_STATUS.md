@@ -8003,3 +8003,116 @@ a regression from it.
 Android → Mac **mutation** can now be demonstrated: a launch reaches the real
 gate and executes. That is the Phase 10 prerequisite the earlier acceptance work
 was blocked on.
+
+## 60. R9.7: a phone's command was recorded as the operator's (2026-11-28)
+
+### The defect
+
+A command sent from the paired Android handset through the companion gateway was
+attributed to the right *device* and the wrong *surface*:
+
+```
+open_application  dev=laptop_main
+detail={'ok': True, ..., 'requested_by': 'phone_2e063e88', 'surface': 'master'}
+```
+
+`requested_by` was correct; `surface` said the local operator. Two independent
+causes:
+
+* `require_auth`'s master-token branch set `auth_surface = "master"`
+  unconditionally. The gateway replaces the phone's session token with the master
+  token when it proxies -- deliberately, so the handset's credential never reaches
+  the backend -- which means every proxied request lands in that branch.
+* `/command` reads `request.state.auth_surface`. It therefore recorded the
+  operator's surface, and the self-approval guard, which refuses a narrow surface
+  answering its own request, never saw a narrow surface at all.
+
+The gateway *had* been forwarding `X-Vantage-Surface: phone` the whole time. No
+route that mattered read it. `/approvals` did read it -- and reading a bare
+header there was its own hole: a caller can set any header value, so "I am the
+laptop" was a claim, not a fact. That is the R9.3 mistake one route over.
+
+### The fix
+
+A surface the backend can *check*, not a header it must believe.
+
+* `jarvis/companion/gateway.py` -- `sign_session_proof(session_digest, surface,
+  device_id)` returns an HMAC-SHA256 over `session|<digest>|<surface>|<device>`,
+  keyed on `sha256("vantage-device-assertion:" + master_token)`. The two
+  processes already share exactly that one secret, so there is no new file and no
+  second credential to distribute. The proxy emits it as
+  `X-Vantage-Session-Proof: <digest>|<surface>|<device>|<sig>` on every forward,
+  including for an unbound session. The gateway builds its header dict from
+  scratch and copies only `content-type` from the client, so a client cannot
+  inject this header.
+* `jarvis/api/app.py` -- `_gateway_proof(request)` accepts a proof **only** from
+  a `master:`-scoped caller (the only way the gateway's own forward arrives) and
+  **only** when the signature verifies. `require_auth`'s master branch then sets
+  `auth_surface` to the proven surface and applies the narrow-surface allowlist:
+  a proven phone is refused a path a phone session would be refused. It narrows;
+  it never widens. The `/approvals` route reads the verified proof instead of the
+  bare header.
+
+One signature covers session, surface and device because they are one fact --
+"this request is session X, on surface S, for device D". Three separately
+trusted headers could be mixed and matched.
+
+### Verification
+
+`tests/test_r97_proven_surface.py` -- 18 tests, all passing:
+
+| Case | Expected | Got |
+| --- | --- | --- |
+| genuine proof round-trips | `(digest, phone, device)` | yes |
+| tampered surface | rejected | yes |
+| tampered device | rejected | yes |
+| malformed value (`""`, `garbage`, 3 or 5 fields) | empty, no exception | yes |
+| master caller + verified proof | that surface and device | yes |
+| master caller + bare `X-Vantage-Surface` | `("", "", "")` | yes |
+| master caller + forged signature | `("", "", "")` | yes |
+| proof under a session credential | ignored | yes |
+| proof naming a non-device surface + a device | device refused | yes |
+
+**Negative control.** Reverting only the `require_auth` half reproduced the
+original defect exactly -- `{'requested_by': 'phone_A', 'surface': 'master'}` --
+with 2 tests failing; restored, 18 pass.
+
+**Live, through the real TLS gateway** on an isolated `JARVIS_HOME`
+(`/tmp/r97home.ljOyPV`, ports 18765/18766 -- the production profile was never
+touched): the backend issued a pairing code, it was redeemed at the gateway for
+`CMP-75bebc518cd5` (surface `phone`), and `open calculator` was POSTed through
+`https://127.0.0.1:18766/command`.
+
+```
+tool= open_application | requested_by= phone_r97_live | surface= mobile
+```
+
+Live negative controls on the same stack:
+
+```
+master token, no proof                         -> requested_by=laptop_r97_live  surface=master
+master token + forged X-Vantage-Surface: phone  -> requested_by=forger_probe    surface=master
+```
+
+The forged header did not become a phone.
+
+**Regression:** 86 passed / 1 skipped across R9.7 + R9.3 + phone guard + gateway +
+confirmation ownership; 185 passed / 2 skipped across `test_api`,
+`test_api_contract`, `test_policy`, `test_paths`, `test_companion_server`,
+`test_gateway_actor_identity`, `test_phase71_phone_authority_hardening`,
+`test_approval_settles_mission`, `test_r87_android_companion_state`.
+
+### A test that judged from a shared window
+
+`tests/test_r93_device_identity.py::test_the_command_route_overrides_a_claimed_source`
+read the six most recent audit rows. It passed alone and with its original
+neighbours, but failed once R9.7's tests began writing phone-attributed rows into
+the same database -- not a regression, a test that judged other tests' rows. It
+now finds the row its own command caused, keyed on a device id only it uses. The
+same pattern is used in `test_r97_proven_surface.py`.
+
+### Not verified
+
+The installed `/Applications/Vantage.app` still runs the previously shipped code
+(`revision: null`), so R9.7 is proven in the working tree only. Deploying it
+requires candidate-specific installation authorization.
