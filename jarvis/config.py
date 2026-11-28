@@ -397,7 +397,16 @@ class Settings(BaseSettings):
     ])
     require_wake_word: bool = True
     # Audio capture
-    audio_device: str = ":1"     # ffmpeg avfoundation input (":1" = default mic)
+    # ffmpeg's avfoundation input selector: "<video>:<audio>". The audio index
+    # is a per-machine enumeration order, not a stable name, so a hardcoded
+    # default is a guess. ":1" was right on a machine whose list had more than
+    # one audio device; on this one the built-in microphone is index 0, and
+    # ":1" failed with "Invalid audio device index" while consent read
+    # `authorized` -- a working microphone reported as broken. ":0" is the most
+    # common case (the first audio device is the built-in mic); an explicit
+    # JARVIS_AUDIO_DEVICE always wins, and the recorder names the available
+    # devices in its error so a mismatch is diagnosable instead of mysterious.
+    audio_device: str = ":0"
     listen_seconds: float = 5.0
     sample_rate: int = 16000
     # Directory for synthesised speech and captured audio.

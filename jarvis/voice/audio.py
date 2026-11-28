@@ -416,8 +416,43 @@ class FfmpegRecorder(AudioRecorder):
                 "Microphone capture produced no audio. ffmpeg said: "
                 f"{err or 'no output'} (consent: "
                 f"{microphone_state(self.settings)['permission']})"
+                + self._device_hint(err)
             )
         return destination
+
+    def _device_hint(self, err: str) -> str:
+        """Name the devices ffmpeg can see when the configured index was wrong.
+
+        The selector is an enumeration index, not a name, so it differs between
+        machines -- and ffmpeg's own message ("Invalid audio device index") says
+        which number was wrong but not which numbers exist. That is the
+        difference between an error a person can act on and one they can only
+        report.
+        """
+        if "device index" not in (err or "").lower():
+            return ""
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-f", "avfoundation",
+                 "-list_devices", "true", "-i", ""],
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        audio: list = []
+        seen_header = False
+        for ln in (proc.stderr or "").splitlines():
+            if "AVFoundation audio devices" in ln:
+                seen_header = True
+                continue
+            if seen_header and ln.strip().startswith("["):
+                audio.append(ln.split("] ", 1)[-1].strip())
+            elif seen_header and audio:
+                break
+        if not audio:
+            return ""
+        return (f" -- the configured device is {self.settings.audio_device!r}; "
+                f"ffmpeg reports these audio inputs: {', '.join(audio)}")
 
 
 class SoundDeviceRecorder(AudioRecorder):

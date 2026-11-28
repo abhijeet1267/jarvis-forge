@@ -183,3 +183,19 @@ def test_a_target_window_tag_is_read_as_the_documents_window():
 
     assert oa._target_window(_Mission) == 5760
     assert oa._created_window(_Mission) == 0
+
+
+# -- the microphone default must be an index that exists ----------------------
+
+def test_the_default_audio_device_indexes_the_first_audio_input():
+    """``:1`` failed on this machine while consent read ``authorized``.
+
+    ffmpeg's avfoundation selector is an enumeration index, not a name. With one
+    built-in microphone the audio list has a single entry at index 0, so the old
+    default ``:1`` was "Invalid audio device index" -- a working microphone
+    reported as broken. Measured 2026-11-29: ``ffmpeg -f avfoundation -i ':0'``
+    wrote 32,000 frames; ``':1'`` wrote nothing.
+    """
+    from jarvis.config import Settings
+
+    assert Settings.model_fields["audio_device"].default == ":0"
