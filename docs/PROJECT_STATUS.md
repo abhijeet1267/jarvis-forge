@@ -7523,3 +7523,97 @@ otherwise); `/companion/health` carries only public TLS-pinning metadata;
 `/companion/session` requires `X-JARVIS-Token`; the proxy validates the token,
 enforces `PHONE_ALLOWED` before forwarding, and swaps in the master token. No
 live gap found; nothing changed to manufacture churn (`R9.2-gateway-boundary-review`).
+
+## 54. Presets that describe reality, and a native picker (2026-11-28)
+
+### Two defects in the first preset implementation
+
+Both were found by trying to use the feature rather than by reading it.
+
+**Widening a preset did not widen.** Measured in an isolated home: applying
+`observer` to a device and then `operator` left `write_file` **BLOCKed**, so the
+selected preset and the effective permissions disagreed — the picker would have
+shown a preset that did not describe what the engine would do. The cause is
+structural: every denial was an anonymous row in `permissions`, so a transition
+could either keep all old denials (the preset lies) or delete hand-made ones too
+(it silently retracts the user's "no"). Neither is acceptable.
+
+Fix: `permissions.source` (`'user'` | `'preset'`) plus a `device_presets` table.
+A transition deletes only `source='preset'` rows for that scope, then writes the
+new preset's denials. Verified: after Observer → Operator, `write_file` is no
+longer revoked and `current_preset` reads `operator`; after Operator → Observer
+it is revoked again; a hand-made denial survives `operator → observer → operator`.
+
+**A risk ceiling is not a capability classification.** `read_file` is
+`READ`-tier, so an Observer built on tiers alone would have allowed arbitrary
+file reads — the privacy boundary the brief draws explicitly. In the other
+direction `write_clipboard` is `LOW` while `create_event` is `EXTERNAL`, so no
+ceiling can express "may open apps, may not mail anyone".
+
+Fix: semantic groups derived from the `ToolSpec` metadata that already exists
+(`agent`, `tags`) with a small explicit override map, and the risk ceiling kept
+as a backstop. Verified per preset:
+
+| Preset | `read_file` | `open_application` | `send_email` | `run_allowlisted_command` |
+|---|---|---|---|---|
+| observer | denied | denied | denied | denied |
+| assistant | allowed | denied | denied | denied |
+| operator | allowed | allowed | allowed | **denied** |
+| custom | allowed | allowed | allowed | allowed |
+
+That last column is the point: **Operator is a strong operator, not an
+administrator.** Unclassified tools default to `administrative`, so a newly
+registered tool fails closed rather than becoming remotely available.
+
+Presets are now per-device persisted state (`device_presets`), so `custom` is a
+recorded fact rather than the absence of a row, and one phone's preset cannot
+govern another's.
+
+`GET /devices/{id}/permissions` reports every capability with the reason that
+decides it, keeping `restricted_by_preset` distinct from `denied_manually` —
+the user can lift the first by changing preset and the second only by restoring
+it by hand.
+
+### Tests
+
+| Suite | Result |
+|---|---|
+| `tests/test_capability_presets.py` | **21 passed**, exit 0 (was 12) |
+| safety doors + policy + leases + phone identity | **90 passed**, exit 0 |
+
+New tests pin both defects: widening widens, narrowing narrows, a manual denial
+survives a round trip, Observer cannot read arbitrary files, Operator is not an
+administrator, an unclassified tool fails closed, one device's preset does not
+govern another.
+
+### Native picker
+
+`DevicePermissionsCard` in `DevicesView.swift`. Reads the presets and the
+device's effective permissions from the backend, shows each preset's purpose and
+restriction count, and requires **choose → preview → Apply**, where the preview
+names what becomes available and states that manual denials are kept. After
+applying it **re-reads** the effective permissions rather than trusting the
+reply, so a rejected change cannot leave the screen claiming success.
+
+`swift build -c release`: Build complete (46.95 s). Installed to
+`/Applications/Vantage.app` (provenance `fa77f1c`, working tree dirty), codesign
+valid, launched as pid 65601.
+
+**Not accepted.** The display locked immediately after launch — `screencapture`
+returned a 90652-byte black frame and AX reported 0 buttons — so no control on
+the picker has been pressed. The compile and the contracts are verified; the
+interaction is not.
+
+### Found, not fixed: a caller can assert any device identity
+
+Demonstrated in isolation: a caller holding only the master token POSTed
+`/command` with `X-Vantage-Device-Id: victim-phone` and got HTTP 200. The
+gateway trusts the same header from any holder of a valid session, so the
+backend cannot distinguish a gateway-vouched id from an arbitrary one.
+Recorded as `R9.3-device-id-header-not-bound` and left for a decision: the
+header is the documented gateway↔backend contract that the Android client and
+about ten tests depend on, so the fix is a session-bound or gateway-signed
+identity, not a removal — and that changes a shared contract on both sides at
+once. Blast radius verified limited: the tool target comes from policy
+evaluation, not from the header, which is why this is blocked rather than
+treated as a live break.

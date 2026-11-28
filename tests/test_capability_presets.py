@@ -65,18 +65,18 @@ def test_the_four_presets_exist_and_escalate(client):
 
 
 def test_a_preset_is_derived_from_the_registry_not_a_second_list(client, core):
-    """The counts must match the registry the engine consults. If someone
-    hand-writes a tool list here it will drift the moment a tool is added."""
+    """The counts must match the registry the engine consults under the same
+    rules it uses. If someone hand-writes a tool list here it will drift the
+    moment a tool is added."""
+    from jarvis.security import presets
+
     live = core.tools.all()
-    for row in client.get("/permissions/presets").json():
-        ceiling = row["ceiling"]
-        if ceiling is None:
-            continue
-        limit = RiskLevel[ceiling.upper()]
-        # The exempt tool sits above every ceiling but is deliberately not denied.
-        expected = sum(1 for s in live
-                       if int(s.risk) > int(limit) and s.name not in ("emergency_stop",))
-        assert row["denied_count"] == expected, row["preset"]
+    described = {row["preset"]: row for row in client.get("/permissions/presets").json()}
+    for name in ("observer", "assistant", "operator"):
+        expected = len(presets.denied_specs(name, live))
+        assert described[name]["denied_count"] == expected, name
+        # The count must equal the registry's own answer, not a stored constant.
+        assert described[name]["denied_count"] > 0, name
 
 
 def test_no_real_preset_reaches_physical(client, core):
@@ -201,11 +201,139 @@ def test_applying_a_preset_is_audited(client, core):
 
 
 def test_applying_the_same_preset_twice_says_what_it_did(client, core):
-    """Re-applying must be idempotent in effect and honest about it: the second
-    call finds everything already denied and writes nothing new."""
+    """Re-applying must be idempotent in effect: the second call rewrites the
+    same rows and reports the same effective state."""
     _clear_policy(core)
-    first = client.post("/permissions/presets/observer").json()
-    second = client.post("/permissions/presets/observer").json()
+    core.db.execute("DELETE FROM device_presets")
+    first = client.post("/permissions/presets/observer", json={"device": "laptop_main"}).json()
+    second = client.post("/permissions/presets/observer", json={"device": "laptop_main"}).json()
     assert first["denied_count"] == second["denied_count"]
-    assert second["written"] == [], "second application wrote rows that already existed"
-    assert sorted(second["already_denied"]) == sorted(first["written"])
+    assert second["previous_preset"] == "observer", (
+        "the second application did not recognise the preset already in force")
+    assert len(second["written"]) == len(first["written"])
+
+
+# -- the transition bug, pinned ------------------------------------------------
+
+def test_widening_a_preset_actually_widens(client, core):
+    """Measured 2026-11-28: Observer then Operator left write_file BLOCKed, so
+    the selected preset and the effective permissions disagreed. The preset a
+    device is in must describe what it can actually do."""
+    from jarvis.security import presets
+
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/observer", json={"device": "laptop_main"})
+    assert core.policy.is_revoked("write_file", "laptop_main"), (
+        "observer should have denied a file write")
+
+    client.post("/permissions/presets/operator", json={"device": "laptop_main"})
+    assert not core.policy.is_revoked("write_file", "laptop_main"), (
+        "operator still refuses a file write that observer denied -- the preset "
+        "in force no longer describes the effective permissions")
+    assert presets.current_preset(core.db, "laptop_main") == "operator"
+
+
+def test_narrowing_a_preset_actually_narrows(client, core):
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/operator", json={"device": "laptop_main"})
+    assert not core.policy.is_revoked("open_application", "laptop_main"), (
+        "operator should allow opening applications")
+    client.post("/permissions/presets/observer", json={"device": "laptop_main"})
+    assert core.policy.is_revoked("open_application", "laptop_main"), (
+        "observer must deny opening applications, which operator allowed")
+    assert core.policy.is_revoked("read_file", "laptop_main"), (
+        "observer must deny file reads: a risk ceiling alone would allow them")
+
+
+def test_a_manual_denial_survives_a_preset_transition(client, core):
+    """The user's own "no" is preserved across both directions: a preset may
+    remove only the rows its own previous preset wrote."""
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/operator", json={"device": "laptop_main"})
+    client.post("/permissions/open_application/revoke", json={"device": "laptop_main"})
+    assert core.policy.is_revoked("open_application", "laptop_main")
+
+    # Widen, then narrow, then widen again.
+    for preset in ("operator", "observer", "operator"):
+        client.post(f"/permissions/presets/{preset}", json={"device": "laptop_main"})
+        assert core.policy.is_revoked("open_application", "laptop_main"), (
+            f"moving to {preset} silently lifted a denial the user made by hand")
+
+
+def test_the_preset_row_records_the_previous_preset(client, core):
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/observer", json={"device": "laptop_main"})
+    r = client.post("/permissions/presets/operator", json={"device": "laptop_main"}).json()
+    assert r["previous_preset"] == "observer"
+    assert r["preset"] == "operator"
+
+
+def test_custom_is_a_recorded_state_not_a_missing_row(client, core):
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/operator", json={"device": "laptop_main"})
+    client.post("/permissions/presets/custom", json={"device": "laptop_main"})
+    rows = core.db.query("SELECT preset FROM device_presets WHERE device_id='laptop_main'")
+    assert rows and rows[0]["preset"] == "custom", (
+        "custom must be recorded so 'no preset' is a fact, not the absence of one")
+
+
+# -- semantic grouping, not risk ceilings ---------------------------------------
+
+def test_observer_cannot_read_arbitrary_files(client, core):
+    """read_file is READ-tier, so a risk ceiling alone would allow it. Reading
+    arbitrary files is a broad privacy grant the brief rules out for Observer."""
+    from jarvis.security import presets
+    spec = core.tools.get("read_file")
+    assert not presets.spec_is_allowed("observer", spec), (
+        "observer allows read_file because it is only a read -- that is the "
+        "exact privacy boundary the preset exists to keep")
+    assert presets.spec_is_allowed("assistant", spec), (
+        "assistant should be able to read files")
+
+
+def test_operator_does_not_become_an_administrator(client, core):
+    """Operator is a strong operator, not root. Host-configuration tools stay
+    out of reach even though they sit inside Operator's risk ceiling."""
+    from jarvis.security import presets
+    for name in ("run_allowlisted_command", "enable_host_persistence",
+                 "mac_security_assessment"):
+        spec = core.tools.get(name)
+        if spec is None:
+            continue
+        assert not presets.spec_is_allowed("operator", spec), (
+            f"operator allows {name}; operator must not be a synonym for "
+            "unrestricted administrator access")
+
+
+def test_an_unclassified_tool_fails_closed(client, core):
+    """A tool whose metadata names nothing recognised must not become remotely
+    available under a restrictive preset just because nobody classified it."""
+    from jarvis.core.models import RiskLevel as RL
+    from jarvis.core.models import ToolSpec
+    from jarvis.security import presets
+
+    stranger = ToolSpec(name="brand_new_thing", description="unclassified",
+                        agent="mystery", risk=RL.READ, tags=())
+    assert presets.group_of(stranger) == presets.UNCLASSIFIED_GROUP
+    for preset in ("observer", "assistant", "operator"):
+        assert not presets.spec_is_allowed(preset, stranger), (
+            f"{preset} allowed an unclassified tool")
+    assert presets.spec_is_allowed("custom", stranger), (
+        "custom should leave individual decisions to the denial rows")
+
+
+def test_one_device_preset_does_not_govern_another(client, core):
+    """The preset in force is per-device. Applying Observer to one phone must
+    not restrict a different one."""
+    from jarvis.security import presets
+
+    _clear_policy(core)
+    core.db.execute("DELETE FROM device_presets")
+    client.post("/permissions/presets/observer", json={"device": "phone_main"})
+    assert presets.current_preset(core.db, "phone_main") == "observer"
+    assert presets.current_preset(core.db, "eg34") == "custom"

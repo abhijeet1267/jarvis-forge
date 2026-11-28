@@ -670,6 +670,16 @@ private struct DeviceDetail: View {
                 .padding(V.Space.m)
             }
 
+            SectionHeader("Permission Preset")
+            Card {
+                // Authorization, not confirmation: this decides which
+                // capabilities the device may request at all. What still needs
+                // approval is shown per capability below and is unchanged by
+                // choosing a preset.
+                DevicePermissionsCard(deviceID: device.device_id,
+                                      onChanged: { Task { await loadDetail() } })
+            }
+
             SectionHeader("Permissions")
             Card {
                 VStack(alignment: .leading, spacing: V.Space.s) {
@@ -1014,6 +1024,197 @@ private struct FlowRow<Item: Hashable, Content: View>: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), alignment: .leading)],
                   alignment: .leading, spacing: V.Space.xs) {
             ForEach(items, id: \.self) { content($0) }
+        }
+    }
+}
+
+// MARK: - Capability presets
+
+/// The device's permission preset, and what it actually means for that device.
+///
+/// Two things this deliberately does not do:
+///
+/// * It does not offer a preset as a single click. Widening a device's
+///   authority is consequential, so the flow is choose → preview → apply, and
+///   the preview states what becomes available and what stays restricted.
+/// * It does not update itself optimistically. The rows shown after a change are
+///   re-fetched from the backend, because a preset the engine rejected would
+///   otherwise appear to have been applied — the exact "UI claims a state the
+///   backend refuses" failure the brief calls out.
+struct DevicePermissionsCard: View {
+    let deviceID: String
+    let onChanged: () -> Void
+
+    @State private var presets: [APIModels.PresetDescription] = []
+    @State private var effective: APIModels.EffectivePermissions?
+    @State private var selection: String = ""
+    @State private var pendingChoice: APIModels.PresetDescription?
+    @State private var isBusy = false
+    @State private var errorMessage: String?
+    @State private var appliedNote: String?
+
+    private let api = APIClient.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let effective {
+                HStack {
+                    Text("Effective preset").font(V.Font.cardTitle)
+                    Spacer()
+                    Text(currentPresetName).font(V.Font.body)
+                        .foregroundStyle(V.accent)
+                }
+                Text(effective.preset_summary)
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // The one line that keeps the preset from reading as a mask over
+                // the per-capability detail below it.
+                Text(summaryLine(effective))
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textSecondary)
+
+                if let note = appliedNote {
+                    Text(note)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.success)
+                }
+
+                Divider().padding(.vertical, V.Space.xs)
+
+                Text("Change preset").font(V.Font.caption)
+                    .foregroundStyle(V.textSecondary)
+                ForEach(presets) { preset in
+                    presetRow(preset, inForce: preset.preset == effective.preset)
+                }
+            } else {
+                Text("Reading the device's permissions…")
+                    .font(V.Font.caption).foregroundStyle(V.textTertiary)
+            }
+        }
+        .padding(V.Space.m)
+        .task(id: deviceID) { await load() }
+        .alert(item: $pendingChoice) { choice in
+            Alert(
+                title: Text("Use \(choice.displayName) for this device?"),
+                message: Text(previewText(choice)),
+                primaryButton: .default(Text("Apply")) {
+                    Task { await apply(choice.preset) }
+                },
+                secondaryButton: .cancel()
+            )
+        }
+    }
+
+    private var currentPresetName: String {
+        guard let p = effective?.preset else { return "—" }
+        return p.prefix(1).uppercased() + p.dropFirst()
+    }
+
+    private func summaryLine(_ e: APIModels.EffectivePermissions) -> String {
+        let allowed = e.states["allowed"] ?? 0
+        let asks = e.states["confirmation_required"] ?? 0
+        let restricted = (e.states["restricted_by_preset"] ?? 0)
+            + (e.states["denied_globally"] ?? 0)
+        let denied = e.states["denied_manually"] ?? 0
+        return "\(allowed) of \(e.tool_count) capabilities available · "
+            + "\(asks) ask before running · \(restricted) held back by the preset"
+            + (denied > 0 ? " · \(denied) denied by you" : "")
+    }
+
+    /// One preset, with what choosing it would do, stated before it is chosen.
+    private func presetRow(_ preset: APIModels.PresetDescription,
+                           inForce: Bool) -> some View {
+        HStack(alignment: .top, spacing: V.Space.s) {
+            Image(systemName: inForce ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(inForce ? V.accent : V.textTertiary)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: V.Space.xs) {
+                    Text(preset.displayName).font(V.Font.body)
+                    if inForce {
+                        Text("in force")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(V.accent)
+                    }
+                }
+                Text(preset.summary)
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if preset.denied_count > 0 {
+                    Text("\(preset.denied_count) of \(preset.tool_count) capabilities restricted")
+                        .font(.system(size: 10))
+                        .foregroundStyle(V.textTertiary)
+                }
+            }
+            Spacer(minLength: V.Space.s)
+            if !inForce {
+                Button("Choose") { pendingChoice = preset }
+                    .buttonStyle(VQuietButtonStyle())
+                    .disabled(isBusy)
+            }
+        }
+    }
+
+    private func previewText(_ choice: APIModels.PresetDescription) -> String {
+        guard let effective else { return choice.summary }
+        var lines = [choice.summary]
+        let currentDenied = effective.states["restricted_by_preset"] ?? 0
+        let willDeny = choice.denied_count
+        if willDeny < currentDenied {
+            lines.append("This makes \(currentDenied - willDeny) more capabilities "
+                         + "available to \(deviceID).")
+        } else if willDeny > currentDenied {
+            lines.append("This restricts \(willDeny - currentDenied) more capabilities.")
+        }
+        let manual = effective.states["denied_manually"] ?? 0
+        if manual > 0 {
+            lines.append("\(manual) capability denial(s) you made yourself are "
+                         + "kept — a preset never lifts those.")
+        }
+        lines.append("Every action that needs approval will still ask for it.")
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func load() async {
+        errorMessage = nil
+        do {
+            async let described = api.capabilityPresets()
+            async let current = api.effectivePermissions(device: deviceID)
+            presets = try await described
+            effective = try await current
+            selection = effective?.preset ?? ""
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func apply(_ preset: String) async {
+        isBusy = true
+        errorMessage = nil
+        appliedNote = nil
+        defer { isBusy = false }
+        do {
+            let result = try await api.applyPreset(preset, device: deviceID)
+            // Re-read rather than trusting the reply: what matters is the state
+            // the engine will actually enforce.
+            effective = try await api.effectivePermissions(device: deviceID)
+            appliedNote = "Applied \(result.preset). "
+                + "\(result.preserved_manual_denials?.count ?? 0) of your own denials kept."
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+            // A failed apply must not leave the screen claiming the new preset.
+            effective = try? await api.effectivePermissions(device: deviceID)
         }
     }
 }

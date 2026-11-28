@@ -183,12 +183,38 @@ CREATE TABLE IF NOT EXISTS permissions (
     device        TEXT,
     granted       INTEGER DEFAULT 1,
     granted_at    TEXT NOT NULL DEFAULT (datetime('now')),
-    revoked_at    TEXT
+    revoked_at    TEXT,
+    -- Who wrote this row. 'user' is a person acting through a Revoke button;
+    -- 'preset' is a capability preset applied to a device.
+    --
+    -- The distinction is load-bearing: a preset transition must remove the
+    -- denials its own previous preset wrote, and must NOT remove a denial the
+    -- user made by hand. While both kinds were anonymous rows in one table
+    -- there was no way to tell them apart, so widening a preset could only
+    -- either leave every old denial in force (making the selected preset a lie:
+    -- measured 2026-11-28 -- Observer then Operator left write_file BLOCKed) or
+    -- delete hand-made denials too. Neither is acceptable, so the source is
+    -- recorded instead of inferred.
+    source        TEXT NOT NULL DEFAULT 'user'
+);
+
+-- Which capability preset is in force for a device.
+--
+-- Persisted rather than re-derived from the denial rows, because a device can
+-- be in `operator` with zero denials (nothing above DESTRUCTIVE exists for it)
+-- and another can be in `observer` with zero rows because nothing has been
+-- applied yet. The effective preset is a fact about the device, not a fact
+-- computable from the rows at any given moment. 'custom' means no preset is in
+-- force and the individual denials are the whole answer.
+CREATE TABLE IF NOT EXISTS device_presets (
+    device_id     TEXT PRIMARY KEY,
+    preset        TEXT NOT NULL DEFAULT 'custom',
+    applied_by    TEXT NOT NULL DEFAULT 'user',
+    applied_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS confirmations (
-    confirmation_id TEXT PRIMARY KEY,
-    request_id      TEXT,
+    confirmation_id TEXT PRIMARY KEY,    request_id      TEXT,
     session_id      TEXT,
     tool            TEXT NOT NULL,
     params          TEXT DEFAULT '{}',
@@ -674,6 +700,15 @@ class Database:
                 # Same durable per-row marker as `memories.processed_seq`; see
                 # that column's comment for why a cursor alone is not enough.
                 "processed_seq": "INTEGER NOT NULL DEFAULT 0",
+            },
+            # Who wrote a permission row. Existing rows predate the column and
+            # were all written by a person or by the old preset code, which used
+            # the same door; the default 'user' is the honest reading for a row
+            # whose provenance is not recorded, because it is the reading that
+            # makes a later preset transition *preserve* it rather than delete
+            # it. Erring toward preserving a restriction is the safe direction.
+            "permissions": {
+                "source": "TEXT NOT NULL DEFAULT 'user'",
             },
             "scheduled_jobs": {
                 "owner": "TEXT DEFAULT 'user'",

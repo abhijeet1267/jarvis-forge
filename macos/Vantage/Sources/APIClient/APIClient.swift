@@ -459,6 +459,29 @@ final class APIClient: ObservableObject {
                                                     body: Body(device: device))
     }
 
+    // MARK: - Capability presets
+
+    /// The four presets and what each would restrict, from the live registry.
+    func capabilityPresets() async throws -> [APIModels.PresetDescription] {
+        try await get("/permissions/presets", as: [APIModels.PresetDescription].self)
+    }
+
+    /// Move a device to a preset. Denials only — this never grants.
+    func applyPreset(_ preset: String, device: String?) async throws
+        -> APIModels.PresetApplyResult {
+        struct Body: Encodable { let device: String? }
+        return try await post("/permissions/presets/\(preset)",
+                              body: Body(device: device),
+                              as: APIModels.PresetApplyResult.self)
+    }
+
+    /// What one device may actually do, and why, straight from the engine.
+    func effectivePermissions(device: String) async throws
+        -> APIModels.EffectivePermissions {
+        try await get("/devices/\(device)/permissions",
+                      as: APIModels.EffectivePermissions.self)
+    }
+
     func mcpStatus(probe: Bool = true) async throws -> APIModels.MCPStatus {
         try await get("/mcp/status?probe=\(probe)")
     }

@@ -3664,3 +3664,94 @@ extension APIModels {
         let workspaces: [WorkspaceInfo]
     }
 }
+
+// MARK: - Capability presets
+
+extension APIModels {
+    /// One preset, as `GET /permissions/presets` describes it.
+    ///
+    /// The counts come from the backend's own tool registry, so the screen shows
+    /// what the engine will actually do rather than a number this app computed
+    /// from a second copy of the rules.
+    struct PresetDescription: Codable, Identifiable {
+        let preset: String
+        let summary: String
+        let groups: [String]?
+        let group_labels: [String: String]?
+        let tool_count: Int
+        let denied_count: Int
+        let denied_by_group: [String: Int]?
+        let denied_tools: [String]?
+
+        var id: String { preset }
+
+        var displayName: String {
+            preset.prefix(1).uppercased() + preset.dropFirst()
+        }
+
+        /// The groups this preset allows, in the backend's own words.
+        var groupNames: [String] {
+            (groups ?? []).compactMap { group_labels?[$0] ?? $0 }.sorted()
+        }
+    }
+
+    /// The result of applying a preset.
+    struct PresetApplyResult: Codable {
+        let preset: String
+        let previous_preset: String?
+        let device: String?
+        let denied_count: Int
+        let written: [String]?
+        let preserved_manual_denials: [String]?
+        let granted_anything: Bool?
+    }
+
+    /// One capability and the state that decides it, from
+    /// `GET /devices/{id}/permissions`.
+    struct EffectiveCapability: Codable, Identifiable {
+        let tool: String
+        let group: String
+        let group_label: String?
+        let risk: String
+        let state: String
+        let reason: String
+        let requires_confirmation: Bool
+
+        var id: String { tool }
+
+        /// The state in words a person can act on. The raw values are the
+        /// server's, and several of them are close enough to confuse in a list
+        /// ("denied_manually" vs "restricted_by_preset"), which is precisely the
+        /// difference that tells someone how to fix it.
+        var stateLabel: String {
+            switch state {
+            case "allowed": return "Allowed"
+            case "confirmation_required": return "Asks first"
+            case "restricted_by_preset": return "Preset limit"
+            case "denied_manually": return "You denied"
+            case "denied_globally": return "Denied everywhere"
+            default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+            }
+        }
+
+        var stateKind: StatusKind {
+            switch state {
+            case "allowed": return .connected
+            case "confirmation_required": return .pending
+            case "restricted_by_preset", "denied_globally": return .idle
+            case "denied_manually": return .error
+            default: return .idle
+            }
+        }
+    }
+
+    /// Everything `GET /devices/{id}/permissions` reports.
+    struct EffectivePermissions: Codable {
+        let device_id: String
+        let preset: String
+        let preset_summary: String
+        let tool_count: Int
+        let states: [String: Int]
+        let capabilities: [EffectiveCapability]
+    }
+}

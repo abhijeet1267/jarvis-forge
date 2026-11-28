@@ -128,17 +128,26 @@ class PermissionEngine:
         log.info("confirmations provenance schema ready")
 
 
-    def revoke(self, tool: str, device: Optional[str] = None, subject: str = "user") -> None:
-        """Revoke a tool. Records an explicit denial even if none existed."""
+    def revoke(self, tool: str, device: Optional[str] = None, subject: str = "user",
+               source: str = "user") -> None:
+        """Revoke a tool. Records an explicit denial even if none existed.
+
+        ``source`` records who wrote the row: ``"user"`` for a person pressing
+        Revoke, ``"preset"`` for a capability preset. A preset transition reads
+        it to remove only its own previous denials, so widening a preset cannot
+        silently retract a decision the user made by hand.
+        """
         tool = self.tools.canonical(tool)
         self.db.execute(
             """
-            INSERT INTO permissions (permission_id, subject, tool, device, granted, revoked_at)
-            VALUES (?, ?, ?, ?, 0, datetime('now'))
+            INSERT INTO permissions (permission_id, subject, tool, device, granted,
+                                     revoked_at, source)
+            VALUES (?, ?, ?, ?, 0, datetime('now'), ?)
             """,
-            (new_id("PERM"), subject, tool, device),
+            (new_id("PERM"), subject, tool, device, source),
         )
-        log.info("permission revoked", extra_fields={"tool": tool, "device": device})
+        log.info("permission revoked", extra_fields={"tool": tool, "device": device,
+                                                     "source": source})
 
     def is_granted(self, tool: str, device: Optional[str] = None, subject: str = "user") -> bool:
         row = self._latest_permission(tool, device, subject)

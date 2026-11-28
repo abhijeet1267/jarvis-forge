@@ -2663,8 +2663,8 @@
         "Widening a preset does not silently lift a denial the user made by hand."
       ],
       "blockers": [
-        "No SwiftUI surface yet: presets are reachable by HTTP but no Mac control calls them.",
-        "Screen locked, so no UI verification possible."
+        "Native picker is written and compiles, and the app containing it is installed, but the display locked before it could be pressed on screen.",
+        "No Android companion surface for presets."
       ],
       "files": [
         "jarvis/security/presets.py",
@@ -2679,7 +2679,17 @@
         "Tests: tests/test_capability_presets.py -> 12 passed, exit 0. Covers escalation order, registry-derived counts, PHYSICAL unreachable, no grants written, engine actually BLOCKs a denied tool, hand-made denial survives widening, device scoping, unknown preset 400 with no writes, audit record, and idempotent re-application.",
         "Regression: tests/test_phase54_the_two_safety_doors.py + tests/test_policy.py -> 54 passed, exit 0.",
         "Routes: GET /permissions/presets and POST /permissions/presets/{preset} register and respond; verified by route listing and by the test client.",
-        "NOT DONE: no UI. The brief asks for presets the user can pick; today they are an API. PROJECT_STATUS records this as implemented-not-accepted."
+        "NOT DONE: no UI. The brief asks for presets the user can pick; today they are an API. PROJECT_STATUS records this as implemented-not-accepted.",
+        "2026-11-28 (second pass): TWO REAL DEFECTS FOUND AND FIXED in the first implementation.",
+        "DEFECT 1 -- widening a preset did not widen. Measured: Observer then Operator left write_file BLOCKed for the device; the selected preset and the effective permissions disagreed. Cause: there was no way to tell a preset's denial from a person's, so a transition could only either keep every old denial (making the preset a lie) or delete hand-made ones too. Fix: permissions.source column ('user'|'preset') + device_presets table; a transition deletes only source='preset' rows for that scope. Verified: after Observer->Operator, write_file no longer revoked and current_preset == 'operator'.",
+        "DEFECT 2 -- a risk ceiling is not a capability classification. read_file is READ-tier so Observer would have allowed arbitrary file reads; write_clipboard is LOW while create_event is EXTERNAL, so a ceiling cannot express 'open apps but do not mail anyone'. Fix: semantic groups derived from existing ToolSpec.agent/tags with an explicit override map, plus a risk ceiling as a backstop. Unknown tools default to 'administrative' so they fail closed. Verified per preset: observer denies read_file and open_application; assistant allows read_file but denies open_application; operator allows both but still denies run_allowlisted_command, enable_host_persistence and mac_security_assessment.",
+        "Presets are now per-device persisted state (device_presets), so 'custom' is a recorded fact rather than the absence of a row, and one phone's preset cannot govern another's.",
+        "New route GET /devices/{id}/permissions reports every capability with the reason that decides it, keeping restricted_by_preset distinct from denied_manually because the user can lift the first by changing preset and the second only by restoring it by hand.",
+        "Tests: tests/test_capability_presets.py -> 21 passed, exit 0 (was 12). Added: widening widens, narrowing narrows, a manual denial survives operator->observer->operator, previous_preset recorded, custom is recorded state, observer cannot read arbitrary files, operator is not an administrator, an unclassified tool fails closed, one device's preset does not govern another.",
+        "Regression: test_phase54_the_two_safety_doors + test_policy + test_permission_leases + test_phone_device_identity -> 90 passed, exit 0.",
+        "Native picker: DevicePermissionsCard in DevicesView.swift -- reads presets and effective permissions, shows each preset's purpose and restriction count, requires choose->preview->Apply with an alert naming what becomes available and which manual denials are kept, then RE-READS effective permissions instead of trusting the reply. swift build -c release: Build complete (46.95s).",
+        "Installed /Applications/Vantage.app provenance: version=0.2.0 revision=fa77f1c working_tree=dirty, codesign valid, launched pid 65601.",
+        "NOT ACCEPTED: the display locked immediately after launch (screencapture 90652 bytes = black, AX 0 buttons), so no control on the picker has been pressed."
       ],
       "attempts": 1,
       "max_attempts": 3
@@ -2705,6 +2715,30 @@
       ],
       "attempts": 1,
       "max_attempts": 2
+    },
+    "R9.3-device-id-header-not-bound": {
+      "title": "A master-token caller can assert any device id via X-Vantage-Device-Id",
+      "status": "blocked",
+      "priority": 4,
+      "acceptance": [
+        "An authenticated caller cannot attribute work to a device it does not hold a session for.",
+        "The gateway binds the forwarded device id to the session that presented it."
+      ],
+      "blockers": [
+        "Needs a compatibility decision: the header is the documented contract between the gateway and the backend, and ~10 tests plus the Android client depend on it. Fixing it safely means adding a gateway-signed or session-bound identity rather than removing the header, which changes a shared contract and needs the backend + gateway changed together.",
+        "Also not yet shown to be exploitable end to end: a command submitted with a forged device id still resolves its tool and target through the policy engine, and the self-approval guard reads the surface, not the device header."
+      ],
+      "files": [
+        "jarvis/companion/gateway.py",
+        "jarvis/api/app.py"
+      ],
+      "evidence": [
+        "Demonstrated 2026-11-28 in an isolated home: authenticated with only the master token and POSTed /command with header X-Vantage-Device-Id: victim-phone -> HTTP 200. The gateway trusts the same header whenever a valid session is present (gateway.py:468-474), so the backend cannot tell a gateway-vouched id from an arbitrary one.",
+        "The command was attributed to laptop_main in the audit because commands run against the host device; the reachable impact is on routes that key on the header, not on the tool target, which is why this is blocked-for-decision rather than a P0 break.",
+        "Not fixed here on purpose: the brief says to verify negative cases in isolation and not to invent security changes where no real gap exists. This one is real but its blast radius and the compatible fix both need a decision before touching a shared contract."
+      ],
+      "attempts": 1,
+      "max_attempts": 3
     }
   }
 }

@@ -3990,7 +3990,8 @@ async def permission_preset_apply(
     core = get_core()
     try:
         result = capability_presets.apply(
-            core.policy, preset, core.tools.all(), device=body.device)
+            core.policy, core.db, preset, core.tools.all(),
+            device=body.device, actor="owner")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -3999,12 +4000,73 @@ async def permission_preset_apply(
         risk="high", confirmation=False, result="success",
         detail={
             "device": body.device,
+            "previous_preset": result["previous_preset"],
             "denied_count": result["denied_count"],
-            "already_denied": len(result["already_denied"]),
+            "written": len(result["written"]),
+            "preserved_manual_denials": len(result["preserved_manual_denials"]),
+            "actor": "owner",
             "granted_anything": False,
         },
     )
     return result
+
+
+@app.get("/devices/{device_id}/permissions")
+async def device_effective_permissions(device_id: str,
+                                       _: None = Protected) -> Dict[str, Any]:
+    """What one device may actually do, with the reason for each answer.
+
+    Every capability the registry knows about is reported with the state that
+    decides it. The order of the checks matches ``PermissionEngine.evaluate``,
+    and a preset restriction is kept distinct from a manual denial: the user can
+    lift the first by changing preset, and the second only by restoring it by
+    hand, so collapsing them into one "blocked" would hide the only difference
+    that matters when deciding what to change.
+    """
+    core = get_core()
+    registry = core.devices
+    registry.refresh()
+    device = registry.get(device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail=f"unknown device {device_id!r}")
+
+    preset = capability_presets.current_preset(core.db, device_id)
+    rows = []
+    for spec in core.tools.all():
+        group = capability_presets.group_of(spec)
+        if spec.name in capability_presets.PRESET_EXEMPT:
+            state, reason = "allowed", "Exempt from presets: this is the safety stop itself."
+        elif not capability_presets.spec_is_allowed(preset, spec):
+            state = "restricted_by_preset"
+            reason = (f"The {preset} preset does not include "
+                      f"{capability_presets.GROUP_LABELS.get(group, group)}.")
+        elif core.policy.is_revoked(spec.name, device_id):
+            state, reason = "denied_manually", "You denied this capability for this device."
+        elif core.policy.is_revoked(spec.name, None):
+            state, reason = "denied_globally", "Denied for every device."
+        elif spec.requires_confirmation:
+            state, reason = "confirmation_required", "Allowed, and every use is approved first."
+        else:
+            state, reason = "allowed", "Allowed under the device's declared policy."
+        rows.append({
+            "tool": spec.name,
+            "group": group,
+            "group_label": capability_presets.GROUP_LABELS.get(group, group),
+            "risk": spec.risk_label(),
+            "state": state,
+            "reason": reason,
+            "requires_confirmation": spec.requires_confirmation,
+        })
+
+    return {
+        "device_id": device_id,
+        "preset": preset,
+        "preset_summary": capability_presets.PRESET_SUMMARIES.get(preset, ""),
+        "tool_count": len(rows),
+        "states": {s: sum(1 for r in rows if r["state"] == s)
+                   for s in sorted({r["state"] for r in rows})},
+        "capabilities": rows,
+    }
 
 
 @app.post("/devices/{device_id}/endpoint")
