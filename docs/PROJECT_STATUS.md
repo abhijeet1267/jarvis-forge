@@ -7748,3 +7748,25 @@ model planner is disabled. The live log shows a mission created with
 Recorded as `R9.4-app-launch-blocked` — a real narrow bug, not the identity
 defect, and not guessed at because the guard it touches protects `/Applications`
 legitimately.
+
+### Android → Mac execution: demonstrated for a read capability
+
+Sent from the emulator's Command screen: **"What is the battery status"**.
+The phone displayed **"Your laptop battery is at 93% (charging)."** — a live
+hardware reading taken on the Mac, which neither the phone nor a canned reply
+could produce. Audit rows for the same moment:
+
+| tool | result | requested_by | surface |
+|---|---|---|---|
+| `get_battery_status` | success | `phone_e7c8d8ec` | `mobile` |
+| `get_time` | success | `laptop_main` | `native` |
+
+Two different origins, correctly distinguished, and neither forgeable under the
+R9.3 fix. The full path — Android → pinned TLS → gateway session → backend →
+policy → execution → audit → reply — is proven end to end for a read capability.
+
+**Desktop mutation from Android is not demonstrated.** It is blocked by R9.4
+(app launches refused), not by the connection, the session or the identity.
+
+Cleanup: the campaign's emulator was stopped and only Vantage's own `adb reverse`
+rule removed. No unrelated emulator state or forwarding was touched.
