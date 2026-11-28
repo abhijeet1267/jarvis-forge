@@ -8400,3 +8400,10 @@ precondition) stay blocked for the same reason.
 Physical USB, multi-step missions with text readback, trusted Wi-Fi, Voice
 Operator end to end, native streaming continuity, and Mac→Android operations. Each
 is named as unverified in `docs/CONNECTING_A_DEVICE.md` rather than implied to work.
+
+**Note on the stamp versus HEAD.** The bundle is stamped `revision=e9bd538`
+while HEAD has moved to a later commit. The only difference is this file
+(`git diff --name-only e9bd538..HEAD` → `docs/PROJECT_STATUS.md`), and `docs/` is
+not in the assembler's staged list (`run.py jarvis dashboard scripts native
+pyproject.toml requirements.txt`). The packaged code is therefore byte-for-byte
+`e9bd538`'s, and the recorded executable digest is accurate for this artifact.
