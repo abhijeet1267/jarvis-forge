@@ -298,6 +298,19 @@ PHONE_ALLOWED = frozenset({
     # current one instead of treating any HTTP answer as healthy. It is
     # unauthenticated on the backend and exposes no secret, and nothing here can
     # change state -- so the surface is not widened, only made diagnosable.
+    # `/health` is not a capability, it is the liveness probe a session uses to
+    # confirm it works. The companion gateway has always allowed it; this list
+    # did not, because before R9.7 the backend never applied the phone allowlist
+    # to a proxied request (it saw the master token and stopped). Once the proven
+    # surface made this list reachable, pairing failed at its last step: redeem
+    # succeeded, then the session's own /health check was refused 403 and the
+    # client cleared the session it had just been given. Measured 2026-11-28
+    # against the installed candidate.
+    #
+    # It exposes no secret and changes no state, so permitting it widens nothing;
+    # it also restores the documented invariant that the gateway's allowlist is a
+    # strict subset of this one.
+    "/health",
     "/health/identity",
     "/command",
     "/confirmations",

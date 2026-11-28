@@ -14,6 +14,7 @@ identity header.
 from __future__ import annotations
 
 import http.server
+import importlib
 import json
 import socket
 import threading
@@ -38,28 +39,24 @@ from jarvis.config import get_settings
 # is the remote (LAN) phone surface. Its allowlist must therefore be a strict
 # subset of the backend's phone surface — anything not on this list must be
 # rejected before it can reach the backend.
-BACKEND_PHONE_ALLOWED: frozenset = frozenset({
-    # 2026-10-28: read-only backend build identity. The phone needs it to tell a
-    # stale backend from a current one; it is unauthenticated on the backend,
-    # exposes no secret, and cannot change state.
-    "/health/identity",
-    "/command",
-    "/confirmations",
-    "/devices",
-    "/devices/pair/request",
-    "/emergency_stop",
-    "/projects",
-    "/tools",
-    "/voice/status",
-    "/voice/transcribe",
-    # Google reads, mirrored from the backend list. The connection lifecycle is
-    # deliberately absent from both: it is SameOriginProtected, so a phone
-    # cannot start or tear down the Mac's authorisation.
-    "/google/status",
-    "/google/calendar/events",
-    "/google/tasks",
-})
-BACKEND_PHONE_PREFIXES: tuple = ("/confirm/",)
+#
+# Read from the backend module itself, not copied by hand. The copy that used to
+# live here had drifted from reality: it listed "/projects" (which the backend
+# does not allow a phone) and omitted "/health" (which the gateway does allow).
+# Because the test compared the gateway against a stale copy, the real gap went
+# unnoticed until a freshly paired phone was refused its own /health probe.
+def _backend_phone_allowed() -> frozenset:
+    """The backend's real phone surface, read from the module that enforces it."""
+    import importlib
+
+    module = importlib.import_module("jarvis.api.app")
+    return frozenset(module.PHONE_ALLOWED)
+
+
+BACKEND_PHONE_ALLOWED: frozenset = _backend_phone_allowed()
+BACKEND_PHONE_PREFIXES: tuple = tuple(
+    getattr(importlib.import_module("jarvis.api.app"), "PHONE_ALLOWED_PREFIXES", ())
+)
 
 
 # ---------------------------------------------------------------------------
@@ -398,10 +395,14 @@ def test_gateway_denies_paths_outside_the_phone_surface(backend, path) -> None:
 def test_allowlist_is_a_subset_of_the_backend_phone_surface() -> None:
     """The remote surface may only shrink the local surface, never widen it.
 
-    /health is proxied to the backend's own /health (also protected there);
-    every other gateway-allowed path and prefix must exist on the backend.
+    No exemption. `/health` used to be excluded here, which papered over the fact
+    that the backend's list did not contain it -- and once R9.7 made the backend
+    actually apply that list to a phone request, a freshly paired companion could
+    not even confirm its own session: the /health probe returned 403 and the
+    client discarded the session it had just been given (measured 2026-11-28
+    against the installed candidate). The two lists must agree.
     """
-    assert (PHONE_ALLOWED - {"/health"}) <= BACKEND_PHONE_ALLOWED
+    assert PHONE_ALLOWED <= BACKEND_PHONE_ALLOWED
     assert set(PHONE_ALLOWED_PREFIXES) <= set(BACKEND_PHONE_PREFIXES)
 
 
