@@ -265,6 +265,11 @@ class RulePlanner:
             # copy_file from a file called "hello".
             self._clipboard,
             self._copy_move,
+            # Ahead of the file rules for the same reason the clipboard is: "type
+            # X" and "write X" would otherwise be read as a file write. This
+            # handler declines anything that names a document, save, email or
+            # recipient, so those keep their own routes.
+            self._type_text,
             self._write_file,
             self._append_file,
             self._close_app,
@@ -2406,6 +2411,60 @@ class RulePlanner:
         if app is None:
             return None
         return Intent("close_app", tool="close_app", params={"app": app.key})
+
+    def _type_text(self, text: str, raw: str) -> Optional[Intent]:
+        """Type a phrase into whatever field is focused.
+
+        Measured 2026-11-29: "Open TextEdit and then type Vantage mission
+        verified" opened TextEdit and then answered *"I don't know how to write
+        'Vantage mission verified'"*. The tool that does exactly this already
+        existed -- ``desktop_type_text`` -- but nothing routed a sentence to it,
+        so the product could not complete the one mission the brief calls its
+        principal demonstration.
+
+        The quoted forms are matched first because they are the unambiguous way
+        to say it: ``type "some words"`` names its own payload, and the quotes
+        survive both typing and dictation. The bare form needs a leading verb
+        ("type X", "write X into it") and takes the rest of the clause, which is
+        why it is anchored rather than searched.
+
+        Deliberately NOT matched: "write a note", "write a file", "write to X" --
+        those name a *document* or a *recipient*, and typing them into whatever
+        happens to be focused is the wrong action with the wrong target. They
+        keep their existing routes.
+        """
+        if re.search(r"\b(?:save|store|file|document|note|email|message)\b",
+                     text, re.I) and not re.search(r'["“\']', raw):
+            return None
+
+        quoted = re.search(r'\b(?:type|write|enter)\b[^"“\']*["“\'](?P<body>.+?)["”\']',
+                           raw, re.I)
+        if quoted:
+            payload = quoted.group("body").strip()
+            if payload:
+                return Intent("type_text", tool="desktop_type_text",
+                              params={"text": payload}, confidence=0.9)
+
+        bare = re.match(
+            r"^\s*(?:please\s+)?(?:type|write|enter)\s+(?P<body>.+?)\s*$", raw, re.I)
+        if bare is None:
+            return None
+        payload = bare.group("body").strip(" .")
+        # A target phrase ("type into the field") names where, not what.
+        if not payload or re.match(r"^(?:in|into|on|to)\b", payload, re.I):
+            return None
+        # "write the report to disk" / "write it to the file" name a *place*.
+        # Typing those words into the focused field is the wrong action, and it
+        # was measured doing exactly that: the payload became "the report to
+        # disk". A destination preposition anywhere in the clause disqualifies
+        # the bare form; the quoted form still works, because quotes name the
+        # payload explicitly.
+        if re.search(r"\b(?:to|into|onto)\s+(?:the\s+|a\s+|my\s+)?"
+                     r"(?:disk|file|folder|directory|desktop|downloads?|"
+                     r"documents?|clipboard)\b", payload, re.I):
+            return None
+        return Intent("type_text", tool="desktop_type_text",
+                      params={"text": payload}, confidence=0.8)
 
     _AGENT_NAMES = r"(?:claude(?:\s+code)?|the\s+coding\s+agent|cursor\s+agent)"
 

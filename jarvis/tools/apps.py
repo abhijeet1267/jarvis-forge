@@ -232,6 +232,12 @@ async def _process_observed(target: str, platform: str) -> bool:
 LAUNCH_OBSERVATION_TRIES = 6
 LAUNCH_OBSERVATION_INTERVAL_S = 0.2
 
+#: Quitting is slower than launching: the app has to tear its own state down, and some
+#: apps ask to save first. The budget is longer than the launch one for that reason, but
+#: still bounded -- past it the answer is "did not observe it", not a longer stall.
+CLOSE_OBSERVATION_TRIES = 12
+CLOSE_OBSERVATION_INTERVAL_S = 0.25
+
 
 async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
     """Launch an application, optionally aimed at a folder the user named."""
@@ -458,9 +464,29 @@ async def close_app(ctx: ToolContext, app: str = "") -> "object":
     if code != 0:
         return fail("close_app", f"Could not quit {spec.display_name}: {err}", device=ctx.device_id)
 
+    # "osascript exited 0" means the quit was *delivered*, not that the app is gone --
+    # the same distinction `open -a` taught. Measured 2026-11-28 through the Voice
+    # Operator: "Jarvis close it" quit TextEdit for real, but the tool reported
+    # verification UNKNOWN and the reply added "but I could not verify it happened",
+    # because it never looked. Reading the process table back settles it either way.
+    for attempt in range(CLOSE_OBSERVATION_TRIES):
+        if not await _process_observed(target, ctx.platform):
+            return ok(
+                "close_app",
+                f"Quit {spec.display_name}.",
+                device=ctx.device_id,
+                app_key=spec.key,
+                verified=True,
+            )
+        if attempt < CLOSE_OBSERVATION_TRIES - 1:
+            await asyncio.sleep(CLOSE_OBSERVATION_INTERVAL_S)
+
+    # It was asked to quit and is still in the process table: usually a save sheet.
+    # Saying so is honest and actionable; claiming it closed would not be.
     return ok(
         "close_app",
-        f"Quit {spec.display_name}.",
+        f"Asked {spec.display_name} to quit, but it is still running "
+        f"(it may be waiting for you to save).",
         device=ctx.device_id,
         app_key=spec.key,
     )
