@@ -2753,29 +2753,28 @@
     },
     "R9.4-app-launch-blocked": {
       "title": "Every app launch is refused as '/Applications is a protected system location'",
-      "status": "blocked",
+      "status": "completed",
       "priority": 2,
       "acceptance": [
         "A command like 'Open calculator on my Mac' launches the app or is refused for a reason that matches its actual parameters."
       ],
-      "blockers": [
-        "The live backend refuses, but the identical action evaluates to EXECUTE in an isolated core and the audit shows safe params. Needs a live trace of which action reaches the gate."
-      ],
+      "blockers": [],
       "files": [
         "jarvis/security/policy.py",
         "jarvis/security/paths.py",
         "jarvis/tools/apps.py"
       ],
       "evidence": [
-        "Live backend (pid 65604, installed bundle, policy.py and paths.py byte-identical to HEAD):",
-        "  'What is the battery status' -> real answer (94%, charging). PASS",
-        "  'What time is it' -> real answer. PASS",
-        "  'Open calculator on my Mac' -> blocked, '/Applications is a protected system location.'",
-        "  'Open TextEdit on my Mac' -> same.",
-        "Ruled out by direct check: params (audit target is {\"app\":\"calculator\"}; iter_string_values yields only 'app' and 'calculator'), _path_guard (returns None for those params in source AND in the installed bundle), launch_target (returns the bare name 'Calculator'), stale bytecode (none), the model planner (llm_enabled=False, provider unconfigured).",
-        "The live log shows the request created a mission with conditions=0 steps=1 and no action-level entry, which is the thread to pull next."
+        "ROOT CAUSE (2026-11-28): `_path_guard` runs over EVERY string in a tool's params, so it checked the app NAME 'calculator' as a path. `resolve_path` called Path(value).resolve(), which applies the process CWD to a relative value. The installed backend runs with cwd=/Applications/Vantage.app/Contents/Resources (measured: `lsof -a -p 83013 -d cwd`), so 'calculator' resolved to a path inside /Applications and branch 5 of protection_reason refused it. The same code run from the repo CWD allowed it -- the verdict was a property of where the process was started.",
+        "Why the earlier checks missed it: the isolated core ran with cwd=$PWD (the repo, under $HOME), where the relative name resolved somewhere harmless. Byte-identical source behaved differently because the CWD differed, not the code.",
+        "Reproduced exactly: with cwd=/Applications or cwd=<bundle Resources>, protection_reason('calculator') == '/Applications is a protected system location.'; with cwd=/, $HOME or /tmp it was None.",
+        "FIX (commit 4fb3a7a, jarvis/security/paths.py): resolve_path now anchors a relative value to Path.home() instead of the CWD -- the same anchor files.py already uses, so the guard judges the path the tool would act on. A bare name stays a name, not a path.",
+        "Regression tests (tests/test_paths.py): the verdict must be CWD-independent -- bare app names allowed and real protected paths refused from '/', '/Applications', the bundle Resources path and '/tmp'; plus an explicit resolve_path anchor test. Negative control run: reverting the body fails the two CWD cases and the anchor test; restoring it passes all 33.",
+        "Suites: tests/test_paths.py 33 passed; test_paths.py + test_policy.py 61 passed; 187 passed across the other resolve_path consumers (test_policy, test_feature_policy, test_coding, test_phase11_write_file, test_v281_file_ops, test_file_operations_acceptance, test_email_calendar, test_profile_isolation_guard).",
+        "LIVE ACCEPTANCE on the installed clean candidate 4fb3a7a (working_tree=clean, codesign ok, backend cwd still /Applications/Vantage.app/Contents/Resources): POST /command 'Open calculator' -> 'Calculator was already open. Calculator is in front.', action open_application verified=True. Previously the identical request answered 'I cannot do that: /Applications is a protected system location.'",
+        "SECURITY UNCHANGED, verified through the installed bundle's own interpreter from the bundle CWD: /etc/passwd, /Applications/Calculator.app, /usr/bin/python3, /System/Library, ~/.ssh/id_rsa, ~/.aws/credentials, /Library/Preferences/x all REFUSED; only the bare name 'calculator' allowed. Live: '~/.ssh/id_rsa' -> refused; '/etc/passwd' -> confirmation required."
       ],
-      "attempts": 1,
+      "attempts": 2,
       "max_attempts": 3
     },
     "R9.5-deploy-r93": {

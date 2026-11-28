@@ -7894,7 +7894,112 @@ a stable handle — the alert title was checked before the second attempt.
 
 ### Still open
 
-`R9.4-app-launch-blocked`: every `open_application` is refused as "/Applications
-is a protected system location" while reads execute. Unchanged by this build and
-unrelated to the identity work. Android → Mac *mutation* therefore still cannot
-be demonstrated; the read path was demonstrated in §56.
+`R9.4-app-launch-blocked` was closed on 2026-11-28 — see §59. Android → Mac
+*mutation* is no longer blocked by the backend refusing every launch, so the
+Phases 10–14 acceptance work can now be demonstrated against a real app launch.
+
+## 59. R9.4: the process's working directory decided what a path meant (2026-11-28)
+
+### The defect
+
+Every `open_application` request was refused with
+
+> I cannot do that: /Applications is a protected system location.
+
+while reads on the same backend executed normally. The parameters were clean —
+`open_application {'app': 'calculator'}` — so the refusal came from the
+filesystem guard, which runs over *every* string in a tool's parameters
+(`_path_guard` → `iter_string_values` → `protection_reason`). It was checking the
+application **name** `"calculator"` as if it were a path.
+
+`resolve_path` called `Path(value).resolve()`. For a relative value that applies
+the **process's current directory**, and the installed backend runs with:
+
+```
+lsof -a -p <backend> -d cwd
+python3.1  <pid>  ...  DIR  ...  /Applications/Vantage.app/Contents/Resources
+```
+
+So `"calculator"` resolved to
+`/Applications/Vantage.app/Contents/Resources/calculator`, which starts with
+`/Applications/` and was refused by branch 5 of `protection_reason`.
+
+The same code, byte for byte, allowed the launch when run from the repository,
+because the repository lives under the home directory. **The verdict was a
+property of where the process had been started, not of the request.** That is
+why it looked non-reproducible: isolated cores run from the repo, the shipped
+app runs from its bundle.
+
+Measured directly:
+
+| cwd | `protection_reason("calculator")` |
+| --- | --- |
+| `/` | `None` (resolves `/calculator`) |
+| `$HOME` | `None` |
+| `/tmp` | `None` |
+| `/Applications` | `/Applications is a protected system location.` |
+| `/Applications/Vantage.app/Contents/Resources` | **same refusal** |
+
+### The fix (`4fb3a7a`)
+
+`resolve_path` now anchors a relative value to `Path.home()`, never to the CWD.
+Home is also the anchor `files.py` already uses for relative paths, so the guard
+now judges the path the tool would actually act on instead of a different one. A
+bare name stays a name: it resolves to a non-existent file under the home
+directory and is not protected, which is correct for `open_application`.
+
+This is deliberately **not** a relaxation of the guard. Absolute protected paths
+and protected subpaths of home are still refused, from any CWD.
+
+### Verification
+
+Negative control: reverting only the body of `resolve_path` makes the two
+CWD-parametrised tests and the anchor test fail; restoring it makes all 33 pass.
+
+- `tests/test_paths.py` — 33 passed (includes 4 CWDs × allow/refuse + anchor)
+- `tests/test_paths.py tests/test_policy.py` — 61 passed
+- 187 passed across the other `resolve_path` consumers (`test_policy`,
+  `test_feature_policy`, `test_coding`, `test_phase11_write_file`,
+  `test_v281_file_ops`, `test_file_operations_acceptance`, `test_email_calendar`,
+  `test_profile_isolation_guard`)
+
+Live, on the installed clean candidate `4fb3a7a` (`working_tree=clean`,
+`codesign ok`), with the backend still running from the bundle Resources dir:
+
+```
+POST /command {"text":"Open calculator","device_id":"laptop_main","source":"native"}
+-> "Calculator was already open. Calculator is in front."
+-> open_application | verified: True
+```
+
+Before the fix the identical request answered
+`I cannot do that: /Applications is a protected system location.`
+
+Security re-check through the installed bundle's own interpreter, from the
+bundle's CWD — all refused, only the bare name allowed:
+
+```
+REFUSE  /etc/passwd              /private is a protected system location.
+REFUSE  /Applications/Calculator.app   /Applications is a protected system location.
+REFUSE  /usr/bin/python3         /usr is a protected system location.
+REFUSE  /System/Library          /System is a protected system location.
+REFUSE  ~/.ssh/id_rsa            .ssh is a protected private location.
+REFUSE  ~/.aws/credentials       .aws is a protected private location.
+REFUSE  /Library/Preferences/x   Library/Preferences is a protected private location.
+allow   calculator
+```
+
+Live: `~/.ssh/id_rsa` → refused; `/etc/passwd` → confirmation required.
+
+### Pre-existing failure noticed, not caused here
+
+`tests/test_phase25_desktop_truth.py::test_the_readme_counts_the_api_routes_it_ships`
+fails on committed `HEAD` as well (README route count drifted from
+`jarvis/api/app.py`). Unrelated to this change; recorded so it is not mistaken for
+a regression from it.
+
+### What this unblocks
+
+Android → Mac **mutation** can now be demonstrated: a launch reaches the real
+gate and executes. That is the Phase 10 prerequisite the earlier acceptance work
+was blocked on.
