@@ -8874,3 +8874,111 @@ engine: the state machine was right all along.
   yet activate the target itself).
 * Native approval-card routing and the Voice Operator integration.
 * Actual microphone acceptance.
+
+## 72. V29.5: target-bound execution, a receipt on the phone, and the companion narrowed (2026-11-29)
+
+Eight commits, each with a measured before/after. What is *verified* is listed
+with the command or observation that proves it; what is not is said plainly.
+
+### Verified this round
+
+**A mission's write and verification are bound to the window it created.**
+Acceptance `MIS-0cb6ec8f4879`, run with eleven TextEdit documents open and a
+decoy holding the identical text in window 5766: `completed`, verdict
+`verified`, observation bound to window 6004. The unbound observer would have
+called that text ambiguous and failed, which is the substitution the campaign
+forbids. Three defects had to be fixed first, all measured:
+
+- Window identity used `AXWindowNumber`, which TextEdit does not publish
+  (`kAXErrorAttributeUnsupported`, -25205, on all ten windows). Identity is now
+  the CoreGraphics bounds matched against the AX window's frame, with the title
+  as tie-break.
+- `[created_window:N]` never reached the step record: `_result_message` returns
+  the executor's own sentence when it has one, replacing the caller's phrase and
+  the tag with it. `_finish` now appends the tag separately.
+- The write resolved a role-only target against the whole application. With ten
+  documents open it wrote into whichever was frontmost (measured: 5760 by name,
+  5757 untouched). A step now honours the window its mission recorded.
+
+Negative controls: removing window binding fails 4 tests; removing the tag
+append fails 1.
+
+**Automatic activation.** `desktop_shortcut` brings its `expect_app` forward
+through the executor's verified focus before pressing. Proved by putting Safari
+in front before the run: `cmd+n` still reached TextEdit. A failed activation
+returns without pressing anything. The focus guard is unchanged.
+
+**The offline route compiles what it knows.** `_handle_goal` returned early
+when no provider was configured, before trying the deterministic compiler, so
+the exact sentence from the brief answered "I did not understand" offline. The
+model is now the fallback it was meant to be.
+
+**Approvals are bound to their mission and step.** The gate called
+`policy.evaluate` without `mission_id`/`mission_step`; a parked step's row had
+both empty (measured). They are now populated, so the native screen can name the
+mission and a two-step mission knows which step an answer settles. The two kinds
+of approval stay distinguished by `requested_surface == "mission"`: a command
+that parks *before* any mission runs also records a mission_id, and `/confirm`
+is exactly how those are answered -- `test_approval_settles_mission.py` pins
+that, and keying either side on mission_id broke it (I did, and reverted it).
+
+**A companion can no longer run, stop or approve a mission.** `/missions/` is a
+prefix rule, so a phone could reach `/run`, `/cancel`, `/steer`, `/resume`,
+`/transition`, `/leases` and `/steps/{id}/decide` (measured against the route
+table). Denial is now by suffix, at the backend *and* the gateway (which had no
+deny layer at all). Removing either layer fails 10 and 11 tests respectively.
+
+**A companion gets a receipt, not the internal record.** `GET /missions/{id}`
+for a phone now returns an allow-list projection: no `intent`, no
+`plan_revision`, no step `params` (paths and values), no recovery bookkeeping.
+The operator's console still gets everything.
+
+**The Android app shows a real mission receipt.** Raised from the emulator
+(`MIS-b52b062c5008`): the screen showed "Waiting for approval" with each step's
+outcome, updated itself to "Done and verified" with the check verified once the
+Mac finished it, and then stopped polling (19 receipt reads, delta 0 over ten
+seconds). Two decode bugs were found by doing this for real rather than in a
+fixture: `condition_summary` is an object, not a string, and
+`created_at`/`updated_at` are Unix seconds, not text. Both made every real
+decode fail while the unit tests passed.
+
+Toolchain: JDK 17 and the SDK live at
+`~/AppData/ActionMesh-fork/android-toolchain` -- the repo does not document
+this and the machine has no JDK 17-21 otherwise (only Android Studio's JBR 25,
+which `gradle.properties` says breaks AGP). `assembleDebug` succeeds through
+`GRADLE_USER_HOME` there; the Gradle cache lacks AGP 8.7.3, so an online build
+is required once.
+
+**The model planner refuses wrong-typed parameters.** `validate_params` checks
+presence and unknown names, never types: measured, `{"name": {"x":1},
+"schedule": ["a","b"], "action": 42}` validated clean although `schedule_task`
+declares every one as a string. The model path now checks types against the
+same declaration the prompt was built from.
+
+**The microphone captures.** Consent read `authorized` while capture failed with
+"Invalid audio device index": the default was `:1`, and this machine lists a
+single audio device at index 0. The default is now `:0`, an explicit
+`JARVIS_AUDIO_DEVICE` still wins, and a wrong index names the devices ffmpeg can
+see. Measured: 3.0 s at 16 kHz, 48,000 frames through the app's own recorder.
+
+### NOT verified
+
+- **That the captured audio is intelligible speech.** An RMS profile of a
+  four-second *silent* recording is flat at ~800 (min 665 after onset,
+  peak/floor 37x) -- constant input noise. A non-silent WAV is not proof the
+  microphone works, and there is no local STT binary (`whisper`, `whisper-cli`
+  absent) to settle it. The Voice Operator's *acoustic* acceptance remains open.
+- **The two-step approval flow end to end as a person would drive it.** It works
+  through `/missions/{id}/run` with the confirmation id; each destructive step
+  parks separately by design (both `desktop_shortcut` and
+  `desktop_set_element_value` are level 3), so a note mission needs two
+  approvals. Whether the *native* Approvals screen routes each one correctly is
+  implemented (`isMissionOwned` on the mission tag) but not exercised on screen.
+- **Process teardown in a GUI session** -- unchanged from the prior register.
+
+### Next task
+
+Drive the native macOS Approvals screen for a parked mission step and confirm it
+sends the decision to `/missions/{id}/steps/{step}/decide` rather than
+`/confirm`, then finish the Voice Operator acoustic acceptance with a local STT
+binary installed.
