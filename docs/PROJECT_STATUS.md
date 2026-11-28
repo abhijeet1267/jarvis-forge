@@ -8283,3 +8283,35 @@ Commit `9d32e26`.
 `Resources/` path. From the repo root the documented invocation always failed:
 "Binary not found", then "cp: Resources/Info.plist: No such file". Both now
 resolve from the script's own location. Commit `b18aceb`.
+
+### 62-D. The installed build's missing R9.7 disables the self-approval guard
+
+This is why R9.7 matters beyond audit labels.
+
+Raised a consequential action from the Android companion ("Delete the temporary
+test file …"), which correctly returned "Requires approval" and produced a real
+pending confirmation. Its recorded origin:
+
+```
+confirmation_id:       CONF-ca237f0b174c37f26affc73f207721ea
+requested_surface:     master        <- a phone's request, labelled the operator's
+requested_by_session:  SESS-c99f7b14a368
+device_id:             None
+```
+
+`resolve_confirmation` decides self-approval with
+`raised_on_narrow = requested_surface in NARROW_SURFACES`. With the surface
+recorded as `master`, that is **False**, so the rule "a narrow surface may never
+answer a request a narrow surface raised" cannot fire for a real phone request.
+The R9.7 fix is what makes `requested_surface` read `phone`, which is what arms
+the guard.
+
+**Honest scope of this measurement.** I did not demonstrate a phone approving its
+own request through the gateway with its own session token end to end. Calling
+`/confirm` with the *master* token approving a pending item did succeed, but a
+master-token caller is the local operator and is legitimately allowed to approve
+— that is the documented, intended workflow, not a bypass. What is established is
+the precondition: on the installed build the guard's key input is wrong, so the
+protection cannot apply to phone-originated work.
+
+Deploying `f4ad08c` is therefore a security fix, not a cosmetic one.
