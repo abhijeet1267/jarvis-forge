@@ -8497,3 +8497,55 @@ gateway answers a bad pairing code with 403, so that message is preserved), and
 
 Tests: `a_forbidden_request_keeps_the_pairing` and `a_401_still_clears_the_session`
 pin both directions. Android module now 134 tests, 0 failures.
+
+## 66. Installed and accepted — 2026-11-28
+
+Production was replaced with the owner-approved candidate, transactionally:
+state captured, app bundle and database backed up to `~/VantageBackups/`, the app
+quit gracefully, both listeners confirmed closed, the candidate copied in, and
+provenance and digest verified before launch.
+
+| Fact | Value |
+| --- | --- |
+| Installed revision | `d407c0b` (source commit for the packaged code) |
+| Provenance | `version=0.2.0 revision=d407c0b working_tree=clean` |
+| Native executable SHA-256 | `e3084f3b24e3041a1313c868c537f8f8f04aabbec17787f31cf9f207a404b30c` |
+| Android APK SHA-256 | `e8adae95fcd2e7a05079526bdef049329c09cdda5e2558e5ef221c23a44a7733` |
+| Gateway / backend | `127.0.0.1:8766` and `127.0.0.1:8765`, both loopback |
+
+**Data preserved.** Before install: 150 chats, 395 messages, 106 memories, 147
+missions, 7 providers, 217 tools, 27 permissions. After launch the same tables
+held 150 / 397 / 107 / 148 / 7 / 217 / 27 — no loss; the small increases are the
+verification commands this session ran.
+
+### Accepted in the installed product
+
+**Secure pairing, end to end through the real UI.** Fresh 2-minute code from the
+backend, three fields typed on the emulator, Connect. Gateway logged
+`pairing code redeemed` → `session created` → `device registered`; Android showed
+**"Connected · 217 tools"** and persisted both `cert_fingerprint` and `surface`.
+This is the step that failed on the previous candidate.
+
+**R9.7 surface attribution.** A command typed in the companion:
+
+```
+requested_by: phone_c4de7d26 | surface: mobile | target: laptop_main
+```
+with `Calculator` (pid 6472) actually running on the Mac. Previously this recorded
+`surface: master`.
+
+**Revocation ends the live session.** `POST /devices/phone_c4de7d26/revoke`
+returned `revoked`; the gateway logged `companion session ended: device no longer
+trusted`; the app dropped to the setup screen and **no further action was
+recorded** — only the `remove_phone` audit entry. Previously the device kept
+acting for the rest of the 8-hour session.
+
+### Defects this install exposed, and fixed
+
+1. The backend's phone allowlist lacked `/health`, so a freshly paired phone could
+   not confirm its own session (403), and the client then discarded the pairing.
+2. A 403 cleared the stored session *and* fingerprint, so one refused request
+   destroyed a working pairing.
+
+Both are fixed with tests; Android is 134 tests / 0 failures, the Python security
+suites 95 passed / 1 skipped.
