@@ -22,6 +22,22 @@ if [ ! -f "$BINARY" ]; then
     exit 1
 fi
 
+# --- Refuse to package a binary older than the source it should contain ------
+#
+# Measured 2026-11-27: `swift build` (debug) validated a new feature, then
+# `assemble_app.sh release` found the *stale* release binary from an hour
+# earlier and packaged it. The bundle installed, the app ran, and the feature
+# was silently absent -- the worst kind of failure, because everything reported
+# success. Copying whatever happens to sit in the bin directory is not a build.
+NEWEST_SRC=$(find Sources -name '*.swift' -newer "$BINARY" -print -quit 2>/dev/null || true)
+if [ -n "$NEWEST_SRC" ]; then
+    echo "ERROR: the ${MODE} binary is older than the source: $NEWEST_SRC" >&2
+    echo "       It would be packaged with that change missing." >&2
+    echo "       Run: swift build -c ${MODE}" >&2
+    exit 1
+fi
+echo "  · binary is newer than every source file"
+
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
