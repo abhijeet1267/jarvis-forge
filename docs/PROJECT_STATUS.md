@@ -8315,3 +8315,51 @@ the precondition: on the installed build the guard's key input is wrong, so the
 protection cannot apply to phone-originated work.
 
 Deploying `f4ad08c` is therefore a security fix, not a cosmetic one.
+
+## 63. Campaign status: what is accepted, and the one decision left (2026-11-28)
+
+### Accepted, with evidence from running software
+
+| Item | Evidence |
+| --- | --- |
+| Secure pairing through the real Setup UI | Backend-issued 2-min code; three fields typed on the device; gateway logged `pairing code redeemed` → `session created` → `device registered`; Android showed "Connected · 217 tools" |
+| Android→Mac application launch | "Open Calculator app" → Mac showed Calculator pid 87405; audit `tool=open_application`, target `laptop_main`, `requested_by=phone_2e063e88` |
+| Second remote operation | "Open TextEdit on my Mac" → TextEdit pid 97575 |
+| Consequential action needs approval | Android raised a delete; the companion showed "Requires approval" and a real confirmation was created |
+| R9.6 crash recovery | Old build crashed on the 47-char fingerprint (`PinnedCertificateTrustManager.<init>:55` → `VantageApiClient.buildClient:63`, process died); fixed build started on the same data and showed "Pair with your laptop" |
+| No credential without verified host | With a 1144-byte session store and no pin, the app started and the gateway log was byte-identical (19093 → 19093): nothing was sent |
+| Revocation ends the session | Fixed source; negative control reproduces the old behaviour |
+| Android module | 132 tests, 0 failures, 0 errors, 0 skipped |
+
+### Defects found by using the product this campaign
+
+1. **A session token could be sent to a host the app could not verify** — cleared
+   fingerprint plus a surviving session fell through to system trust while
+   `AuthInterceptor` attached the credential. Fixed (`a3768d4`).
+2. **Revocation did not end a live session** — a revoked device kept acting for up
+   to 8 hours. Fixed (`9d32e26`).
+3. **The installed build's missing R9.7 disables the self-approval guard** — a
+   phone's confirmation recorded `requested_surface: master`, so the guard's first
+   rule cannot fire. Fixed in source; requires deployment.
+4. **`assemble_app.sh` could not run from the repo root** — two relative-path
+   assumptions. Fixed (`b18aceb`).
+
+### PARTIALLY IMPLEMENTED / NOT ACCEPTED
+
+* **Multi-step mission with exact-text readback (Scenario B)** — application
+  launch is accepted; document creation, text insertion and exact readback were
+  not exercised.
+* **Device lifecycle states** — three `phone_*` rows reported `online: true` at
+  once; presence is not yet a dependable single-source answer.
+* **Mac Devices workspace** — every control audited has both an API method and a
+  matching backend route; not yet exercised through the running native UI.
+* **Voice Operator, streaming continuity, Mac→Android operations, trusted Wi-Fi** —
+  no new evidence this campaign.
+
+### The remaining decision
+
+The installed `/Applications/Vantage.app` still runs `4fb3a7a`. The candidate at
+`HEAD` carries the R9.7 attribution fix, the revocation fix and the packaging fix,
+none of which the installed build has. Replacing it needs candidate-specific
+authorization; the bundle path, revision and digests are reported to the owner for
+that decision. Nothing has been installed over production.
