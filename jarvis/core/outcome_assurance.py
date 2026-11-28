@@ -53,6 +53,13 @@ KINDS: Tuple[str, ...] = (
     "port_listening",    # a local TCP port accepts a connection
     "app_frontmost",     # macOS: the frontmost application is (or is not) a name
     "desktop_element",   # macOS: an AX element is present, and optionally enabled
+    # macOS: an AX element's own value equals (or contains) an expected string.
+    # Distinct from `desktop_element`, which only answers "is it there". A note
+    # mission's whole point is the text, so presence cannot verify it: measured
+    # 2026-11-29, a mission that opened TextEdit, created a document and wrote
+    # the text reported `executed-but-unverifiable` because no condition could
+    # read the value back.
+    "desktop_text",
 )
 
 #: The only argv a ``command_output`` observer will run. An observer that runs
@@ -450,7 +457,54 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
             app, keyword, role=str(parsed.get("role") or ""),
             absent=bool(parsed.get("absent")),
             timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
+    if kind == "desktop_text":
+        app = str(parsed.get("application") or "")
+        keyword = str(parsed.get("keyword") or "")
+        expected = str(parsed.get("expected") or "")
+        role = str(parsed.get("role") or "")
+        # Named by keyword OR role: a document's text area has no name of its
+        # own, so requiring a keyword made every note mission unobservable.
+        if not app or not (keyword or role) or not expected:
+            return None
+        return lambda: observe_desktop_text(
+            app, keyword, expected, role=role,
+            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
     return None
+
+
+def observe_desktop_text(application: str, keyword: str, expected: str, *,
+                         role: str = "",
+                         timeout: float = DEFAULT_TIMEOUT_S) -> "Observation":
+    """Read an Accessibility element's own value and compare it with ``expected``.
+
+    This is the observer a write mission needs. `observe_desktop_element` can say
+    *the element is there*, which is true of an empty document too -- so a note
+    mission driven by it would report a verification it never made. This reads
+    the value back and compares it with what the person asked for.
+
+    The comparison is on the **observed** prefix: the executor caps a reported
+    value at 300 characters, so a longer payload is compared against the same
+    number of characters rather than failing on a truncation this side did not
+    cause.
+    """
+    try:
+        from ..desktop import executor
+
+        found = executor.read_element(application, keyword, role=role)
+    except Exception as exc:  # noqa: BLE001 - a broken observer is a failed check
+        return Observation("unknown", f"observer error: {type(exc).__name__}: {exc}")
+    element = found.get("element") if isinstance(found, dict) else None
+    if not element:
+        return Observation(
+            "failed", f"{keyword or role!r} was not found in {application}")
+    actual = str(element.get("value") or "")
+    want = expected[:len(actual)] if len(actual) < len(expected) else expected
+    if actual == want:
+        return Observation(
+            "verified", f"{application} holds exactly the requested text")
+    return Observation(
+        "failed",
+        f"{application} holds {actual[:80]!r}, not the requested text")
 
 
 def observe_desktop_element(application: str, keyword: str, *, role: str = "",
@@ -524,5 +578,8 @@ def supported_kinds() -> List[Dict[str, Any]]:
          "carries": "one System Events query, permission-gated"},
         {"kind": "desktop_element",
          "question": "is this UI element present in the application (or gone)?",
+         "carries": "one Accessibility read through the desktop executor"},
+        {"kind": "desktop_text",
+         "question": "does this element hold exactly this text?",
          "carries": "one Accessibility read through the desktop executor"},
     ]

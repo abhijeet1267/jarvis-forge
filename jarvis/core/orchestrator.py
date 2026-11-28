@@ -645,6 +645,34 @@ class JarvisCore:
             return
         yield "final", response.model_dump(mode="json")
 
+    def _goal_mission_plan(self, request: CommandRequest) -> Optional[Plan]:
+        """A typed plan for a recognised structured goal, or ``None``.
+
+        Distinct from :meth:`_plan_with_entity_resolution`, and checked first,
+        because the rules planner cannot express this shape at all: it composes
+        only risk-free inline actions, and building a note needs a gated write.
+        Returning a plan here is a *proposal*; the mission engine applies the
+        policy gate and the per-step approval, so nothing is authorised here.
+        """
+        from .mission_goals import build_plan as _build_goal_plan
+
+        raw = _build_goal_plan(request.text)
+        if raw is None:
+            return None
+        # Adapt the goal module's shape to the planner's Plan/PlannedAction so
+        # everything downstream -- steps_for, the gate, the receipt -- sees the
+        # same contract an AI-produced or inline plan would.
+        from .planner import Plan as _Plan, PlannedAction as _PlannedAction
+
+        actions = [
+            _PlannedAction(step_id=index + 1, tool=a.tool, params=dict(a.params),
+                           reason=a.reason)
+            for index, a in enumerate(raw.actions)
+        ]
+        return _Plan(goal=raw.goal, intent=raw.intent, actions=actions,
+                     conditions=list(getattr(raw, "conditions", None) or []),
+                     planner=raw.planner)
+
     def _plan_with_entity_resolution(self, request: CommandRequest) -> Plan:
         """Plan ``request``, resolving a pronoun ONLY as a fallback.
 
@@ -1611,6 +1639,20 @@ class JarvisCore:
         # resolved, so a follow-up the planner already understands is not
         # rewritten underneath it. The resolved name is planned and gated
         # exactly like a typed one.
+        # A recognised structured goal becomes a typed mission *before* ordinary
+        # routing, because the rules planner cannot express it: it composes only
+        # risk-free inline actions, and building a note needs a gated write.
+        # Handing the actions to the mission engine is what keeps that safe --
+        # the engine applies the same policy gate and per-step approval Mission
+        # Control uses, so this proposes the write without authorising it.
+        goal_plan = self._goal_mission_plan(request)
+        if goal_plan is not None:
+            response.intent = goal_plan.intent
+            response.plan = goal_plan
+            response.model_used = goal_plan.planner
+            diverted = await self._run_plan_as_mission(request, goal_plan, response, started)
+            if diverted is not None:
+                return diverted
         plan = self._plan_with_entity_resolution(request)
         response.intent = plan.intent
         response.plan = plan

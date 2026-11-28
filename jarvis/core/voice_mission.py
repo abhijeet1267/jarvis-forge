@@ -154,7 +154,15 @@ async def run_as_mission(core: Any, request: Any, plan: Any) -> Optional[Any]:
                                        _audit, _verifiers_from)
     from .mission_runner import MissionRunner
 
-    conditions = conditions_for(actions[0]) if len(actions) == 1 else []
+    # A plan that knows what proves it carries the conditions itself. Only a
+    # single-action plan can be described by `conditions_for`, which looks at
+    # one action; a multi-step goal (open, create a document, write text) has a
+    # final outcome no single action names, so the planner that composed it is
+    # the only thing that can say. Without this, such a mission ran every step
+    # and then reported `executed-but-unverifiable` -- honest, but useless to
+    # the person who asked for the note.
+    declared = list(getattr(plan, "conditions", None) or [])
+    conditions = declared or (conditions_for(actions[0]) if len(actions) == 1 else [])
     steps = steps_for(actions)
     attach_conditions(steps, conditions)
 

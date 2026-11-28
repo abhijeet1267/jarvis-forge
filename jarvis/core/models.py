@@ -364,6 +364,12 @@ class Plan(BaseModel):
     identifier_sources_used: List[str] = Field(default_factory=list)
     #: Identifiers the sentence did not supply, so the orchestrator can look candidates up.
     missing_identifiers: List[str] = Field(default_factory=list)
+    #: What proves this plan achieved its goal, when the planner that composed it
+    #: knows. A single-action plan can be described by looking at that action; a
+    #: multi-step goal cannot, because its outcome belongs to the last step's
+    #: effect rather than to any one tool. Empty means "the planner did not say",
+    #: and the mission verdict stays unknown rather than inventing a check.
+    conditions: List[Dict[str, Any]] = Field(default_factory=list)
     #: The thing the sentence named, when it named one -- "cancel my Design Review
     #: event" names *Design Review*. Carried so an identifier lookup can search for
     #: that name instead of listing whatever happens to be in the default window.
