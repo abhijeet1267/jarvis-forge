@@ -135,7 +135,10 @@ class TestSessionIsolation:
 
     def test_phone_session_cannot_reach_laptop_only_paths(self, client):
         """The whole point of the surface: a phone session gets the narrow set, and the
-        laptop's wider state (health, settings) is refused to it."""
+        laptop's wider state (settings, audit) is refused to it. `/health` is not
+        in that set: it is the liveness probe a session uses to confirm it works,
+        and refusing it made every freshly paired phone clear the session it had
+        just been given."""
         token = _login_phone(client)
         hdrs = {"X-JARVIS-Token": token}
         # What the phone is allowed to reach.
@@ -143,7 +146,7 @@ class TestSessionIsolation:
                            headers=hdrs).status_code == 200
         assert client.get("/confirmations", headers=hdrs).status_code == 200
         # Laptop-only state the phone must NOT read.
-        assert client.get("/health", headers=hdrs).status_code in (401, 403)
+        assert client.get("/audit", headers=hdrs).status_code in (401, 403)
 
     def test_a_phone_session_token_is_not_a_laptop_session(self, client):
         """The token the phone holds authenticates it as a phone, never as the laptop's

@@ -76,6 +76,22 @@ PHONE_ALLOWED: frozenset = frozenset({
 })
 PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/", "/missions/")
 
+#: Mission sub-paths a companion may never reach, at this layer as well as the
+#: backend's. A mission is readable by the companion that raised it -- that is
+#: why the prefix above exists -- but running, cancelling, steering, resuming or
+#: deciding one is the operator's business alone. Enforced here *and* on the
+#: backend: a second layer that trusts the first is not a second layer.
+PHONE_DENIED_MISSION_SUFFIXES: tuple = (
+    "/run", "/cancel", "/steer", "/steer/preview", "/transition", "/resume",
+    "/leases", "/shadow", "/decide", "/revoke",
+)
+
+
+def _mission_write(path: str) -> bool:
+    """Whether ``path`` asks a mission to change state."""
+    tail = path.rstrip("/")
+    return any(tail.endswith(suffix) for suffix in PHONE_DENIED_MISSION_SUFFIXES)
+
 # ---------------------------------------------------------------------------
 # In-memory credential stores (independent from the main backend)
 # ---------------------------------------------------------------------------
@@ -98,6 +114,8 @@ BOOTSTRAP_CAP = 20
 def _phone_allowed(path: str) -> bool:
     if path in PHONE_ALLOWED:
         return True
+    if path.startswith("/missions/") and _mission_write(path):
+        return False
     return any(path.startswith(p) for p in PHONE_ALLOWED_PREFIXES)
 
 

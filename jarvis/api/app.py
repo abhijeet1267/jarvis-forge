@@ -353,6 +353,31 @@ PHONE_DENIED = frozenset({
     "/missions/pending",
 })
 
+#: Sub-paths under a mission that a companion may never reach, whatever the
+#: method. These are the *state-changing* verbs of a mission, and the exact-path
+#: set above could not express them: `/missions/` is a prefix rule, so
+#: `/missions/MIS-1/run`, `/cancel`, `/steer`, `/transition`, `/resume`,
+#: `/leases` and `/steps/S1/decide` were all reachable from a phone -- it could
+#: run, cancel, steer and approve work on the operator's machine. Reading a
+#: mission back is the one thing a companion needs; acting on it is not.
+PHONE_DENIED_MISSION_SUFFIXES = (
+    "/run", "/cancel", "/steer", "/steer/preview", "/transition", "/resume",
+    "/leases", "/shadow", "/decide", "/revoke",
+)
+
+
+def _is_phone_denied(path: str) -> bool:
+    """Whether ``path`` is a companion's business, or the operator's alone."""
+    if path in PHONE_DENIED:
+        return True
+    if path.startswith("/missions/"):
+        # Read-back is `GET /missions/{id}` (and its receipt/proof/continuation),
+        # none of which end in a write verb. Matched on the suffix rather than
+        # the whole path because the id sits in the middle of it.
+        tail = path.rstrip("/")
+        return any(tail.endswith(suffix) for suffix in PHONE_DENIED_MISSION_SUFFIXES)
+    return False
+
 #: Only the phone surface is narrowed. The dashboard is the operator's console on
 #: the machine itself, and widening or narrowing it is a decision with a reason
 #: attached, not a detail to tidy away -- recorded as 58-A.
@@ -371,7 +396,7 @@ def _path_allowed(surface: str, path: str) -> bool:
         return True
     if path in SURFACE_INDEPENDENT:
         return True
-    if path in PHONE_DENIED:
+    if _is_phone_denied(path):
         return False
     if path in PHONE_ALLOWED:
         return True
