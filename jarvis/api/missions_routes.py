@@ -18,7 +18,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from ..core.mission_runner import MissionRunner, Verifiers
 from ..core.missions import (
@@ -290,10 +290,39 @@ def build_router(require_auth) -> APIRouter:
         return {"ok": True, "message": result.message, **(result.output or {})}
 
     @router.get("/{mission_id}")
-    async def get_mission(mission_id: str) -> Dict[str, Any]:
+    async def get_mission(mission_id: str, request: Request = None):  # type: ignore[assignment]
+        """One mission's record.
+
+        A companion may read back a mission **it raised** -- it needs to see its
+        own work finish, and before this the phone stayed on "Requires approval"
+        while the Mac completed the mission. The test is the mission's recorded
+        origin against the device this request's credential actually vouches
+        for, so a second paired handset cannot read the first one's receipt, and
+        origin metadata alone grants nothing: `_validated_device_id` returns ""
+        for any caller that is not a gateway-verified session.
+
+        The operator (master token, dashboard, native app) is unaffected.
+        """
         mission = _service().get(mission_id)
         if mission is None:
             raise HTTPException(status_code=404, detail=f"no mission {mission_id!r}")
+
+        from .app import _gateway_proof, _validated_device_id
+
+        # The surface this request was proven to come from. Only a narrow
+        # (companion) surface is held to the ownership test; the operator is not.
+        proven = str(getattr(request.state, "auth_surface", "") or "") if request is not None else ""
+        if not proven and request is not None:
+            _d, proven, _dev = _gateway_proof(request)
+        if proven and proven in ("phone", "mobile", "android"):
+            caller = _validated_device_id(request) if request is not None else ""
+            scope = getattr(mission, "scope", None) or {}
+            owner = str(scope.get("origin_device") or "")
+            if not caller or not owner or caller != owner:
+                raise HTTPException(
+                    status_code=403,
+                    detail="This mission was not raised by this device.",
+                )
         return _dump(mission)
 
     @router.post("/{mission_id}/transition")

@@ -74,7 +74,7 @@ PHONE_ALLOWED: frozenset = frozenset({
     "/google/calendar/events",
     "/google/tasks",
 })
-PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/",)
+PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/", "/missions/")
 
 # ---------------------------------------------------------------------------
 # In-memory credential stores (independent from the main backend)

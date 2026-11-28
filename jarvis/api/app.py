@@ -333,7 +333,25 @@ PHONE_ALLOWED = frozenset({
     "/google/calendar/events",
     "/google/tasks",
 })
-PHONE_ALLOWED_PREFIXES = ("/confirm/",)
+PHONE_ALLOWED_PREFIXES = ("/confirm/", "/missions/",)
+
+#: Routes under a phone-allowed prefix that are still the operator's alone.
+#:
+#: `/missions/` is reachable so a companion can read back the mission it raised
+#: -- it needs to see its own work finish, and until this existed the phone
+#: stayed on "Requires approval" forever while the Mac completed the mission.
+#: Everything below is a *write* or a cross-mission read, and none of it is a
+#: companion's business: approval decisions belong to the host, and the roster
+#: belongs to the operator.
+PHONE_DENIED = frozenset({
+    "/missions",
+    "/missions/plan",
+    "/missions/desktop",
+    "/missions/observe",
+    "/leases/active",
+    "/missions/running",
+    "/missions/pending",
+})
 
 #: Only the phone surface is narrowed. The dashboard is the operator's console on
 #: the machine itself, and widening or narrowing it is a decision with a reason
@@ -353,6 +371,8 @@ def _path_allowed(surface: str, path: str) -> bool:
         return True
     if path in SURFACE_INDEPENDENT:
         return True
+    if path in PHONE_DENIED:
+        return False
     if path in PHONE_ALLOWED:
         return True
     return any(path.startswith(prefix) for prefix in PHONE_ALLOWED_PREFIXES)
