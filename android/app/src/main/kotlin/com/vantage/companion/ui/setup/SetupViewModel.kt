@@ -49,7 +49,17 @@ class SetupViewModel(
     private val _state = MutableStateFlow<SetupUiState>(SetupUiState.Idle)
     val state: StateFlow<SetupUiState> = _state.asStateFlow()
 
-    private val _host = MutableStateFlow("")
+    // Prefill the address from the last pairing, the same way the fingerprint
+    // already is. The stored value is "https://host:port"; the field takes the
+    // bare host:port, so the scheme is stripped on the way in.
+    //
+    // Measured 2026-11-29: re-pairing after a gateway restart meant retyping the
+    // address every time, and typing three fields through the IME usually
+    // outlasted the 2-minute pairing code. A field the app already knows should
+    // not have to be re-entered from a phone keyboard.
+    private val _host = MutableStateFlow(
+        store.backendUrl.value.removePrefix("https://").removePrefix("http://")
+    )
     val host: StateFlow<String> = _host.asStateFlow()
 
     private val _fingerprint = MutableStateFlow(store.certFingerprint() ?: "")

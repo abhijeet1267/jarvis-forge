@@ -175,10 +175,26 @@ async def run_as_mission(core: Any, request: Any, plan: Any) -> Optional[Any]:
         for c in conditions
     ]
 
+    # Who asked and where from, recorded on the mission itself.
+    #
+    # Measured 2026-11-29 on an Android-origin mission: it executed and verified
+    # correctly, but the mission row's `scope` was `{}` -- so the record could not
+    # say the work came from a paired handset rather than the Mac's own operator.
+    # The device id and surface are already authenticated by the time a
+    # CommandRequest exists (the gateway's assertion and the credential's
+    # surface), so copying them here is a record, not a grant: nothing downstream
+    # reads `scope` as authority.
+    scope: Dict[str, Any] = {}
+    origin_device = str(getattr(request, "device_id", "") or "")
+    origin_surface = str(getattr(request, "source", "") or "")
+    if origin_device:
+        scope["origin_device"] = origin_device
+    if origin_surface:
+        scope["origin_surface"] = origin_surface
     try:
         mission = core.missions.create(
             safe_slug(getattr(request, "text", "")),
-            scope={},
+            scope=scope,
             conditions=stored_conditions,
             steps=steps,
         )
