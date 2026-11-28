@@ -118,3 +118,10 @@ tools/input_probe/vantage-probe
 # Agent worktrees and staged build artifacts are not source.
 .claude/worktrees/
 native/desktop_executor/vantage-desktop.staging
+
+# The assembled Mac bundle and its icon set are build output. `assemble_app.sh`
+# writes them into the repo root, so without this a stray `git add -A` would
+# commit a several-hundred-megabyte app (and its staged Python site-packages)
+# as if it were source.
+/Vantage.app/
+/Vantage.iconset/
