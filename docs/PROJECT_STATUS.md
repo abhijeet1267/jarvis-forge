@@ -8982,3 +8982,12 @@ Drive the native macOS Approvals screen for a parked mission step and confirm it
 sends the decision to `/missions/{id}/steps/{step}/decide` rather than
 `/confirm`, then finish the Voice Operator acoustic acceptance with a local STT
 binary installed.
+
+### Release candidate (2026-11-29)
+
+`build/artifacts/release-candidate/` holds the DMG, the minified APK and their
+SHA-256 sums. The Mac bundle is stamped `revision=8a0f640`, `working_tree=clean`.
+The APK required one ProGuard rule to build at all (R8, `tink`'s optional
+errorprone annotation); its DEX was checked for the serializers, but the
+release build was not driven on device -- the debug build of the same sources
+was. See the README there for the exact verified / not-verified split.
