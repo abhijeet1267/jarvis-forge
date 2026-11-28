@@ -8549,3 +8549,56 @@ acting for the rest of the 8-hour session.
 
 Both are fixed with tests; Android is 134 tests / 0 failures, the Python security
 suites 95 passed / 1 skipped.
+
+## 67. V29 start: what the Voice Operator actually does (2026-11-29)
+
+Verified against the running installed `d407c0b` and an isolated source instance.
+
+### Works, with real execution
+
+* **Wake-word gate and intent routing.** `"Jarvis open TextEdit"` →
+  `intent=open_app`, `decision=EXECUTE`, reply *"TextEdit is open on your macos
+  machine."*, TextEdit pid 11110 in the process table. Without the wake word the
+  same sentence is refused with `rejected: true, reject_reason: "no wake word"`.
+* **Text-to-speech.** `POST /voice/speak` → `backend: macos_say, played: true`,
+  1993 ms. Real audio, not a stub.
+* **Contextual resolution.** `"Jarvis close it"` resolved "it" to the
+  previously-opened TextEdit rather than asking.
+* **Multi-step composition.** `"Open Calculator and then open TextEdit"` planned
+  and executed two actions in order.
+* **Confirmation gate on desktop writes.** `"Type Vantage mission verified"`
+  routed to `desktop_type_text` and returned
+  `needs_confirmation: true` with the exact text shown before approval.
+
+### Fixed this session
+
+* `close_app` claimed a quit it never checked. Now reads the process table back
+  and reports a still-running app (a save sheet) as such.
+* Nothing routed "type X" to `desktop_type_text`, so a two-step mission could not
+  finish. A typing intent now does, ahead of the file rules, and it declines
+  destination phrases ("write the report to disk") that belong to file tools.
+
+### Not working, and why
+
+* **Multi-step write missions cannot complete.** The rules planner composes only
+  `risk == 0`, confirmation-free actions — deliberate, because silently
+  composing a `DESTRUCTIVE` step would bypass the gate the confirmation exists to
+  provide. `desktop_type_text` is `DESTRUCTIVE` + `requires_confirmation`, so
+  "open X and then type Y" runs step 1 and reports step 2 unhandled. Completing
+  it needs the AI planner, which resolves risk through the mission engine.
+* **No live model provider.** The configured endpoint
+  `http://127.0.0.1:20128/v1` (`groq/openai/gpt-oss-120b`) returns HTTP 000 —
+  nothing is listening. LM Studio is running but has no inference server bound on
+  1234/20128/8080/11434/5000. The AI planner path is therefore unavailable, and
+  multi-step writes with it. This is the single highest-value external unblock.
+* **Typing needs an open document.** `desktop_type_text` types into the focused
+  field. With TextEdit open but holding no document, there is no field, so the
+  characters go nowhere. Nothing yet composes "new document" (`cmd+n`) before
+  typing, and that composition has the same confirmation constraint above.
+
+### Honest summary
+
+The Voice Operator's recognition → routing → confirmation → execution → spoken
+reply chain works and executes real Mac actions. What it cannot yet do is carry a
+*write* across multiple steps, because the safe planner refuses to compose gated
+actions and the model planner that would handle them has no provider to call.
