@@ -2869,6 +2869,70 @@
       "max_attempts": 3,
       "completed_at": "2026-11-28",
       "fix": "The gateway mints an HMAC over (session digest, surface, device) under a key derived from the master token both processes already hold, and sends it as X-Vantage-Session-Proof. require_auth's master branch honours that proof only when it verifies, then applies the narrow-surface allowlist (narrowing, never widening). /confirm now reads the verified proof instead of the bare X-Vantage-Surface header. A bare header is never trusted."
+    },
+    "A9.1-no-session-without-a-verified-host": {
+      "title": "A session token is sent to a host the app cannot verify",
+      "status": "completed",
+      "priority": 1,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "A stored session token is never transmitted unless the connection is pinned to a known certificate.",
+        "Missing and unparseable pin information behave identically, so corrupting the stored value cannot downgrade transport security.",
+        "Tests cover the four states and pass."
+      ],
+      "blockers": [],
+      "fix": "VantageApiClient.buildClient marks the pin unusable when there is no fingerprint but a stored session, and execute() then refuses with ApiException.PinInvalid. Unparseable values already took that path; the missing-pin case was the gap.",
+      "evidence": [
+        "FOUND 2026-11-28 by reading the failure path after R9.6: SessionStore returns null for a cleared corrupt value, so buildClient skipped the pin block entirely and built a client with system trust, while AuthInterceptor attached X-JARVIS-Token to every request.",
+        "On the emulator, with a 1144-byte session store and no cert_fingerprint: the app started (pid 10332), showed 'Pair with your laptop', and the gateway log was byte-identical before and after (19093 -> 19093). No request, so no credential left the device.",
+        "Six tests in VantageClientHostIdentityTest cover valid pin+session, missing pin+session, corrupt pin+session, no pin+no session, certificate mismatch, and re-pairing recovery. Module total 132 tests, 0 failures.",
+        "Committed as a3768d4. NOTE: the installed /Applications app still runs 4fb3a7a and does not contain this."
+      ],
+      "files": [
+        "android/app/src/main/kotlin/com/vantage/companion/data/api/VantageApiClient.kt"
+      ]
+    },
+    "A9.2-revocation-does-not-end-a-live-session": {
+      "title": "Revoking a device leaves its live companion session working",
+      "status": "completed",
+      "priority": 1,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "Revoking a device stops it acting immediately, not when its session expires.",
+        "A device whose trust cannot be confirmed is refused (fail closed).",
+        "Revocation does not affect healthy sessions."
+      ],
+      "blockers": [],
+      "fix": "gateway.validate_session now checks the bound device's auth_state in the shared registry on every request, drops the session when it is no longer paired, and fails closed on a missing or unreadable row.",
+      "evidence": [
+        "MEASURED 2026-11-28 against the running installed app: POST /devices/phone_2e063e88/revoke returned {\"state\":\"revoked\"}; the handset then sent 'Open Calculator' and the Mac replied 'Calculator was already open'. The device record still showed auth_state=paired, session_state=valid, session_seconds_left=28588.",
+        "Root cause: the gateway keeps its own in-memory _sessions table and validate_session only compared expiry; it had no knowledge of the registry's auth_state. Revocation took effect only when the 8-hour session aged out.",
+        "Negative control: reverting just the trust check reproduces it -- 'a revoked device's session was still valid' and the unregistered-device case both fail; restored, test_companion_gateway.py is 39 passed, 1 skipped.",
+        "Regression: 73 passed across r97, r93, phone self-approval, companion server, gateway actor identity, and phase71 phone authority.",
+        "Committed as 9d32e26. NOTE: not yet loaded by the installed app (runs 4fb3a7a)."
+      ],
+      "files": [
+        "jarvis/companion/gateway.py",
+        "tests/test_companion_gateway.py"
+      ]
+    },
+    "A9.3-real-remote-operation-accepted": {
+      "title": "Real Android-to-Mac desktop operations, exercised through the companion UI",
+      "status": "completed",
+      "priority": 1,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "A command typed in the Android companion causes a real Mac action, verified independently on the Mac.",
+        "Origin and target are recorded in the audit."
+      ],
+      "blockers": [],
+      "evidence": [
+        "SECURE PAIRING restored on the eg34 emulator through the real Setup UI: a fresh 2-minute code was issued by the backend, the three fields were typed on the device, and Connect produced gateway log lines 'companion pairing code redeemed', 'companion session created', 'companion device registered'. Android then showed 'Connected | 217 tools'.",
+        "SCENARIO A: from the Android Command screen, 'Open Calculator app' -> the companion displayed 'Calculator was already open. Calculator is in front.' Independently verified on the Mac: ps showed /System/Applications/Calculator.app pid 87405. Audit row: tool=open_application, device(laptop_main), requested_by=phone_2e063e88, result ok.",
+        "SECOND OPERATION: 'Open TextEdit on my Mac' -> companion displayed 'TextEdit is open on your macos machine'; ps showed TextEdit pid 97575.",
+        "SURFACE ATTRIBUTION in these runs read surface=master, because the installed backend is 4fb3a7a, which predates the R9.7 fix. This reproduces the R9.7 defect in production and is the reason the fixed source must be deployed."
+      ],
+      "files": []
     }
   }
 }
