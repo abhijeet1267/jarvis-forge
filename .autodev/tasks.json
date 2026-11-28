@@ -2779,24 +2779,24 @@
     },
     "R9.5-deploy-r93": {
       "title": "Install a bundle that actually contains R9.3",
-      "status": "blocked",
+      "status": "completed",
       "priority": 1,
       "acceptance": [
         "The running backend reports a source bundle containing _validated_device_id.",
         "The installed bundle's provenance names a committed revision, not a dirty tree."
       ],
-      "blockers": [
-        "Deploying requires candidate-specific installation authorization from the owner (brief Phase 21). The candidate itself now exists and is built from committed source."
-      ],
+      "blockers": [],
       "files": [
         "macos/Vantage/assemble_app.sh"
       ],
       "evidence": [
         "2026-11-28: grep over /Applications/Vantage.app/Contents/Resources returns 0 for _validated_device_id and 0 for sign_device_assertion; BUILD_PROVENANCE says revision=fa77f1c working_tree=dirty. The presets work IS present and was accepted on screen; R9.3 is not. The machine is currently running the vulnerable identity contract.",
-        "2026-11-28: the blocker about a dirty tree is GONE. The previously uncommitted macos/Vantage/assemble_app.sh change was committed, and the provenance check no longer counts untracked documentation as dirt, so a candidate can be built from a clean tree. A bundle stamped revision=<commit> working_tree=clean is available; installing it still needs the owner's approval of that specific candidate."
+        "2026-11-28: the blocker about a dirty tree is GONE. The previously uncommitted macos/Vantage/assemble_app.sh change was committed, and the provenance check no longer counts untracked documentation as dirt, so a candidate can be built from a clean tree. A bundle stamped revision=<commit> working_tree=clean is available; installing it still needs the owner's approval of that specific candidate.",
+        "2026-11-28: deployed. The installed bundle is d407c0b, working_tree=clean, and the running backend answers from /Applications/Vantage.app/Contents/Resources with the session-proof code present."
       ],
       "attempts": 1,
-      "max_attempts": 3
+      "max_attempts": 3,
+      "completed_at": "2026-11-28"
     },
     "R9.6-android-bricks-on-corrupt-stored-fingerprint": {
       "title": "The Android app crashes on launch if the stored cert fingerprint is malformed, with no recovery",
@@ -2934,6 +2934,74 @@
         "SURFACE ATTRIBUTION in these runs read surface=master, because the installed backend is 4fb3a7a, which predates the R9.7 fix. This reproduces the R9.7 defect in production and is the reason the fixed source must be deployed."
       ],
       "files": []
+    },
+    "A9.4-deployed-and-accepted": {
+      "title": "The approved candidate is installed and its security fixes are verified in production",
+      "status": "completed",
+      "priority": 1,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "Installed from a clean-tree candidate with a matching digest.",
+        "R9.7 surface attribution works in the installed app.",
+        "Revocation ends a live session immediately.",
+        "Existing user data is preserved."
+      ],
+      "blockers": [],
+      "evidence": [
+        "Installed revision d407c0b, working_tree=clean, native digest e3084f3b24e3041a1313c868c537f8f8f04aabbec17787f31cf9f207a404b30c. Backups: ~/VantageBackups/Vantage.app.4fb3a7a.20261128-154149 (273M) and jarvis.db.20261128-154153 (verified 395 messages, 106 memories).",
+        "Data after launch: 150 chats / 397 messages / 107 memories / 148 missions / 7 providers / 217 tools / 27 permissions. No loss; the small increases are this session's verification commands.",
+        "Pairing end to end through the real Android UI: gateway logged 'pairing code redeemed' -> 'session created' -> 'device registered'; Android showed 'Connected | 217 tools'; both cert_fingerprint and surface persisted in prefs.",
+        "R9.7 accepted: a command typed in the companion recorded requested_by=phone_c4de7d26, surface=mobile, target=laptop_main, with Calculator pid 6472 running on the Mac.",
+        "Revocation accepted: POST /devices/phone_c4de7d26/revoke -> gateway logged 'companion session ended: device no longer trusted'; the app returned to setup; no further action row appeared, only the remove_phone audit entry."
+      ],
+      "files": []
+    },
+    "A9.5-health-missing-from-backend-phone-allowlist": {
+      "title": "A freshly paired phone could not confirm its own session",
+      "status": "completed",
+      "priority": 1,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "A paired phone can reach /health.",
+        "A path outside the phone surface is still refused.",
+        "The two allowlists cannot disagree in the direction that matters."
+      ],
+      "blockers": [],
+      "fix": "Added /health to the backend's PHONE_ALLOWED. The subset test now reads the backend list from the module that enforces it, with no exemption.",
+      "evidence": [
+        "Found minutes after installing the first candidate: pairing redeemed, then the client's own /health probe returned 403 'This phone is not allowed to reach /health', and execute() cleared the session.",
+        "Cause: the gateway's list always had /health; the backend's did not. Invisible before R9.7 because a proxied request was seen as master and the backend's phone list was never applied.",
+        "The subset test compared a hand-kept copy that had itself drifted (listed /projects, omitted /health) and excluded /health from the assertion.",
+        "Verified on an isolated source stack and then in the installed app: /health 200 for a paired session, /permissions still 403. Removing /health from the list makes the subset test fail.",
+        "A sweep of every gateway-forwarded path against the backend allowlist now reports none refused."
+      ],
+      "files": [
+        "jarvis/api/app.py",
+        "tests/test_companion_gateway.py"
+      ]
+    },
+    "A9.6-forbidden-response-destroyed-pairing": {
+      "title": "A 403 deleted the stored session and fingerprint",
+      "status": "completed",
+      "priority": 2,
+      "completed_at": "2026-11-28",
+      "acceptance": [
+        "A refused request leaves the pairing intact.",
+        "401 still clears the session, because it means the credential is no longer accepted."
+      ],
+      "blockers": [],
+      "fix": "execute() clears on 401 only; 403 raises ApiException.Forbidden carrying the backend's detail. SetupViewModel and GoogleViewModel map it.",
+      "evidence": [
+        "Measured during the first install: the post-pairing /health 403 cleared the session and fingerprint, so the setup screen emptied while the person was looking at it.",
+        "A 403 from this backend means an out-of-surface path, a same-origin requirement, a refused bootstrap, or a session managing sessions -- none of which mean the session died.",
+        "Tests: a_forbidden_request_keeps_the_pairing and a_401_still_clears_the_session. Android module 134 tests, 0 failures.",
+        "The gateway answers a bad pairing code with 403, so SetupViewModel keeps a Forbidden branch to preserve that message."
+      ],
+      "files": [
+        "android/app/src/main/kotlin/com/vantage/companion/data/api/VantageApiClient.kt",
+        "android/app/src/main/kotlin/com/vantage/companion/ui/setup/SetupViewModel.kt",
+        "android/app/src/main/kotlin/com/vantage/companion/ui/google/GoogleViewModel.kt"
+      ]
     }
   }
 }
