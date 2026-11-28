@@ -654,9 +654,7 @@ class JarvisCore:
         Returning a plan here is a *proposal*; the mission engine applies the
         policy gate and the per-step approval, so nothing is authorised here.
         """
-        from .mission_goals import build_plan as _build_goal_plan
-
-        raw = _build_goal_plan(request.text)
+        raw = self._compile_goal_plan(request.text)
         if raw is None:
             return None
         # Adapt the goal module's shape to the planner's Plan/PlannedAction so
@@ -672,6 +670,97 @@ class JarvisCore:
         return _Plan(goal=raw.goal, intent=raw.intent, actions=actions,
                      conditions=list(getattr(raw, "conditions", None) or []),
                      planner=raw.planner)
+
+    def _compile_goal_plan(self, text: str) -> Optional[Any]:
+        """The deterministic goal plan for ``text``, if it names one.
+
+        Cheap and offline: this runs before any model call, and covers the
+        phrasings the recogniser knows.
+        """
+        from .mission_goals import build_plan as _build_goal_plan
+
+        return _build_goal_plan(text)
+
+    #: Intents that store something *elsewhere* when the sentence actually named
+    #: a document. "Put a reminder in a fresh TextEdit note saying X" matched
+    #: `remember` on the word "note" and filed a long-term fact. When one of
+    #: these wins a sentence that names a document destination, the match is
+    #: plausible but wrong and the semantic route gets to interpret it.
+    _MISALIGNED_INTENTS = frozenset({"remember", "schedule_task", "recall",
+                                     "create_documentation"})
+
+    @staticmethod
+    def _names_a_document(text: str) -> bool:
+        import re as _re
+
+        return bool(_re.search(
+            r"\b(?:in|into|inside|on|to)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+)?"
+            r"(?:new\s+|fresh\s+|temporary\s+|temp\s+|scratch\s+)?"
+            r"(?:textedit\s+)?(?:note|document|memo)\b", text, _re.I))
+
+    async def _handle_goal(self, request: CommandRequest,
+                           response: CommandResponse,
+                           started: float,
+                           rules_plan: Optional[Any] = None) -> Optional[CommandResponse]:
+        """Run a structured goal as a typed mission, or return ``None``.
+
+        Two producers, one compiler:
+
+        1. the deterministic recogniser, which is free and handles the known
+           phrasings -- unless `rules_plan` shows the rules already found a
+           confident answer and this is not a document request; then
+        2. the local model's *semantic* interpretation of a sentence the rules
+           mis-filed: it returns a small goal object, validated against a fixed
+           shape, compiled by the same `compile_goal` the recogniser uses. The
+           model names a family and the words; it never picks tools, risk tiers
+           or approvals.
+
+        The model is consulted only when the alternative is answering the wrong
+        question. Ordinary commands never wait on it.
+        """
+        from .mission_goals import compile_goal, interpret
+
+        misaligned = (rules_plan is not None
+                      and str(getattr(rules_plan, "intent", "")) in self._MISALIGNED_INTENTS
+                      and self._names_a_document(request.text))
+        # A sentence the rules could not route at all is the other case the
+        # model exists for. It is consulted only when something was actually
+        # asked for -- not for an empty string or a bare greeting -- and only
+        # when a provider is configured.
+        unrouted = (rules_plan is None
+                    or str(getattr(rules_plan, "intent", "")) == "unknown")
+        if not misaligned and not unrouted:
+            return None
+        if unrouted and not self.settings.llm_enabled:
+            return None
+
+        plan = self._goal_mission_plan(request)
+        route = "deterministic_goal"
+        if plan is None:
+            goal, error = await interpret(self.router.complete_json, request.text)
+            if goal is None:
+                log.info("semantic goal not produced",
+                         extra_fields={"reason": error[:120]})
+                return None
+            raw = compile_goal(goal, request.text)
+            if raw is None:
+                return None
+            from .planner import Plan as _Plan, PlannedAction as _PlannedAction
+
+            plan = _Plan(
+                goal=raw.goal, intent=raw.intent,
+                actions=[_PlannedAction(step_id=i + 1, tool=a.tool,
+                                        params=dict(a.params), reason=a.reason)
+                         for i, a in enumerate(raw.actions)],
+                conditions=list(getattr(raw, "conditions", None) or []),
+                planner="semantic_goal")
+            route = "semantic_goal"
+            log.info("goal interpreted by the model",
+                     extra_fields={"goal": goal.get("goal"), "route": route})
+        response.intent = plan.intent
+        response.plan = plan
+        response.model_used = plan.planner
+        return await self._run_plan_as_mission(request, plan, response, started)
 
     def _plan_with_entity_resolution(self, request: CommandRequest) -> Plan:
         """Plan ``request``, resolving a pronoun ONLY as a fallback.
@@ -1645,15 +1734,16 @@ class JarvisCore:
         # Handing the actions to the mission engine is what keeps that safe --
         # the engine applies the same policy gate and per-step approval Mission
         # Control uses, so this proposes the write without authorising it.
-        goal_plan = self._goal_mission_plan(request)
-        if goal_plan is not None:
-            response.intent = goal_plan.intent
-            response.plan = goal_plan
-            response.model_used = goal_plan.planner
-            diverted = await self._run_plan_as_mission(request, goal_plan, response, started)
-            if diverted is not None:
-                return diverted
-        plan = self._plan_with_entity_resolution(request)
+        # A goal-shaped sentence is compiled into a typed mission before ordinary
+        # routing: the rules planner cannot express it (it composes only
+        # risk-free inline actions, and a note needs a gated write). The rules
+        # plan is computed first only so the semantic route can tell a confident
+        # answer from a plausible-but-wrong one.
+        _rules_plan = self._plan_with_entity_resolution(request)
+        goal_result = await self._handle_goal(request, response, started, _rules_plan)
+        if goal_result is not None:
+            return goal_result
+        plan = _rules_plan
         response.intent = plan.intent
         response.plan = plan
         response.model_used = plan.planner

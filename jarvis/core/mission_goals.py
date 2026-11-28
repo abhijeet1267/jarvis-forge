@@ -159,6 +159,50 @@ def wants_verification(text: str) -> bool:
     return bool(_VERIFY_HINT.search(text or ""))
 
 
+def compile_goal(goal: dict, text: str = "") -> Optional[Any]:
+    """Compile a validated goal into the existing typed mission plan.
+
+    One compiler, two producers: the deterministic recogniser below and the
+    local model's semantic interpreter both hand a goal here. That is what keeps
+    a model-produced goal from being a different, weaker kind of plan -- it
+    becomes the same three steps with the same condition, gated by the same
+    policy and confirmations.
+
+    The goal carries no authority. It names a family and the words; the steps,
+    their risk tiers and their confirmation requirements all come from the tool
+    registry, not from the caller.
+    """
+    family = str((goal or {}).get("goal") or "")
+    body = str((goal or {}).get("content") or "").strip()
+    app = str((goal or {}).get("application") or SCRATCH_APP).strip() or SCRATCH_APP
+    if family != "create_scratch_note" or not body or len(body) > MAX_NOTE_CHARS:
+        return None
+    # Only TextEdit is a supported target this build can verify; a goal naming
+    # another editor is refused rather than silently retargeted.
+    if app.lower() != SCRATCH_APP.lower():
+        return None
+
+    actions = [
+        _Action("open_application", {"app": SCRATCH_APP},
+                f"Open {SCRATCH_APP} so a document can exist"),
+        _Action("desktop_shortcut", {"modifiers": ["cmd"], "key": "n",
+                                     "expect_app": SCRATCH_APP},
+                "Create a new blank document"),
+        _Action("desktop_set_element_value",
+                {"application": SCRATCH_APP, "keyword": "", "role": "AXTextArea",
+                 "value": body},
+                "Write the requested text into the new document"),
+    ]
+    conditions = [{
+        "condition_id": "C1",
+        "statement": f"{SCRATCH_APP} holds exactly the requested text",
+        "verifier": {"kind": "desktop_text", "application": SCRATCH_APP,
+                     "keyword": "", "role": "AXTextArea", "expected": body},
+    }]
+    return _Plan(goal=(text or body).strip(), intent="scratch_note",
+                 actions=actions, conditions=conditions)
+
+
 def build_plan(text: str) -> Optional[Any]:
     """A typed plan for a recognised goal, or ``None`` to use the normal routes."""
     actions = note_goal(text)
@@ -166,19 +210,104 @@ def build_plan(text: str) -> Optional[Any]:
         return None
     body = next((a.params.get("value") for a in actions
                  if a.params.get("role") == "AXTextArea"), "")
-    conditions = []
-    if body:
-        # The document's text area, read back and compared with what was asked
-        # for. This is the condition that makes the mission able to say
-        # "verified" -- and the one that keeps it honest when the text did not
-        # land, because the comparison is on real content, not on "an element
-        # exists".
-        conditions.append({
-            "condition_id": "C1",
-            "statement": f"{SCRATCH_APP} holds exactly the requested text",
-            "verifier": {"kind": "desktop_text", "application": SCRATCH_APP,
-                         "keyword": "", "role": "AXTextArea",
-                         "expected": body},
-        })
-    return _Plan(goal=(text or "").strip(), intent="scratch_note",
-                 actions=actions, conditions=conditions)
+    if not body:
+        return None
+    return compile_goal({"goal": "create_scratch_note", "application": SCRATCH_APP,
+                         "content": body, "verify_content": True}, text)
+
+
+#: The goal families this build can compile. A model naming anything else is
+#: refused rather than approximated -- an unsupported goal is a truthful "I
+#: cannot", not a guess at a nearby one.
+SUPPORTED_GOALS = ("create_scratch_note",)
+
+#: The exact keys a goal proposal may carry. Anything else is rejected, so a
+#: model cannot smuggle in `approved`, `risk`, `tool_calls` or a file path and
+#: have it silently ignored or, worse, honoured later by another reader.
+GOAL_FIELDS = frozenset({"goal", "application", "content", "document_scope",
+                         "verify_content"})
+
+_GOAL_SYSTEM = (
+    "You turn a person's request into ONE small JSON object. Reply with JSON "
+    "only, no prose, no code fences.\n"
+    "Allowed shape:\n"
+    '  {"goal": "create_scratch_note", "application": "TextEdit", '
+    '"content": "<the exact words to put in the note>", '
+    '"document_scope": "new_temporary_document", "verify_content": true}\n'
+    "Rules:\n"
+    "- `goal` must be one of: " + ", ".join(SUPPORTED_GOALS) + ".\n"
+    "- `content` is the words the person wants written, quoted from their "
+    "request exactly. Never invent or paraphrase them. Do not include any "
+    "instruction about checking or verifying.\n"
+    "- Use this goal ONLY when the person asks for words to be written into a "
+    "note or document. If they ask to be reminded later, to remember a fact, "
+    "to schedule something, to email someone, or anything else, reply with "
+    '{"goal": "unsupported"}.\n'
+    "- Never add fields of your own.\n"
+)
+
+
+def _clean_goal(payload: Any) -> Optional[dict]:
+    """Validate a model's goal proposal, or return ``None``.
+
+    Strict on purpose. The model is interpreting *what was asked*; it is not
+    choosing tools, risk tiers or permissions. Anything outside the declared
+    shape is a refusal -- an unknown key is not ignored, because a later reader
+    could honour it, and a plausible-looking goal is not repaired into a
+    supported one.
+    """
+    if not isinstance(payload, dict):
+        return None
+    goal = str(payload.get("goal") or "").strip()
+    if goal not in SUPPORTED_GOALS:
+        return None
+    unknown = {k for k in payload if k not in GOAL_FIELDS}
+    if unknown:
+        return None
+    content = payload.get("content")
+    if not isinstance(content, str):
+        return None
+    content = content.strip()
+    if not content or len(content) > MAX_NOTE_CHARS:
+        return None
+    app = payload.get("application", SCRATCH_APP)
+    if not isinstance(app, str) or app.strip().lower() != SCRATCH_APP.lower():
+        return None
+    scope = payload.get("document_scope", "new_temporary_document")
+    if not isinstance(scope, str) or scope != "new_temporary_document":
+        return None
+    verify = payload.get("verify_content", True)
+    if not isinstance(verify, bool):
+        return None
+    return {"goal": goal, "application": SCRATCH_APP, "content": content,
+            "document_scope": scope, "verify_content": verify}
+
+
+async def interpret(complete_json, text: str, timeout: float = 25.0):
+    """Ask the local model what goal this sentence expresses.
+
+    Returns ``(goal_dict, error)``. ``error`` is ``""`` when the model answered
+    and its answer validated; otherwise it names what actually went wrong, so
+    the caller can report "the model proposed something I will not run" rather
+    than the catch-all "provider unavailable".
+    """
+    if complete_json is None:
+        return None, "no model configured"
+    raw = await complete_json(_GOAL_SYSTEM, text, task_type="planning",
+                              timeout=timeout)
+    if raw is None:
+        return None, "the model did not answer"
+    goal = _clean_goal(raw)
+    if goal is None:
+        # One bounded correction: say what was wrong, once. A model that
+        # returns the same shape twice is not going to converge, and retrying
+        # harder is how a planner becomes a source of surprise.
+        retry = await complete_json(
+            _GOAL_SYSTEM,
+            f"{text}\n\nYour previous answer was not a valid goal object. "
+            "Reply with JSON only, using exactly the declared fields.",
+            task_type="planning", timeout=timeout)
+        goal = _clean_goal(retry) if retry is not None else None
+        if goal is None:
+            return None, "the model did not produce a goal this build supports"
+    return goal, ""
