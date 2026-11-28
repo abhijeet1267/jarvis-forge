@@ -334,7 +334,23 @@ class AIProvider:
                    history: Sequence[Dict[str, str]] = (),
                    timeout: float = DEFAULT_TIMEOUT_S) -> ProviderReply:
         url, payload = self._chat_request(system, user, model, json_mode, history)
-        return await asyncio.to_thread(self._post, url, payload, timeout=timeout, model=model)
+        reply = await asyncio.to_thread(self._post, url, payload, timeout=timeout, model=model)
+        # Some OpenAI-compatible servers -- LM Studio among them -- implement a
+        # narrower `response_format` than OpenAI: they accept `json_schema` or
+        # `text` and reject `json_object` with a 400. Measured 2026-11-29 against
+        # LM Studio's /v1/chat/completions: "provider returned 400:
+        # 'response_format.type' must be 'json_schema' or 'text'".
+        #
+        # The instruction to answer in JSON is already in the system prompt, and
+        # `complete_json` parses defensively and returns None on anything that is
+        # not a JSON object -- so asking again without the parameter is safe and
+        # loses nothing but one round trip. The retry happens only for that
+        # specific rejection, never for an auth or model error.
+        if json_mode and not reply.ok and "response_format" in (reply.error or ""):
+            payload.pop("response_format", None)
+            reply = await asyncio.to_thread(self._post, url, payload,
+                                            timeout=timeout, model=model)
+        return reply
 
     # -- incremental output -------------------------------------------------
 
