@@ -314,7 +314,8 @@ def build_router(require_auth) -> APIRouter:
         proven = str(getattr(request.state, "auth_surface", "") or "") if request is not None else ""
         if not proven and request is not None:
             _d, proven, _dev = _gateway_proof(request)
-        if proven and proven in ("phone", "mobile", "android"):
+        companion = bool(proven and proven in ("phone", "mobile", "android"))
+        if companion:
             caller = _validated_device_id(request) if request is not None else ""
             scope = getattr(mission, "scope", None) or {}
             owner = str(scope.get("origin_device") or "")
@@ -323,7 +324,7 @@ def build_router(require_auth) -> APIRouter:
                     status_code=403,
                     detail="This mission was not raised by this device.",
                 )
-        return _dump(mission)
+        return _companion_dump(mission) if companion else _dump(mission)
 
     @router.post("/{mission_id}/transition")
     async def transition_mission(mission_id: str,
@@ -821,6 +822,45 @@ def _audit():
 
 def _dump(mission) -> Dict[str, Any]:
     return mission.to_dict()
+
+
+#: What a companion's receipt is allowed to contain, and nothing else.
+#:
+#: The phone needs to answer "did my mission finish, and did it verify?" -- state,
+#: each step's outcome in words, the condition verdicts, and the reason it
+#: stopped. It does not need the internal planning record: `intent` (the full
+#: authorization scope), `plan_revision`, `recovery_attempts`, `graph_errors`,
+#: `version`, or each step's raw `params` (which carry the arguments a tool was
+#: called with -- paths, values, device ids). Sending all of that to a handset is
+#: disclosure the receipt never required, and a receipt is the wrong place to
+#: discover that the phone already held the machine's internals.
+_COMPANION_STEP_FIELDS = ("step_id", "title", "tool", "status", "detail",
+                          "satisfies", "depends_on")
+_COMPANION_MISSION_FIELDS = ("mission_id", "request", "outcome", "state", "scope",
+                             "created_at", "updated_at", "reason", "is_terminal",
+                             "verdict", "condition_summary")
+
+
+def _companion_dump(mission) -> Dict[str, Any]:
+    """A companion-safe projection of one mission.
+
+    Deliberately an allow-list: a field added to ``Mission.to_dict`` later does
+    not reach a handset until someone decides that it should. A deny-list would
+    have to be maintained against exactly that change, and would fail open.
+    """
+    full = mission.to_dict()
+    receipt = {key: full.get(key) for key in _COMPANION_MISSION_FIELDS}
+    receipt["evidence"] = list(full.get("evidence") or [])
+    receipt["conditions"] = [
+        {key: value for key, value in condition.items()
+         if key in ("condition_id", "statement", "status", "observation")}
+        for condition in (full.get("conditions") or [])
+    ]
+    receipt["steps"] = [
+        {key: step.get(key) for key in _COMPANION_STEP_FIELDS}
+        for step in (full.get("steps") or [])
+    ]
+    return receipt
 
 
 def _intent_json(*, mission_id, request: str, body: Dict[str, Any]) -> str:
