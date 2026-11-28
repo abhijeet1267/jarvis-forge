@@ -199,7 +199,20 @@ fi
 PROVENANCE="${APP_BUNDLE}/Contents/Resources/BUILD_PROVENANCE.txt"
 APP_VERSION=$(cat "${PROJECT_DIR}/macos/Vantage/VERSION" 2>/dev/null || echo "0.2.0")
 REVISION=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-if [ -n "$(git -C "${PROJECT_DIR}" status --porcelain 2>/dev/null)" ]; then
+# Modified TRACKED files only -- `--untracked-files=no`.
+#
+# A release candidate must be built from committed source, and this stamp is how
+# a reader tells. But plain `git status --porcelain` also lists untracked files,
+# so a single stray document in the repo root marked every candidate "dirty"
+# forever. Measured 2026-11-28: `docs/PROJECT_REPORT_2026-11-21.md` (an untracked
+# report, not source) made a build of a fully committed tree report
+# `working_tree=dirty`, which is the opposite of what the stamp is for.
+#
+# Untracked files cannot change what this script packages: it copies an explicit
+# list of paths (run.py, jarvis/, dashboard/, scripts/, native/, pyproject.toml,
+# requirements.txt) from the checkout. A modification to any of those, or to any
+# other tracked file, still reports dirty.
+if [ -n "$(git -C "${PROJECT_DIR}" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     TREE_STATE="dirty"
 else
     TREE_STATE="clean"
