@@ -20,6 +20,8 @@ Architecture:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -288,6 +290,85 @@ def revoke_session(token: str) -> bool:
     return _sessions.pop(token, None) is not None
 
 
+def _bound_device(token: str) -> str:
+    """The device id this live session was bound to at redeem time, or "".
+
+    A session created before devices were recorded has no binding and reports
+    "", which the proxy treats as "no proven identity".
+    """
+    entry = _sessions.get(token)
+    if not entry:
+        return ""
+    expires, _surface, _client, bound = entry
+    if expires <= time.monotonic():
+        return ""
+    return bound or ""
+
+
+#: Header carrying the gateway's signed statement that "this device id belongs
+#: to the session whose token digest is this". See `sign_device_assertion`.
+DEVICE_ASSERTION_HEADER = "X-Vantage-Device-Assertion"
+
+
+def _assertion_key() -> bytes:
+    """The key that binds a gateway assertion to the backend that reads it.
+
+    The two processes already share exactly one secret -- the master API token,
+    which the gateway must hold to forward anything at all. Deriving from it
+    means no new file, no new distribution problem, and no second credential
+    that could drift out of sync.
+    """
+    from ..security.auth import TokenStore
+
+    return hashlib.sha256(
+        b"vantage-device-assertion:" + TokenStore().token().encode("utf-8")
+    ).digest()
+
+
+def sign_device_assertion(session_digest: str, device_id: str) -> str:
+    """Sign the (session, device) pair the gateway validated.
+
+    Unforgeable without the master token: a companion holds only its own opaque
+    session token, whose digest it does not even learn.
+    """
+    message = f"{session_digest}|{device_id}".encode("utf-8")
+    return hmac.new(_assertion_key(), message, hashlib.sha256).hexdigest()
+
+
+def verify_device_assertion(session_digest: str, device_id: str,
+                            assertion: str) -> bool:
+    """Constant-time check of an assertion minted by `sign_device_assertion`.
+
+    Imported by the backend: both sides compute the same key from the same
+    master token, so the digest the backend derives from the presented session
+    credential is the one the gateway signed.
+    """
+    if not assertion or not session_digest or not device_id:
+        return False
+    expected = sign_device_assertion(session_digest, device_id)
+    return hmac.compare_digest(expected, assertion.strip())
+
+
+def device_bound_to_session(session_digest: str, device_id: str) -> bool:
+    """Whether this process's live session table binds that digest to that device.
+
+    Only meaningful *inside the gateway process*; the backend cannot call it,
+    because it keeps a separate session store. The backend therefore checks the
+    signed assertion instead. This function exists for the gateway's own use and
+    for tests.
+    """
+    if not session_digest or not device_id:
+        return False
+    now = time.monotonic()
+    for token, (expires, _surface, _client, bound) in list(_sessions.items()):
+        if expires <= now or not bound or bound != device_id:
+            continue
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+        if hmac.compare_digest(digest, session_digest):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Application factory
 # ---------------------------------------------------------------------------
@@ -464,14 +545,38 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # the proxy decided so.
         if request.headers.get("content-type"):
             headers["Content-Type"] = request.headers["content-type"]
-        # Preserve the Android's device identity for audit trails
-        if request.headers.get("X-Vantage-Device-Id"):
-            headers["X-Vantage-Device-Id"] = request.headers["X-Vantage-Device-Id"]
-            # A request that reached here carried a valid session *and* named
-            # its device: that is the evidence the Mac's Devices panel needs
-            # to show it as connected right now, rather than trusting a flag
-            # set at pairing time.
-            _note_activity(request.headers["X-Vantage-Device-Id"])
+        # Preserve the Android's device identity for audit trails -- but only
+        # the identity this session actually vouches for.
+        #
+        # The gateway learned the device id at redeem time and stored it with the
+        # session. A request may name any id it likes in the header; forwarding
+        # that name unchecked is how a companion could be attributed as another
+        # device. So the claimed id is compared with the session's bound id, and
+        # the *bound* id is what gets forwarded.
+        bound = _bound_device(session_token)
+        claimed = (request.headers.get("X-Vantage-Device-Id") or "").strip()
+        # A session proves identity only for the device it redeemed its code as.
+        # If it is bound to nothing, it can vouch for nothing: a claimed id is
+        # refused rather than forwarded, because forwarding it would assert an
+        # identity no credential supports. (Found by test: the unbound case was
+        # passing the header straight through.)
+        if claimed and claimed != bound:
+            log.info("gateway refused a device id the session does not own",
+                     extra_fields={"session_bound": bound or "<unbound>"})
+            raise HTTPException(
+                status_code=403,
+                detail="This session is not bound to the claimed device.",
+            )
+        forwarded_device = bound
+        if forwarded_device:
+            headers["X-Vantage-Device-Id"] = forwarded_device
+            # The backend cannot read this process's session table, so the
+            # binding is proven by a signature only the gateway can mint.
+            headers[DEVICE_ASSERTION_HEADER] = sign_device_assertion(
+                hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:32],
+                forwarded_device,
+            )
+            _note_activity(forwarded_device)
         # The surface this session belongs to.
         #
         # The gateway replaces the session token with the master token, so the

@@ -355,12 +355,13 @@ def test_two_gateway_phones_with_the_same_key_do_not_collide(relay):
 
 
 def test_a_gateway_phone_cannot_read_anothers_record_by_replaying_its_key(relay):
-    """The read-back variant: a phone sends the *victim's* key and exact text.
+    """A phone cannot name another device, so it cannot even attempt this replay.
 
-    With a shared scope and a forwarded key, this would answer
-    ``idempotent_replay`` with the victim's mission id. Measured through the
-    real gateway: the key is dropped, so the attacker's command is its own
-    submission with its own mission.
+    The read-back variant was: send the *victim's* key and exact text, hoping to
+    be answered ``idempotent_replay`` with the victim's mission id. Since R9.3
+    the attack is refused one step earlier — a session may only present the
+    device it redeemed its code as — which is the stronger outcome. The key is
+    still dropped by the proxy, checked below for the request that does succeed.
     """
     client, backend = relay
     victim = _paired(client, device_id="victim")
@@ -373,11 +374,11 @@ def test_a_gateway_phone_cannot_read_anothers_record_by_replaying_its_key(relay)
 
     attack = _post(client, attacker, SENTENCE, "attacker", key=victim_key,
                    device="victim")
-    assert attack.status_code == 200, attack.text
-    assert attack.json()["intent"] != "idempotent_replay", (
-        "the second phone read the first phone's idempotency record")
-    assert attack.json()["mission_id"] != raised.json()["mission_id"], (
-        "the second phone was handed the first phone's mission id")
+    # R9.3: the attacker's session is bound to "attacker" and cannot claim to be
+    # "victim" at all, so the request is refused at the gateway before the
+    # backend sees it. That is a stronger answer than "your key was dropped".
+    assert attack.status_code == 403, (
+        f"a companion asserted another device's identity: {attack.status_code} {attack.text}")
 
     for row in backend.requests:
         assert row["idempotency_key"] == ""

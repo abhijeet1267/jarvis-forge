@@ -177,12 +177,15 @@ def test_the_phone_client_sends_its_device_id():
 
 
 def test_the_command_route_prefers_the_forwarded_device_id():
-    """The header wins over the body's claim.
+    """The forwarded id wins over the body's claim -- but only when it is proven.
 
-    The body field is the client's own claim about which device it is; the
-    header is the one the gateway saw for itself. When both are present, the
-    gateway's is the one to believe.
+    R9.3: the header used to be trusted because it arrived, so a master-token
+    caller could name any device. The route must now read it through
+    `_validated_device_id`, which requires a session-scoped caller and a
+    gateway-signed binding.
     """
     source = (REPO / "jarvis" / "api" / "app.py").read_text(encoding="utf-8")
-    assert 'request.headers.get("X-Vantage-Device-Id"' in source, (
-        "the command route does not read the forwarded device id")
+    assert "_validated_device_id(request)" in source, (
+        "the command route does not resolve a validated device identity")
+    assert 'request.headers.get("X-Vantage-Device-Id"' not in source, (
+        "the command route still reads the raw device header, which any caller can set")

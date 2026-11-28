@@ -84,6 +84,7 @@ def backend(monkeypatch):
                 "path": self.path,
                 "token": self.headers.get("X-JARVIS-Token", ""),
                 "device_id": self.headers.get("X-Vantage-Device-Id", ""),
+                "assertion": self.headers.get("X-Vantage-Device-Assertion", ""),
                 "content_type": self.headers.get("Content-Type", ""),
                 "idempotency_key": self.headers.get("Idempotency-Key", ""),
                 "body": body,
@@ -368,8 +369,16 @@ def test_proxy_forwards_allowed_path_with_master_token(backend) -> None:
 
 
 def test_proxy_forwards_body_query_and_device_identity(backend) -> None:
+    """The proxy forwards the device id its *session* is bound to.
+
+    R9.3: the id is no longer taken from the request header. A session that
+    redeemed its code naming a device forwards that device; one that named none
+    forwards none, and the header cannot supply one.
+    """
     client, seen = backend
-    token = _valid_session(client)
+    code = client.post("/companion/pairing-code").json()["code"]
+    token = client.post("/companion/pairing-redeem",
+                        json={"code": code, "device_id": "device-42"}).json()["session_token"]
     payload = {"text": "check my calendar"}
     resp = client.post(
         "/command?source=gateway-test",
@@ -383,6 +392,20 @@ def test_proxy_forwards_body_query_and_device_identity(backend) -> None:
     assert json.loads(req["body"]) == payload
     assert req["device_id"] == "device-42"
     assert req["token"] == TEST_TOKEN
+    # The binding is proven, not declared: the gateway mints an assertion.
+    assert req.get("assertion"), "the proxy forwarded an id with no signed binding"
+
+
+def test_a_session_cannot_forward_a_device_it_is_not_bound_to(backend) -> None:
+    """The R9.3 negative at the gateway: a companion naming another device is
+    refused before the backend is reached."""
+    client, seen = backend
+    token = _valid_session(client)   # no device_id at redeem time
+    resp = client.post("/command", headers={**AUTH(token),
+                                            "X-Vantage-Device-Id": "someone-else"},
+                       json={"text": "hi"})
+    assert resp.status_code == 403, resp.text
+    assert seen.requests == [], "a refused request still reached the backend"
 
 
 def test_the_proxy_does_not_forward_an_idempotency_key(backend) -> None:

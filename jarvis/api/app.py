@@ -404,6 +404,27 @@ def _surface_of(token: Optional[str]) -> Optional[str]:
     return record[1] if record else None
 
 
+def _surface_as_source(surface: str) -> str:
+    """Map an authenticated surface onto the ``CommandRequest.source`` vocabulary.
+
+    ``_request_surface`` in the orchestrator already understands the words
+    "mobile"/"phone"/"android" as phone, so the mapping here is the inverse and
+    stays in that vocabulary rather than inventing a second one. An unknown
+    surface is passed through unchanged: it is then neither "native" nor
+    "phone", so it cannot claim the operator's origin by accident.
+    """
+    key = (surface or "").strip().lower()
+    return {
+        "phone": "mobile",
+        "android": "mobile",
+        "mobile": "mobile",
+        "native": "native",
+        "macos": "native",
+        "dashboard": "dashboard",
+        "web": "dashboard",
+    }.get(key, key)
+
+
 def _record_session_revocation(token: str) -> None:
     """Remember that a session was explicitly ended, so a confirmation it raised can
     no longer be approved. Bounded like the credential stores: a long-lived server must
@@ -590,6 +611,58 @@ def _token_digest(token: str) -> str:
     import hashlib
 
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()[:32]
+
+
+#: Header the companion gateway sets to assert which device it validated for
+#: this request. Its authority comes from the caller's authenticated scope, not
+#: from the header's presence -- see `_validated_device_id`.
+DEVICE_HEADER = "X-Vantage-Device-Id"
+
+#: Scope prefix that marks a request authenticated by a *companion session*.
+_SESSION_SCOPE = "session:"
+
+
+def _validated_device_id(request: Optional[Request]) -> str:
+    """The device id this request's credential actually vouches for.
+
+    This is the fix for R9.3. Measured 2026-11-28: a caller holding only the
+    master token POSTed ``/command`` with ``X-Vantage-Device-Id: victim-phone``
+    and the backend attributed the work to that device. The header was trusted
+    because it arrived, and a loopback proxy credential is not evidence about
+    which device sent something.
+
+    The rule now:
+
+    * Only a **session-scoped** caller (``session:<digest>``, which only the
+      companion gateway obtains by validating a device's own session) may assert
+      a device id, and the id it asserts must be the one bound to that session.
+      Anything the session does not vouch for is discarded rather than rejected,
+      so a request still runs against the calling actor's own identity.
+    * A **master-token** caller (the local operator) is never a device. It cannot
+      assert one, because "the operator asked for this on behalf of phone X" is
+      exactly the claim that must be proven, not declared.
+    * No scope at all (auth disabled in local development) is likewise never a
+      device.
+
+    Returning "" means "no device identity was proven", and every caller treats
+    that as "anonymous origin" rather than falling back to a claimed value.
+    """
+    if request is None:
+        return ""
+    scope = str(getattr(request.state, "auth_scope", "") or "")
+    if not scope.startswith(_SESSION_SCOPE):
+        return ""
+    claimed = (request.headers.get(DEVICE_HEADER) or "").strip()
+    assertion = (request.headers.get("X-Vantage-Device-Assertion") or "").strip()
+    if not claimed or not assertion:
+        return ""
+    from ..companion.gateway import verify_device_assertion
+    digest = scope[len(_SESSION_SCOPE):]
+    if verify_device_assertion(digest, claimed, assertion):
+        return claimed
+    log.info("discarded unsigned device assertion",
+             extra_fields={"claimed": claimed, "scope": scope[:16]})
+    return ""
 
 
 def _refuse_outside_surface(surface: str, path: str, token: str) -> None:
@@ -1111,16 +1184,25 @@ async def command(body: CommandBody, _: None = Protected,
     """
     core = get_core()
     device_id = body.device_id
-    if request is not None:
-        forwarded = request.headers.get("X-Vantage-Device-Id", "")
-        if forwarded:
-            device_id = forwarded
+    validated = _validated_device_id(request)
+    if validated:
+        device_id = validated
     request_model = CommandRequest(
         text=body.text,
         device_id=device_id,
         source=body.source,
         context=body.context,
     )
+    # The surface a request came from is a fact about its credential, not about
+    # the body. Measured 2026-11-28: `_request_surface` read `source`, which the
+    # client sets, so a companion could send "source": "native" and have its
+    # request treated as a laptop request -- defeating both the confirmation
+    # origin and the self-approval guard that compare on it. A caller can name
+    # its own surface if it likes; this overrides it with the authenticated one.
+    if request is not None:
+        authed_surface = str(getattr(request.state, "auth_surface", "") or "")
+        if authed_surface:
+            request_model.source = _surface_as_source(authed_surface)
     if body.session_id:
         request_model.session_id = body.session_id
 
