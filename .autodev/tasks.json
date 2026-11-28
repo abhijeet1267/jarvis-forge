@@ -1356,7 +1356,7 @@
     },
     "R7-android-companion": {
       "title": "Android companion: reproducible build + executed tests + device-level verification",
-      "status": "blocked",
+      "status": "partially_implemented",
       "priority": 1,
       "depends_on": [],
       "acceptance": [
@@ -1366,7 +1366,8 @@
         "device runtime"
       ],
       "blockers": [
-        "Rebuild needs AGP 8.7.3 (absent offline; download not authorized). Pairing/auth needs LAN mode authorized or a device with the gateway reachable."
+        "Unit-test compile needs six test-only dependencies (junit 4.13.2, kotlinx-coroutines-test 1.9.0, turbine 1.1.0, mockk 1.13.13, ui-test-junit4 1.7.6, okhttp mockwebserver 4.12.0) that are NOT in the offline cache. Resolving them needs a network download, which needs authorization.",
+        "Device/emulator install not attempted: the eg34 AVD and emulator binary exist but no emulator is running, and booting one is a heavy resource action the brief asks to get approval for. Do not claim device acceptance without it."
       ],
       "evidence": [
         "2026-10-28: build+tests re-run: :app:testDebugUnitTest BUILD SUCCESSFUL, :app:assembleDebug -> app-debug.apk (19 MB). Device/emulator runtime still BLOCKED: no emulator binary, no system-images, adb not found, no device attached.",
@@ -1374,6 +1375,15 @@
           "date": "2026-11-27",
           "what": "Device acceptance DONE on the eg34 emulator: APK installed and ran, MainActivity resumed, pairing screen rendered with cert pinning. BLOCKED on rebuild (AGP 8.7.3 absent from the offline cache; downloading forbidden) and on pairing/auth/commands (gateway hard-gated on LAN mode, which widens the backend to 0.0.0.0 - not authorized for a test).",
           "verified": "docs/PROJECT_STATUS.md §47; live GUI runs; focused pytest sweeps"
+        },
+        {
+          "date": "2026-11-28",
+          "what": "The recorded 'AGP 8.7.3 absent, download not authorized' blocker was STALE. A JDK 17 (Temurin 17.0.21), SDK platform android-34, build-tools 34.0.0, the Gradle 8.11.1 wrapper and AGP 8.7.3 are all present on disk.",
+          "build": "cd android && JAVA_HOME=<ActionMesh toolchain jdk> ANDROID_HOME=<ActionMesh sdk> ./gradlew :app:assembleDebug --offline --console=plain -> BUILD SUCCESSFUL in 6s. Offline, no downloads.",
+          "artifact": "android/app/build/outputs/apk/debug/app-debug.apk, 19,055,088 bytes, built 2026-11-28 09:14, sha256 60e223ff07538ff7f0271667d626405d610ffe208f44743620cab7f9c99931db",
+          "identity": "aapt2 badging: package com.vantage.companion, label 'Vantage', launchable com.vantage.companion.MainActivity, versionName 1.0, versionCode 1, compileSdk 34. Not the legacy WebView wrapper.",
+          "tests_blocked": ":app:testDebugUnitTest --offline -> BUILD FAILED in 583ms before compiling: the six test-only dependencies are not in the cache. This is a real prerequisite gap, not a flake; the app itself compiles and links.",
+          "not_done": "No install, launch or pairing on a device/emulator. The APK being fresh and correctly identified is not device acceptance."
         }
       ]
     },

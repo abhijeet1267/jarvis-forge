@@ -7617,3 +7617,45 @@ identity, not a removal — and that changes a shared contract on both sides at
 once. Blast radius verified limited: the tool target comes from policy
 evaluation, not from the header, which is why this is blocked rather than
 treated as a live break.
+
+## 55. The Android build blocker was stale (2026-11-28)
+
+The durable queue recorded "Rebuild needs AGP 8.7.3 (absent offline; download not
+authorized)". That is no longer true. Present on disk, used read-only:
+
+| Piece | Found |
+|---|---|
+| JDK | Temurin 17.0.21 (`ActionMesh-fork/android-toolchain/jdk`) |
+| SDK platform | `android-34` |
+| Build tools | `34.0.0` |
+| Gradle | wrapper 8.11.1, already unpacked |
+| AGP | 8.7.3, in the Gradle module cache |
+
+`./gradlew :app:assembleDebug --offline` → **BUILD SUCCESSFUL in 6s**, no
+downloads, no change to the ActionMesh toolchain (it was only read from).
+
+| Check | Result |
+|---|---|
+| Artifact | `app-debug.apk`, 19,055,088 bytes, 09:14 today |
+| sha256 | `60e223ff…c99931db` |
+| Package | `com.vantage.companion` |
+| Label / launcher | `Vantage` / `com.vantage.companion.MainActivity` |
+| Is it the WebView wrapper? | **No** — the release guard's own check passes |
+
+**What this is not.** A fresh, correctly-identified APK is not device
+acceptance. No emulator was running, and booting one is a heavy resource action
+the brief says to get approval for, so nothing was installed or launched.
+
+### The test suite is genuinely blocked
+
+`./gradlew :app:testDebugUnitTest --offline` fails **before compiling**:
+
+> No cached version of junit:junit:4.13.2 / kotlinx-coroutines-test:1.9.0 /
+> app.cash.turbine:turbine:1.1.0 / io.mockk:mockk:1.13.13 /
+> androidx.compose.ui:ui-test-junit4:1.7.6 / com.squareup.okhttp3:mockwebserver:4.12.0
+> available for offline mode.
+
+Every *production* dependency is cached — the app builds — but the six
+test-only libraries were never downloaded. Resolving them is a network fetch,
+so it needs authorization rather than another offline attempt. Recorded on
+`R7-android-companion`, which moved from `blocked` to `partially_implemented`.
