@@ -7659,3 +7659,92 @@ Every *production* dependency is cached — the app builds — but the six
 test-only libraries were never downloaded. Resolving them is a network fetch,
 so it needs authorization rather than another offline attempt. Recorded on
 `R7-android-companion`, which moved from `blocked` to `partially_implemented`.
+
+## 56. R9.3 closed, and an Android companion actually connected (2026-11-28)
+
+### The defect, and the two holes behind it
+
+A caller holding only the master token could POST `/command` with
+`X-Vantage-Device-Id: victim-phone` and be attributed as that device. Two
+separate trust errors produced it.
+
+**The device header was trusted because it arrived.** It now goes through
+`_validated_device_id`: only a `session:`-scoped caller may assert an id, and
+only the one the gateway signed for that session. A master-token caller is the
+operator, never a device. A session bound to nothing vouches for nothing, so a
+claimed id is refused (403) rather than forwarded — that third case was found by
+a test I wrote for it, not by reading the code.
+
+**`_request_surface` read `request.source`, a body field.** A companion sending
+`"source": "native"` was treated as a laptop request, which is precisely what the
+confirmation-origin and self-approval rules compare on. The surface now comes
+from `request.state.auth_surface`, set by `require_auth` from the credential.
+
+The binding is an HMAC-SHA256 over (session digest, device id) keyed on a digest
+of the master token both processes already hold — no new secret to distribute,
+and the backend verifies without reaching into the gateway's memory.
+
+| Suite | Result |
+|---|---|
+| `tests/test_r93_device_identity.py` (new, 9) + gateway/actor-identity | **122 passed, 1 skipped** |
+
+Three **pre-existing tests encoded the insecure contract** and were rewritten to
+pin the secure one: a source-text grep asserting the raw header read, a proxy
+test forwarding an id for an unbound session, and a replay test that expected a
+phone to be able to name another device. That last attack is now refused at the
+gateway, one step earlier than before.
+
+### Android: dependencies, tests, and a real connection
+
+- Test dependencies resolved (authorized): `:app:testDebugUnitTest` →
+  **124 tests, 0 failures, 0 skipped** across 12 suites.
+- APK unchanged since R9.3 because the Kotlin client needed no change: it sends
+  the same `deviceId` at redeem and per-request, so it already satisfied the new
+  contract.
+- `eg34` emulator booted in 12s; `adb reverse tcp:8766`; APK installed; app
+  launched.
+- Pairing performed **through the real UI** — address, the full 64-hex
+  certificate fingerprint typed by hand, and a live single-use code. Certificate
+  pinning active throughout.
+- The companion reached its main screen showing live backend data: **8 devices,
+  217 tools, 17 agents**.
+
+Registry afterwards:
+
+| Device | Trust | Connection | Session |
+|---|---|---|---|
+| `phone_e7c8d8ec` (new) | paired | connected | valid |
+| `EMU-EG34`, `phone_c6ea4582` | unpaired | unknown | expired |
+
+The new row is the four-facts model earning each answer independently: redeem
+stamped trust, its request stamped presence, and the gateway confirmed a live
+session. The two older rows stay unpaired because they have not re-paired on the
+current build — the documented correct state, not a bug.
+
+### Native picker ACCEPTED on screen
+
+The display was unlocked, so the phase-4 flow ran for real:
+
+| Step | Observed |
+|---|---|
+| Render | Effective preset **Custom**, "160 of 217 available · 57 ask first" |
+| Per-preset counts | Observer 195 · Assistant 130 · Operator 27 restricted |
+| Choose Operator | Alert: "Use Operator for this device?" + **"This restricts 27 more capabilities"** |
+| Apply | Panel: **"Applied operator"**, 150 available · 40 ask first · 27 restricted |
+| Backend cross-check | `preset=operator`, `{allowed:150, confirmation_required:40, restricted_by_preset:27}` |
+
+The UI and the backend agree exactly, and the card re-read rather than trusting
+its own reply.
+
+### Found, not fixed: app launches are refused
+
+Every `open_application` is refused with "/Applications is a protected system
+location", while reads execute normally (real battery 94%, real time). The
+identical action evaluates to **EXECUTE** in an isolated core, and the audit row
+stores safe params (`{"app": "calculator"}`); `_path_guard` returns `None` for
+them; `launch_target` returns the bare name; there is no stale bytecode; and the
+model planner is disabled. The live log shows a mission created with
+`conditions=0 steps=1` and no action-level entry, which is the thread to pull.
+Recorded as `R9.4-app-launch-blocked` — a real narrow bug, not the identity
+defect, and not guessed at because the guard it touches protects `/Applications`
+legitimately.
