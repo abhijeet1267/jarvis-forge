@@ -8799,3 +8799,78 @@ keyboard routinely outlasted the 2-minute pairing code.
 * Native approval-card routing for mission-bound confirmations.
 * Target-bound verification (the observer still reads the frontmost document's
   text area rather than a mission-carried document identity).
+
+## 71. V29.4: model-interpreted goals, scoped receipts, and what the denial actually did (2026-11-29)
+
+### Actual local-AI goal interpretation — ACCEPTED
+
+> "I need a blank note in TextEdit containing Local planning works. Make sure
+> those are the exact words."
+
+```
+planner: semantic_goal   (mist-8b, 3.8s)
+STATE: completed   VERDICT: verified
+AppleScript readback: "Local planning works"
+```
+
+The model produced `{goal: create_scratch_note, application: TextEdit, content:
+"Local planning works", document_scope: new_temporary_document,
+verify_content: true}` and the **same** `compile_goal` the deterministic
+recogniser uses built the mission. The model names a family and the words;
+steps, risk tiers and confirmations still come from the registry and the
+mission engine, so interpretation is not authorisation.
+
+Contract enforcement, measured — five negative controls all rejected before
+compilation: a hallucinated `schedule_task`, an unknown extra field
+(`approved`), an unrequested recurrence, non-string content, and a wrong
+application (Safari). One bounded correction is attempted, then the goal is
+refused rather than repaired into a supported one.
+
+Routing consults the model only when the alternative is answering the wrong
+question: a sentence the rules could not route, or one they filed as
+`remember`/`schedule_task`/`recall`/`create_documentation` while the person
+named a document to write into. Measured: "Open Calculator" stays 0.7 s on the
+rules planner; the known note phrasing stays 0.4 s on the deterministic
+compiler. Neither waits on a model.
+
+### Android receipt — ACCEPTED
+
+The companion can now read back a mission it raised. Measured through the real
+gateway with two live sessions:
+
+| Caller | Result |
+| --- | --- |
+| device A reads its own mission | 200, `scope.origin_device = phone_probe_a` |
+| device B reads A's mission | **403** "This mission was not raised by this device." |
+| device A after the Mac completed it | 200, `completed`, `verified`, condition verified |
+
+Origin metadata grants nothing on its own: `_validated_device_id` returns `""`
+for any caller that is not a gateway-verified session. Approval decisions and
+the mission roster are explicitly denied to a narrow surface even though the
+`/missions/` prefix is admitted.
+
+### Denial lifecycle — already correct; my earlier report was wrong
+
+A denial **does** produce an accurate state when issued through the mission's
+own route:
+
+```
+state: blocked   reason: "step S2 was denied, so the plan did not run"
+S1 done | S2 failed "denied by the operator" | S3 pending
+text written: 0
+```
+
+The earlier observation of `awaiting_approval` happened because I denied
+through `/confirm` — the standalone confirmation path — instead of
+`/missions/{id}/steps/{step}/decide`. That is precisely the approval-routing
+confusion the campaign asks to fix, and the fix is in the client, not the
+engine: the state machine was right all along.
+
+### Still open
+
+* Document-bound verification: the observer reads the frontmost document's text
+  area, not a mission-carried document identity.
+* Automatic safe focus activation (the guard refuses, but the mission does not
+  yet activate the target itself).
+* Native approval-card routing and the Voice Operator integration.
+* Actual microphone acceptance.
