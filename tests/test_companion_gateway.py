@@ -126,6 +126,19 @@ def _valid_session(client: TestClient) -> str:
     return client.post("/companion/pairing-redeem", json={"code": code}).json()["session_token"]
 
 
+def _bound_session(client: TestClient, device_id: str) -> str:
+    """A session that redeemed its code as ``device_id``.
+
+    Unbound sessions cannot be subject to a device-trust check -- there is no
+    device to check -- so the revocation tests need one that named a device.
+    """
+    code = client.post("/companion/pairing-code").json()["code"]
+    return client.post(
+        "/companion/pairing-redeem",
+        json={"code": code, "device_id": device_id, "device_name": device_id},
+    ).json()["session_token"]
+
+
 AUTH = lambda token: {"X-JARVIS-Token": token}  # noqa: E731
 
 
@@ -300,6 +313,54 @@ def test_revoked_session_no_longer_works(backend) -> None:
     assert out.status_code == 200
     assert out.json() == {"status": "signed_out"}
     assert client.get("/devices", headers=AUTH(token)).status_code == 401
+
+
+def test_revoking_the_device_ends_its_live_session(backend) -> None:
+    """Revoking a device must stop it acting now, not when the session ages out.
+
+    Measured 2026-11-28 on the running app: ``POST /devices/{id}/revoke``
+    returned ``state: revoked`` and set ``auth_state='revoked'`` in the
+    registry, then the handset sent another command and the Mac executed it.
+    This process keeps its own in-memory session table, and ``validate_session``
+    only looked at expiry -- so a revoked device kept working for the rest of
+    the 8-hour session lifetime.
+    """
+    client, _ = backend
+    token = _bound_session(client, "phone_revoke_me")
+    assert gw.validate_session(token) == "phone"
+    assert client.get("/devices", headers=AUTH(token)).status_code == 200
+
+    # Revoke the way the backend's route does: trust removed in the registry.
+    from jarvis.registry.devices import get_device_registry
+    get_device_registry().set_auth_state("phone_revoke_me", "revoked", key_ref="")
+
+    assert gw.validate_session(token) is None, (
+        "a revoked device's session was still valid")
+    assert token not in gw._sessions, "the dead session was left in the table"
+    assert client.get("/devices", headers=AUTH(token)).status_code == 401
+
+
+def test_a_device_whose_trust_cannot_be_confirmed_is_refused(backend) -> None:
+    """Fail closed: an unknown or unreadable registry entry is not a "yes"."""
+    client, _ = backend
+    token = _bound_session(client, "phone_never_registered")
+    assert gw.validate_session(token) == "phone"
+    # Delete the registry row entirely: the session's device no longer exists.
+    from jarvis.registry.devices import get_device_registry
+    registry = get_device_registry()
+    registry.db.execute("DELETE FROM devices WHERE device_id = ?",
+                        ("phone_never_registered",))
+    assert gw.validate_session(token) is None
+
+
+def test_a_paired_device_keeps_its_session(backend) -> None:
+    """The control: the revocation check must not end healthy sessions."""
+    client, _ = backend
+    token = _bound_session(client, "phone_stays_trusted")
+    assert gw.validate_session(token) == "phone"
+    assert gw.validate_session(token) == "phone"  # idempotent, not consumed
+    assert client.get("/devices", headers=AUTH(token)).status_code == 200
+
 
 
 def test_sign_out_unknown_session_404(backend) -> None:

@@ -272,15 +272,66 @@ def _note_activity(device_id: str) -> None:
                     extra_fields={"device_id": device_id, "error": str(exc)})
 
 
+def _device_is_still_trusted(device_id: str) -> bool:
+    """Whether the backend registry still trusts this device.
+
+    Measured 2026-11-28 on the running app: a device was revoked through
+    ``POST /devices/{id}/revoke``, the API reported ``state: revoked``, and the
+    handset then sent another command which the Mac executed. Revocation set
+    ``auth_state='revoked'`` in the registry, but this process keeps its own
+    in-memory session table and ``validate_session`` only looked at expiry -- so
+    until the session aged out (8 hours) a revoked device kept acting.
+
+    Both processes share one registry database (same ``JARVIS_HOME``), so the
+    answer is read straight from it rather than by a network round-trip. Read
+    fresh, not from this process's cache: the backend is what wrote the
+    revocation, and a cache populated before it would say ``paired``.
+
+    Returns False when the row is missing or unreadable as well: a device whose
+    trust cannot be confirmed is not trusted.
+    """
+    if not device_id:
+        return False
+    try:
+        from ..registry.devices import get_device_registry
+
+        registry = get_device_registry()
+        row = registry.db.query(
+            "SELECT auth_state FROM devices WHERE device_id = ?", (device_id,)
+        )
+    except Exception as exc:  # noqa: BLE001 - an unreadable registry is not a "yes"
+        log.warning("could not confirm device trust",
+                    extra_fields={"device_id": device_id, "error": str(exc)})
+        return False
+    if not row:
+        return False
+    return str(row[0]["auth_state"] or "") in ("paired", "trusted")
+
+
 def validate_session(token: str) -> Optional[str]:
-    """Check a gateway session token. Returns surface or None."""
+    """Check a gateway session token. Returns surface or None.
+
+    A session is valid only while the device it was bound to is still trusted.
+    Expiry alone was not enough: revoking a device left its live session working
+    for the rest of the 8-hour lifetime (measured 2026-11-28). A revoked device
+    now loses its session on the next request, and the entry is dropped so the
+    check is paid once rather than on every call.
+    """
     _capped_cleanup(_sessions, SESSION_CAP)
     entry = _sessions.get(token)
     if entry is None:
         return None
-    expires, surface, _client, _device = entry
+    expires, surface, _client, device = entry
     if time.monotonic() > expires:
         del _sessions[token]
+        return None
+    # An unbound session proves nothing about a device, so there is nothing to
+    # re-check; a bound one must still be trusted. Dropping the entry on failure
+    # means the device must pair again rather than retry forever.
+    if device and not _device_is_still_trusted(device):
+        del _sessions[token]
+        log.info("companion session ended: device no longer trusted",
+                 extra_fields={"device_id": device})
         return None
     return surface
 
