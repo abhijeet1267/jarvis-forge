@@ -274,6 +274,30 @@ func findElements(in root: AXUIElement, matching predicate: ([String: Any]) -> B
 /// The AX element for an element identified by (identifier, role, title).
 /// Returned with its position so a caller can decide between a semantic action
 /// and a fallback coordinate click.
+/// The AX window whose CG window id matches, so a search can be rooted at one
+/// document instead of the whole application.
+///
+/// TextEdit publishes each open document as an `AXWindow`, and each of those
+/// carries the same `window_id` that `opWindows` reports from CoreGraphics. That
+/// shared number is the only identity here that is both stable enough to record
+/// and precise enough to tell two documents apart -- window *titles* are not
+/// (they are all "Untitled" until saved), and a role-only `AXTextArea` lookup
+/// matches whichever document happens to be in front.
+func axWindow(matching windowID: Int, application: String) -> AXUIElement? {
+    let app = resolveApplication(application)
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &value) == .success,
+          let windows = value as? [AXUIElement] else { return nil }
+    for window in windows {
+        var number: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXWindowNumber" as CFString, &number) == .success,
+              let n = number as? Int else { continue }
+        if n == windowID { return window }
+    }
+    return nil
+}
+
 func locate(keyword: String, application: String, role: String, useTitle: Bool) -> (AXUIElement, [String: Any])? {
     let app = resolveApplication(application)
     let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -1454,12 +1478,40 @@ func opInspect(application: String, maxDepth: Int) -> Never {
 }
 
 /// Read one element's current state — the observation half of act-then-verify.
-func opReadElement(application: String, keyword: String, role: String) -> Never {
+func opReadElement(application: String, keyword: String, role: String,
+                   windowID: Int = 0) -> Never {
     requireAX("reading a UI element")
-    guard let (_, described) = locate(keyword: keyword, application: application,
-                                      role: role, useTitle: true) else {
+    // A window id roots the search at that one document. Without it the walk
+    // starts at the application and a role-only lookup returns whichever
+    // document is frontmost -- which is how a mission could "verify" a note it
+    // never wrote, if another window happened to hold the same text.
+    let described: [String: Any]?
+    if windowID != 0 {
+        guard let win = axWindow(matching: windowID, application: application) else {
+            Emit.out(.target_not_found,
+                     "window \(windowID) is no longer open in \(application)")
+        }
+        let matches: ([String: Any]) -> Bool = { d in
+            if !role.isEmpty, (d["role"] as? String) != role { return false }
+            return true
+        }
+        let hits = findElements(in: win, matching: matches, maxDepth: 18)
+        if hits.count > 1 {
+            Emit.out(.target_ambiguous,
+                     "\(hits.count) \(role.isEmpty ? "elements" : role) in that window")
+        }
+        described = hits.first
+    } else {
+        guard let (_, d) = locate(keyword: keyword, application: application,
+                                  role: role, useTitle: true) else {
+            Emit.out(.target_not_found,
+                     "no \(role.isEmpty ? "element" : role) in \(application.isEmpty ? "the front application" : application) matches \(keyword)")
+        }
+        described = d
+    }
+    guard let described else {
         Emit.out(.target_not_found,
-                 "no \(role.isEmpty ? "element" : role) in \(application.isEmpty ? "the front application" : application) matches \(keyword)")
+                 "no \(role.isEmpty ? "element" : role) in window \(windowID) of \(application)")
     }
     Emit.out(.verified, "found one matching element", ["element": described])
 }
@@ -2068,7 +2120,14 @@ case "focus":
 case "inspect":
     opInspect(application: str("application"), maxDepth: int("depth", 6))
 case "read_element":
-    opReadElement(application: str("application"), keyword: str("keyword"), role: str("role"))
+    opReadElement(application: str("application"), keyword: str("keyword"),
+                  role: str("role"), windowID: int("window_id", 0))
+case "read_element_in_window":
+    guard int("window_id", 0) != 0 else {
+        failUsage("read_element_in_window needs window_id=")
+    }
+    opReadElement(application: str("application"), keyword: str("keyword"),
+                  role: str("role"), windowID: int("window_id", 0))
 case "press_element":
     opPressElement(application: str("application"), keyword: str("keyword"),
                    role: str("role"), expectation: expectation)

@@ -468,12 +468,25 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
             return None
         return lambda: observe_desktop_text(
             app, keyword, expected, role=role,
+            window_id=int(parsed.get("window_id") or 0),
             timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
     return None
 
 
+def _window_ids(application: str) -> list:
+    """Every open window id for an application, newest first is not guaranteed."""
+    try:
+        from ..desktop import executor
+
+        found = executor.windows(application)
+    except Exception:  # noqa: BLE001 - a broken observer is a failed check
+        return []
+    rows = found.get("windows") if isinstance(found, dict) else None
+    return [int(r.get("window_id") or 0) for r in (rows or []) if int(r.get("window_id") or 0)]
+
+
 def observe_desktop_text(application: str, keyword: str, expected: str, *,
-                         role: str = "",
+                         role: str = "", window_id: int = 0,
                          timeout: float = DEFAULT_TIMEOUT_S) -> "Observation":
     """Read an Accessibility element's own value and compare it with ``expected``.
 
@@ -482,6 +495,18 @@ def observe_desktop_text(application: str, keyword: str, expected: str, *,
     mission driven by it would report a verification it never made. This reads
     the value back and compares it with what the person asked for.
 
+    **Which document.** With a ``window_id`` the read is rooted at that window
+    and nowhere else; a window that is gone answers UNKNOWN rather than falling
+    back to another document. Without one, every open window of the application
+    is searched and the mission verifies only when **exactly one** holds the
+    expected text. Zero leaves it unverified, and more than one is ambiguous and
+    also unverified -- a check that cannot tell two documents apart must not
+    claim the one it was asked about.
+
+    Reading the frontmost document instead was the earlier behaviour, and it
+    would confirm a note the mission never wrote whenever another window
+    happened to contain the same words.
+
     The comparison is on the **observed** prefix: the executor caps a reported
     value at 300 characters, so a longer payload is compared against the same
     number of characters rather than failing on a truncation this side did not
@@ -489,22 +514,58 @@ def observe_desktop_text(application: str, keyword: str, expected: str, *,
     """
     try:
         from ..desktop import executor
-
-        found = executor.read_element(application, keyword, role=role)
-    except Exception as exc:  # noqa: BLE001 - a broken observer is a failed check
+    except Exception as exc:  # noqa: BLE001
         return Observation("unknown", f"observer error: {type(exc).__name__}: {exc}")
-    element = found.get("element") if isinstance(found, dict) else None
-    if not element:
+
+    def read(window: int) -> str:
+        try:
+            found = executor.read_element(application, keyword, role=role,
+                                          window_id=window)
+        except Exception:  # noqa: BLE001
+            return ""
+        element = found.get("element") if isinstance(found, dict) else None
+        return str((element or {}).get("value") or "")
+
+    # The executor reports at most the first VALUE_CAP characters of a value, so
+    # a note longer than that can only be confirmed on its prefix. Below the cap
+    # the comparison is exact -- and a *shorter* observation than the expected
+    # text is a mismatch, not a prefix match, which is what makes "different
+    # text" fail.
+    VALUE_CAP = 300
+    want = expected
+    truncated = len(expected) > VALUE_CAP
+
+    if window_id:
+        actual = read(window_id)
+        if not actual:
+            return Observation(
+                "unknown",
+                f"the intended document (window {window_id}) is no longer readable "
+                f"in {application}")
+        if (actual == want) or (truncated and actual == want[:VALUE_CAP]):
+            return Observation("verified", f"{application} holds exactly the requested text")
         return Observation(
-            "failed", f"{keyword or role!r} was not found in {application}")
-    actual = str(element.get("value") or "")
-    want = expected[:len(actual)] if len(actual) < len(expected) else expected
-    if actual == want:
+            "failed", f"{application} holds {actual[:80]!r}, not the requested text")
+
+    # No recorded window: verify against content, and only when it is unique.
+    matches, seen = [], 0
+    for wid in _window_ids(application):
+        seen += 1
+        actual = read(wid)
+        if actual and (actual == want or (truncated and actual == want[:VALUE_CAP])):
+            matches.append(wid)
+    if len(matches) == 1:
         return Observation(
-            "verified", f"{application} holds exactly the requested text")
+            "verified",
+            f"exactly one {application} window holds the requested text")
+    if len(matches) > 1:
+        return Observation(
+            "unknown",
+            f"{len(matches)} {application} windows hold that text, so the intended "
+            "one cannot be identified")
     return Observation(
         "failed",
-        f"{application} holds {actual[:80]!r}, not the requested text")
+        f"none of the {seen} {application} window(s) holds the requested text")
 
 
 def observe_desktop_element(application: str, keyword: str, *, role: str = "",

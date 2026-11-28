@@ -328,9 +328,18 @@ def inspect(application: str = "", *, depth: int = 6) -> Dict[str, Any]:
                 timeout=DEFAULT_TIMEOUT_S * 2)
 
 
-def read_element(application: str, keyword: str, *, role: str = "") -> Dict[str, Any]:
+def read_element(application: str, keyword: str, *, role: str = "",
+                 window_id: int = 0) -> Dict[str, Any]:
+    """Read one AX element, optionally rooted at a specific window.
+
+    A mission that created a document knows its ``window_id``; passing it here
+    checks *that* document rather than whichever one is frontmost. Without it a
+    role-only lookup would answer with any open document's text area, which is
+    how a mission could appear verified against a note it never wrote.
+    """
     return _run("read_element", [f"application={application}",
-                                 f"keyword={keyword}", f"role={role}"])
+                                 f"keyword={keyword}", f"role={role}",
+                                 f"window_id={int(window_id)}"])
 
 
 def press_element(application: str, keyword: str, *, role: str = "",
