@@ -8662,3 +8662,72 @@ a workaround.
 * Demonstration F (the same mission from the paired Android companion).
 * `8router`'s configured endpoint `127.0.0.1:20128` is not listening; LM Studio on
   1234 is the live provider.
+
+## 69. V29.2: local-model planning, reached but not yet trusted (2026-11-29)
+
+### What now works
+
+The local provider is genuinely reachable from the planner. Three separate
+obstacles had to be cleared, and only one of them was obvious:
+
+1. **`llm_enabled` was false.** `openai_compatible` requires a credential, so
+   `effective_key()` returned nothing and every sentence stayed on the rules
+   planner. `JARVIS_LLM_API_KEY` (any value; LM Studio ignores it) is what makes
+   the local endpoint count as configured.
+2. **The planning model was OpenAI's.** `route()` maps `planning` → the
+   `reasoning` role, whose model defaults to `o4-mini`. A local server that
+   serves only its own model names answered "model not found", the retry used the
+   same wrong name, and the planner reported `model_unavailable`. Setting
+   `JARVIS_LLM_REASONING_MODEL` (and `_FAST_MODEL`) to `mist-8b` fixes it.
+3. **The adapter sent a `response_format` this server rejects.** Measured:
+   `provider returned 400: 'response_format.type' must be 'json_schema' or
+   'text'`. The adapter sent `json_object` unconditionally, so every planning call
+   failed against a server that was up and answering. It now retries once without
+   the parameter, only for that specific rejection (commit `e4766fc`).
+
+With all three cleared, `mist-8b` returns a **validated** plan through the normal
+planner — not a raw text completion.
+
+### What it proposed, and why that is not acceptance
+
+Asked to put a reminder in a fresh TextEdit note, `mist-8b` produced:
+
+```
+schedule_task(name="Vantage Local Intelligence Reminder", schedule="daily",
+              action="create_note", params={title, content}, message="")
+```
+
+`schedule_task` is a real registered tool, so validation passed it. But the plan
+is wrong for the goal twice over: it schedules a recurring job the person did not
+ask for, and `action`/`params` are not parameters of that tool. The model is
+reachable and format-compliance is fixed; it is **not** yet a reliable planner for
+this class of goal.
+
+### The structural gap behind Demonstration D
+
+The live `/command` route never offered this sentence to the model. It matched
+`remember_fact` from the rules planner and answered:
+
+> "Got it. I will remember: saying my Vantage local intelligence is working…"
+
+The AI planner runs only when the rules report `not_understood`. That ordering is
+deliberate — it is why a greeting or a recognisable command never pays model
+latency — but it means a *plausible but wrong* rules match pre-empts the model
+entirely. Changing it changes behaviour for every sentence, so it is a decision
+for the owner rather than something to slip in here.
+
+### Also established
+
+* The model planner may propose only `READ`, `LOW` and `EXTERNAL` tools
+  (`PROPOSABLE_RISKS`). `desktop_set_element_value` and `desktop_shortcut` are
+  `DESTRUCTIVE`, so the model **cannot** author a note-writing plan at all — the
+  catalogue it is given does not contain them. That boundary is deliberate and was
+  not loosened.
+* Deterministic missions are unaffected: they run with no provider reachable.
+
+### Status of the campaign's demonstrations
+
+| Demonstration | Status |
+| --- | --- |
+| D — loosely phrased goal planned by the local model | **BLOCKED**: model reachable and format-fixed, but (a) the rules match pre-empts it and (b) it cannot propose the gated tools a note needs |
+| F — Android-origin multi-step mission | **NOT STARTED** this session |
