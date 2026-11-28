@@ -393,7 +393,14 @@ struct MissionControlView: View {
                     decision: approve ? "approve" : "deny", lease_id: leaseID),
                 as: APIModels.Mission.self)
             runNote = approve
-                ? "Allowed \(step.step_id). It runs when the mission runs."
+                // "It runs when the mission runs" was the whole of the advice,
+                // and after it the obvious next press was Run. But a note
+                // mission parks each destructive step separately, so Run
+                // executes the step that was just allowed and stops at the
+                // next one -- which is correct, and looks like a failure unless
+                // it is said in advance.
+                ? "Allowed \(step.step_id). Press Run to execute it; if a later "
+                  + "step comes up for approval, allow that one and run again."
                 : "Denied \(step.step_id); the mission is blocked."
             selected = updated
             await load()
@@ -477,16 +484,20 @@ struct MissionControlView: View {
         }
     }
 
-    /// The confirmation a parked step recorded, read from its detail line.
-    private func parkedConfirmation(_ mission: APIModels.Mission) -> String? {        for step in mission.steps ?? [] {
-            guard let detail = step.detail else { continue }
-            if let range = detail.range(of: "confirmation ") {
-                let rest = detail[range.upperBound...]
-                let id = rest.prefix { !$0.isWhitespace }
-                if !id.isEmpty && id != "unspecified" { return String(id) }
-            }
-        }
-        return nil
+    /// The confirmation the mission is waiting on, from the backend's answer.
+    ///
+    /// This used to scan step details for `"confirmation "` and take the first
+    /// hit. That reads correctly while the *first* step is the parked one, and
+    /// wrongly the moment an earlier step has already been approved and run: its
+    /// detail keeps a "approved by the operator; confirmation CONF-..." line, so
+    /// the scan returned a spent id. Mission-level Run then submitted an
+    /// approval the runner refused, and the mission went back to waiting while
+    /// the person looked at a button that had just "worked". The backend knows
+    /// which step is parked, so it says so (`parked_confirmation`) and this side
+    /// stops parsing English.
+    private func parkedConfirmation(_ mission: APIModels.Mission) -> String? {
+        guard let id = mission.parked_confirmation, !id.isEmpty else { return nil }
+        return id
     }
 
     /// The plan as the backend holds it: what has run, what has not, and what

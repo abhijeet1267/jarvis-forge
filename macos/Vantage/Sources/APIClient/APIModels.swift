@@ -1947,6 +1947,17 @@ extension APIModels {
         /// so a mission from an older backend still decodes.
         let plan_revision: Int?
 
+        /// The confirmation the mission is waiting on right now, if any.
+        ///
+        /// Computed by the backend from the parked step. The app used to find
+        /// this by scanning step details for "confirmation " and taking the
+        /// first, which returns a *spent* id once an earlier step has been
+        /// approved and run -- so a mission that parked on S2 and then on S3
+        /// resumed with S2's id, the runner refused it, and Run put the mission
+        /// back to waiting. Optional so a mission from an older backend still
+        /// decodes; empty means "nothing to approve".
+        let parked_confirmation: String?
+
         var id: String { mission_id }
 
         var revision: Int { plan_revision ?? 0 }

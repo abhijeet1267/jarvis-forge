@@ -821,7 +821,37 @@ def _audit():
 
 
 def _dump(mission) -> Dict[str, Any]:
-    return mission.to_dict()
+    payload = mission.to_dict()
+    payload["parked_confirmation"] = _parked_confirmation(mission)
+    return payload
+
+
+def _parked_confirmation(mission) -> str:
+    """The confirmation id the mission is currently waiting on, or "".
+
+    The id lives in the *detail string* of a parked step, and a client had to
+    parse English out of it to find one: the first step detail containing
+    "confirmation " wins, so a mission whose S2 had already been approved and
+    run handed back S2's spent id when S3 was the step actually waiting. The
+    mission-level Run then resumed with an id the runner refused, and the
+    person who had just pressed Allow watched the mission park again.
+
+    This is the backend's own answer because the backend is the side that knows
+    which step is parked. Read the *last* id-shaped token: a step that has run
+    keeps its confirmation in "approved by the operator; confirmation CONF-..."
+    and a later step that is actually waiting carries its own, later in the
+    list. The runner's own `_parked_confirmation` uses the same `CONF-` anchor.
+    """
+    import re as _re
+
+    found = ""
+    for step in getattr(mission, "steps", None) or []:
+        if str(getattr(step, "status", "") or "") != "pending":
+            continue
+        match = _re.search(r"CONF-[0-9A-Za-z]+", str(getattr(step, "detail", "") or ""))
+        if match:
+            found = match.group(0)
+    return found
 
 
 #: What a companion's receipt is allowed to contain, and nothing else.
