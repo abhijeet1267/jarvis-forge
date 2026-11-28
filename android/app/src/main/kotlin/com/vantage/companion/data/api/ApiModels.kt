@@ -140,6 +140,14 @@ data class CommandResponse(
     @SerialName("confirmation_id") val confirmationId: String? = null,
     @SerialName("blocked_reason") val blockedReason: String? = null,
     @SerialName("recovery_notes") val recoveryNotes: List<String> = emptyList(),
+    /**
+     * The mission this command became, when it became one.
+     *
+     * Without it the phone could raise a mission and then had no id to ask
+     * about, so it could never show that mission's progress or its verdict --
+     * the receipt endpoint existed and nothing on this side could reach it.
+     */
+    @SerialName("mission_id") val missionId: String? = null,
 ) {
     val confirmationRequired: Boolean get() = needsConfirmation == true
     val isBlocked: Boolean get() = decision == "BLOCK"

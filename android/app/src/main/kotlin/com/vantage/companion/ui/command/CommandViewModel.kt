@@ -22,6 +22,7 @@ data class CommandEntry(
     val verified: Boolean = false,
     val confirmationRequired: Boolean = false,
     val taskId: String? = null,
+    val missionId: String? = null,
 )
 
 enum class CommandRole { USER, ASSISTANT, ERROR }
@@ -34,6 +35,10 @@ class CommandViewModel(
 
     private val _history = MutableStateFlow<List<CommandEntry>>(emptyList())
     val history: StateFlow<List<CommandEntry>> = _history.asStateFlow()
+
+    /** The mission the last command became, so its receipt can be opened. */
+    private val _lastMissionId = MutableStateFlow<String?>(null)
+    val lastMissionId: StateFlow<String?> = _lastMissionId.asStateFlow()
 
     // ── AI Voice (same persisted preference as Settings) ──
     val voiceEnabled: StateFlow<Boolean> =
@@ -112,8 +117,12 @@ class CommandViewModel(
                     verified = response.hasVerifiedEffect,
                     confirmationRequired = response.confirmationRequired,
                     taskId = response.requestId,
+                    missionId = response.missionId,
                 )
                 _history.value = _history.value + entry
+                // The mission a command became, so the screen can offer its
+                // receipt. Null for an ordinary answer that never became one.
+                _lastMissionId.value = response.missionId
                 // Speak only a real assistant answer. The controller's policy
                 // rejects OFF, unavailable, blocked and confirmation-required
                 // replies, and dedupes on request id so a retry of the same

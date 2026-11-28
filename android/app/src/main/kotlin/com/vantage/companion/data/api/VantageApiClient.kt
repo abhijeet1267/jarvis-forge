@@ -1,6 +1,7 @@
 package com.vantage.companion.data.api
 
 import com.vantage.companion.data.local.SessionStore
+import com.vantage.companion.mission.MissionReceipt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.serializer
@@ -322,6 +323,16 @@ class VantageApiClient(
         )
 
     suspend fun sendCommand(cmd: CommandRequest): CommandResponse = post("/command", cmd)
+
+    /**
+     * One mission's receipt, as the backend projects it for a companion.
+     *
+     * Read-only on purpose: a companion may see the mission it raised finish,
+     * but running, cancelling or approving one is the operator's act, and the
+     * backend and gateway both refuse those verbs from this surface.
+     */
+    suspend fun fetchMission(missionId: String): MissionReceipt =
+        get("/missions/${java.net.URLEncoder.encode(missionId, "UTF-8")}")
 
     suspend fun fetchConfirmations(): List<Confirmation> {
         val result: List<Confirmation> = get("/confirmations")
