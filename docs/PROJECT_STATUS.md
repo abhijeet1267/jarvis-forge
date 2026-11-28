@@ -8602,3 +8602,63 @@ The Voice Operator's recognition → routing → confirmation → execution → 
 reply chain works and executes real Mac actions. What it cannot yet do is carry a
 *write* across multiple steps, because the safe planner refuses to compose gated
 actions and the model planner that would handle them has no provider to call.
+
+## 68. V29.1: a verified scratch-note mission (2026-11-29)
+
+The goal for this campaign was one sentence working through a typed mission:
+
+> "Open TextEdit, create a new temporary document, type Vantage mission verified,
+> and verify the text."
+
+### What was missing
+
+Four things, each found by running it rather than reading it:
+
+1. **The rules planner cannot compose a gated step.** It builds compound plans
+   only from `risk == 0`, confirmation-free actions, so "open X and then type Y"
+   ran step 1 and reported step 2 unhandled. That refusal is right — the inline
+   path has no approval boundary between actions — so the fix was not to loosen
+   it but to give the goal its own typed mission.
+2. **No typing intent.** `desktop_type_text` existed; nothing routed a sentence to
+   it.
+3. **No way to name a document's text area.** An empty `keyword` matched nothing,
+   so the write failed with `ok=False`. Naming it by `role="AXTextArea"` made the
+   same call return `verified=SUCCESS`.
+4. **No condition, so no verdict.** `conditions_for()` inspects a single action,
+   and a note's outcome belongs to no single action. The mission ran everything
+   and reported `executed-but-unverifiable`.
+
+### What was added
+
+* `jarvis/core/mission_goals.py` — recognises the scratch-note goal and emits a
+  typed action list plus the condition that proves it. It proposes; the mission
+  engine still applies the gate and per-step approval.
+* `Plan.conditions` — a plan may now carry what proves it, read by
+  `run_as_mission` ahead of the single-action inference.
+* A `desktop_text` condition kind and observer — reads an Accessibility element's
+  **value** and compares it with the expected text. Presence alone could not
+  verify a note: an empty document has a text area too.
+
+### Accepted, on an isolated profile (`JARVIS_HOME` in `/tmp`, ports 18865/18866)
+
+| Demonstration | Result |
+| --- | --- |
+| A — "Open Calculator" | ACCEPTED (existing route) |
+| B — typed note mission, steps run, **verdict `verified`** | ACCEPTED |
+| B — independent readback (AppleScript, not our observer) | `Vantage mission verified` — exact |
+| C — deny the write | ACCEPTED: S2 parked, denial left it pending, **text never written**, no dependent step ran |
+
+Approval is per step and bound to a confirmation id the runner matches against
+what the person was shown; passing that id to `/missions/{id}/run` is what resumes
+a parked step. Pre-approving through `/confirm` first makes the runner see a
+consumed id and blocks the mission — which is the engine working as designed, not
+a workaround.
+
+### Still open
+
+* Demonstration D (the same goal through a live local model) — a working provider
+  exists (LM Studio `mist-8b` with tool-calling, port 1234) but the AI planner has
+  not been wired to it in this campaign.
+* Demonstration F (the same mission from the paired Android companion).
+* `8router`'s configured endpoint `127.0.0.1:20128` is not listening; LM Studio on
+  1234 is the live provider.
