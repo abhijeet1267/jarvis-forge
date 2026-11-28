@@ -2745,7 +2745,8 @@
         "A third gap was found by test and fixed: a session bound to NO device forwarded a claimed id unchecked. It now refuses (403) rather than forward an identity no credential supports.",
         "Tests: tests/test_r93_device_identity.py (9 new) plus the updated gateway/actor-identity suites -> 122 passed, 1 skipped. Negative cases pinned: master token cannot assert, no-scope cannot assert, one companion cannot name another, a signature minted for one session does not authorise another, an unsigned header is discarded, a phone session cannot call itself native.",
         "Three pre-existing tests encoded the INSECURE contract and were updated to pin the secure one: a source-text grep asserting the raw header read, a proxy test forwarding an id for an unbound session, and a replay test that expected a phone to be able to name another device (that attack is now refused at the gateway, one step earlier than before).",
-        "Live confirmation: the phone's own command produced an audit row with surface=mobile and requested_by=phone_e7c8d8ec, both derived from the credential."
+        "Live confirmation: the phone's own command produced an audit row with surface=mobile and requested_by=phone_e7c8d8ec, both derived from the credential.",
+        "2026-11-28 VERIFICATION PASS. Against the checkout on port 8899, the original exploit (master token + X-Vantage-Device-Id: victim-phone) produced by=laptop_main surface=master. The INSTALLED bundle fa77f1c, which predates the fix, produced by=victim-phone surface=test for the identical request -- so the defect is real, the fix is real, and the fix is NOT deployed. Gateway proxy with a real session: own device -> 200 signed; another device -> 403 with the backend never reached; unbound session -> 403 likewise. Signature rejects a swapped device, a swapped session and a forged blob. pytest across the R9.3/preset/gateway/actor-identity/self-approval suites: 113 passed, 1 skipped, exit 0."
       ],
       "attempts": 1,
       "max_attempts": 3
@@ -2773,6 +2774,26 @@
         "  'Open TextEdit on my Mac' -> same.",
         "Ruled out by direct check: params (audit target is {\"app\":\"calculator\"}; iter_string_values yields only 'app' and 'calculator'), _path_guard (returns None for those params in source AND in the installed bundle), launch_target (returns the bare name 'Calculator'), stale bytecode (none), the model planner (llm_enabled=False, provider unconfigured).",
         "The live log shows the request created a mission with conditions=0 steps=1 and no action-level entry, which is the thread to pull next."
+      ],
+      "attempts": 1,
+      "max_attempts": 3
+    },
+    "R9.5-deploy-r93": {
+      "title": "Install a bundle that actually contains R9.3",
+      "status": "blocked",
+      "priority": 1,
+      "acceptance": [
+        "The running backend reports a source bundle containing _validated_device_id.",
+        "The installed bundle's provenance names a committed revision, not a dirty tree."
+      ],
+      "blockers": [
+        "Phase 17 forbids building a release candidate from a dirty tree, and the tree carries the owner's pre-existing uncommitted macos/Vantage/assemble_app.sh change. Needs the owner's decision on that file before a clean-tree build."
+      ],
+      "files": [
+        "macos/Vantage/assemble_app.sh"
+      ],
+      "evidence": [
+        "2026-11-28: grep over /Applications/Vantage.app/Contents/Resources returns 0 for _validated_device_id and 0 for sign_device_assertion; BUILD_PROVENANCE says revision=fa77f1c working_tree=dirty. The presets work IS present and was accepted on screen; R9.3 is not. The machine is currently running the vulnerable identity contract."
       ],
       "attempts": 1,
       "max_attempts": 3

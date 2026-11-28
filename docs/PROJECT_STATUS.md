@@ -7770,3 +7770,71 @@ policy → execution → audit → reply — is proven end to end for a read cap
 
 Cleanup: the campaign's emulator was stopped and only Vantage's own `adb reverse`
 rule removed. No unrelated emulator state or forwarding was touched.
+
+## 57. Verification of the R9.3 and preset work (2026-11-28)
+
+Re-ran the fixes against the code rather than against the earlier report. Two
+results matter more than the rest, and one is a correction to what §56 implied.
+
+### The fix works — measured both ways
+
+| Check | Installed bundle (`fa77f1c`, no R9.3) | Checkout (`7c9ea04`) |
+|---|---|---|
+| Master token + `X-Vantage-Device-Id: victim-phone` | `by=victim-phone surface=test` | `by=laptop_main surface=master` |
+| Master token + `source=native` | honours the body | `surface=master` |
+| Forged `X-Vantage-Device-Assertion` | n/a | discarded |
+| Valid gateway-signed assertion | n/a | `phone-A`, accepted |
+
+The left column is the original defect, reproduced live. The right column is the
+same request against this checkout: the claimed identity is discarded and the
+body-supplied surface is ignored.
+
+Gateway proxy, with a real session:
+
+| Case | Result |
+|---|---|
+| Session presents its own bound device | 200, forwarded with a signature |
+| Session names another device | **403, backend never reached** |
+| Unbound session names any device | **403, backend never reached** |
+
+Signature primitive: accepts the right (digest, device) pair; rejects a swapped
+device, a swapped session, and a forged blob.
+
+`swift build -c release` → Build complete. `DevicePermissionsCard` is wired into
+`DeviceDetail` and defined once.
+`pytest` across the R9.3, preset, gateway, actor-identity and self-approval
+suites → **113 passed, 1 skipped, exit 0**.
+
+### Preset transitions, live on the running backend
+
+| Step | Observed |
+|---|---|
+| Start | operator · 150 allowed / 40 ask first / 27 restricted |
+| Apply observer | written 195, `previous_preset` operator → 22 allowed |
+| Apply operator | written 27 → **exactly** the original 150/40/27 |
+| `write_file` under operator | `confirmation_required` — not left blocked |
+| `run_allowlisted_command` under operator | `restricted_by_preset` |
+
+The `write_file` line is the regression itself: the old code left it blocked
+after widening, and the effective state now matches the preset.
+
+### Correction: the fix is NOT deployed
+
+§56 could be read as though the machine were running R9.3. It is not. The
+installed bundle is `fa77f1c`; `_validated_device_id` and
+`sign_device_assertion` **do not exist** in
+`/Applications/Vantage.app/Contents/Resources`, and the running backend
+(pid 65604) answers `/health/identity` with that bundle as its source root.
+The presets work *is* in the bundle and was accepted on screen; the R9.3 work is
+not, and was verified only against this checkout. Any acceptance that matters
+for the shipped app therefore still requires a rebuild, reassembly and install.
+
+### Side effect from this verification, disclosed
+
+To prove the fix I sent one request to the **live** backend carrying the
+fabricated id `victim-phone`, which appended audit row `LOG-e82a646a9f5b`
+(`get_time`, `by=victim-phone surface=test`) to the real profile. That row is a
+true record of a probe I ran; it is not evidence of a real device. It was left
+in place because the ledger is hash-chained and deleting a row would break the
+chain — verified intact afterwards: **193 links, 0 mismatches**. A future reader
+should read that one row as test traffic.
