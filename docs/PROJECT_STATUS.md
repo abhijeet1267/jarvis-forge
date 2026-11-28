@@ -9051,3 +9051,42 @@ the whole round (`CGSSessionScreenIsLocked = true`), so every desktop step faile
 at the activation guard with "TextEdit is not frontmost (it is loginwindow)".
 That is the guard working, not a defect -- but it means the end-to-end GUI
 approval run still needs an unlocked desktop.
+
+## 74. V29.6 release closure: one candidate, and the one item it cannot claim (2026-11-29)
+
+The candidate in `build/artifacts/release-candidate/` is now internally
+consistent: one revision, both artifacts, digests that verify.
+
+| Artifact | Revision | Verification |
+|---|---|---|
+| `Vantage-0.2.0.dmg` | `a3cc2ba` | re-mounted: bundle carries `revision=a3cc2ba`, `codesign --verify --strict` ok, `com.jarvisforge.vantage` / `0.2.0` |
+| `Vantage-companion-0.2.0-release.apk` | `6add3d3` (= `4c41b85`; no Android edits since) | `apksigner verify` clean; driven on emulator-5554 through the release build's receipt |
+
+`shasum -a 256 -c SHA256SUMS.txt` reports OK for both. The Mac provenance stamp
+reads `working_tree=clean` and that is accurate as designed: `assemble_app.sh`
+tests `git status --porcelain --untracked-files=no`, because only tracked-file
+modifications can change what the script packages. The one untracked file
+(`docs/PROJECT_REPORT_2026-11-21.md`, not source) does not make the candidate
+dirty -- the stamp's own comment records the measurement that led to that rule.
+
+The DMG was rebuilt from the `a3cc2ba` bundle specifically so the shipped bytes
+and the stamped bundle agree. Rebuilding is not byte-reproducible, so the DMG is
+bound to its own digest in `SHA256SUMS.txt` rather than to the source-tree
+bundle that happened to be lying beside it.
+
+### Still open, and why
+
+The two-step approval flow **through the macOS GUI** remains unverified. Checked
+again at close: `vantage-desktop windows` reports `frontmost_application:
+loginwindow`, a `Display 1 Shield` window at layer 2147483646, and a
+`loginwindow` window at layer 2004 -- the screen is locked. The activation guard
+(`jarvis/tools/desktop_native.py:359-368`) refuses by design when the expected
+app is not frontmost, and that refusal is correct behaviour. The flow was
+exercised over the API instead (`MIS-cc286d905c90`) and the resume sequencing is
+covered by the mission, companion and phone suites re-run at close (509 passed,
+3 skipped, exit 0; `pytest tests/test_*mission*.py tests/test_*companion*.py
+tests/test_phone*.py -q -p no:cacheprovider`); what is unverified is the GUI
+rendering of the two dialogs and their buttons, not the logic behind them.
+
+Voice Operator acoustic acceptance is unchanged from §73: a measured negative,
+not a permission failure.
