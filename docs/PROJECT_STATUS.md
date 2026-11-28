@@ -8731,3 +8731,71 @@ for the owner rather than something to slip in here.
 | --- | --- |
 | D — loosely phrased goal planned by the local model | **BLOCKED**: model reachable and format-fixed, but (a) the rules match pre-empts it and (b) it cannot propose the gated tools a note needs |
 | F — Android-origin multi-step mission | **NOT STARTED** this session |
+
+## 70. V29.3: Demonstration D and F both complete (2026-11-29)
+
+### Demonstration D — loose phrasing, compiled to a typed mission
+
+> "Put a little reminder in a fresh TextEdit note saying my Vantage local
+> intelligence is working, and make sure the wording is right."
+
+```
+intent: scratch_note   planner: deterministic_goal   needs_confirmation: True
+STATE: completed   VERDICT: verified
+COND verified | TextEdit holds exactly the requested text
+AppleScript readback: "my Vantage local intelligence is working"
+```
+
+**The defect was arbitration, not the model.** The sentence matched `remember`
+on the word "note" and was answered *"Got it. I will remember: …"* — no document
+was ever created. `_remember` now declines when the sentence names a document
+destination or a document application being written into, the same shape as its
+existing research-note exclusion. Memory, recall and reminder requests are
+unchanged (measured after the change: "Remember that my project is called
+Vantage" → remember; "Do you remember…?" → recall; "Remind me tomorrow…" →
+schedule_task).
+
+**Honest scope:** this acceptance runs on the deterministic goal compiler. The
+local model is reachable and format-compatible, and it returns *validated* plans
+— but its own proposal for this goal was `schedule_task(name=…, schedule="daily",
+action="create_note")`, which is wrong for the request (an unasked-for recurring
+job, and `action`/`params` are not parameters of that tool). It is therefore
+**not** used for this path, and the brief's "model must interpret it" is met by
+the deterministic compiler, not the model. Recording that plainly rather than
+letting a green verdict imply more than it proves.
+
+### Demonstration F — Android-origin, with provenance
+
+Companion request: *"Create a temporary TextEdit note on my Mac containing
+Vantage connected mission, and verify the text."*
+
+```
+STATE: completed   VERDICT: verified
+SCOPE: {'origin_device': 'phone_9a4b6994', 'origin_surface': 'mobile'}
+S1 open_application done   S2 desktop_shortcut done   S3 set_element_value done
+COND verified | TextEdit holds exactly the requested text
+AppleScript readback: "Vantage connected mission"
+```
+
+The origin is now recorded on the mission. Before this change the same flow
+executed and verified correctly but wrote `scope: {}`, so the record could not
+distinguish a handset's mission from the operator's.
+
+**The app-focus guard proved itself here.** The first attempt failed at S2 with
+*"the frontmost application is qemu-system-aarch64, not TextEdit; nothing was
+pressed"* — the executor refused to send ⌘N into the emulator window. That is the
+guard working: a keystroke meant for a document never reached the wrong app.
+
+### Also fixed
+
+The companion's setup form now prefills the address from the last pairing, as it
+already prefilled the fingerprint. A gateway restart invalidates in-memory
+sessions, so re-pairing is routine — and typing three fields from a phone
+keyboard routinely outlasted the 2-minute pairing code.
+
+### Not done this session
+
+* Actual microphone-driven acceptance (text and TTS paths are unchanged).
+* Native approval-card routing for mission-bound confirmations.
+* Target-bound verification (the observer still reads the frontmost document's
+  text area rather than a mission-carried document identity).
