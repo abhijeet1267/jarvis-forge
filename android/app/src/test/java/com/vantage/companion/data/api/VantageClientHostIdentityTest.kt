@@ -154,6 +154,46 @@ class VantageClientHostIdentityTest {
         assertEquals("CMP_tok", server.takeRequest().getHeader("X-JARVIS-Token"))
     }
 
+    @Test
+    fun a_forbidden_request_keeps_the_pairing() = runTest {
+        // 403 means this request was refused, not that the session died. The
+        // backend uses it for an out-of-surface path, a same-origin requirement
+        // and more. Treating it as "revoked" and clearing everything deleted a
+        // working pairing over a single refused call -- measured 2026-11-28
+        // during an install, when the post-pairing /health probe was refused.
+        val store = store()
+        store.saveCertFingerprint(goodPin)
+        store.saveSession("CMP_tok", "phone")
+        val client = VantageApiClient(store)
+        server.enqueue(MockResponse().setResponseCode(403)
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"detail":"This phone is not allowed to reach /permissions."}"""))
+
+        val error = runCatching { client.fetchHealth() }.exceptionOrNull()
+
+        assertTrue("expected Forbidden, got $error", error is ApiException.Forbidden)
+        assertEquals("This phone is not allowed to reach /permissions.",
+            (error as ApiException.Forbidden).reason)
+        assertEquals("a refused request must not sign the phone out",
+            "CMP_tok", store.sessionToken())
+        assertEquals(goodPin, store.certFingerprint())
+    }
+
+    @Test
+    fun a_401_still_clears_the_session() = runTest {
+        // The control: 401 really does mean the credential is no longer accepted.
+        val store = store()
+        store.saveCertFingerprint(goodPin)
+        store.saveSession("CMP_tok", "phone")
+        val client = VantageApiClient(store)
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val error = runCatching { client.fetchHealth() }.exceptionOrNull()
+
+        assertTrue("expected Unauthorized, got $error", error is ApiException.Unauthorized)
+        assertEquals(null, store.sessionToken())
+    }
+
     private fun certificateFrom(resource: String): java.security.cert.X509Certificate {
         val stream = (javaClass.classLoader ?: error("no classloader"))
             .getResourceAsStream(resource)

@@ -186,6 +186,14 @@ class SetupViewModel(
             } catch (e: ApiException.TokenRevoked) {
                 _state.value = SetupUiState.Error("The pairing code was invalid, expired, or already used. Ask for a fresh one.")
                 store.signOut()
+            } catch (e: ApiException.Forbidden) {
+                // A 403 while pairing is the gateway refusing the code ("Invalid
+                // or expired pairing code"); on any other route it is a surface
+                // refusal. Either way the session is not dead, so this no longer
+                // clears the credential -- but during pairing there is nothing
+                // stored yet, so signOut() is harmless and keeps the form clean.
+                _state.value = SetupUiState.Error(e.reason)
+                store.signOut()
             } catch (e: ApiException.Transport) {
                 _state.value = SetupUiState.Error(
                     "Could not reach the laptop's gateway. Check that both devices are on the same " +

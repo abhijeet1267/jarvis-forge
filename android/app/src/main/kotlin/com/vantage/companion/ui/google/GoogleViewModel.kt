@@ -282,6 +282,7 @@ class GoogleViewModel(
         is ApiException.Transport -> "Could not reach the laptop. Check the connection and retry."
         is ApiException.Unauthorized -> "Session expired. Go to Settings to reconnect."
         is ApiException.TokenRevoked -> "This phone was signed out. Go to Settings to reconnect."
+        is ApiException.Forbidden -> e.reason
         is PinnedCertificateTrustManager.MismatchException ->
             "The laptop's certificate does not match. Re-pair from Settings."
         else -> e.message ?: fallback

@@ -243,12 +243,33 @@ class VantageApiClient(
         if (!response.isSuccessful) {
             when (response.code) {
                 401 -> {
+                    // 401 is the one code that means the credential itself is no
+                    // longer accepted, so the stored session is cleared.
                     sessionStore.clearAll()
                     throw ApiException.Unauthorized
                 }
                 403 -> {
-                    sessionStore.clearAll()
-                    throw ApiException.TokenRevoked
+                    // 403 means *this request* was refused, not that the session
+                    // is dead. The backend returns it for an out-of-surface path,
+                    // a same-origin requirement, a refused bootstrap, and more.
+                    //
+                    // It used to clearAll() here too. Measured 2026-11-28 while
+                    // installing a candidate: pairing completed, the client's own
+                    // post-pairing /health probe was refused 403 (an allowlist gap
+                    // since fixed), and the app discarded the session *and* the
+                    // fingerprint it had just stored -- so the screen the person
+                    // was looking at silently emptied itself. One refused request
+                    // must not destroy a working pairing.
+                    //
+                    // The message is carried through so the refusal is readable
+                    // rather than looking like a network failure.
+                    val detail = runCatching {
+                        json.parseToJsonElement(bodyString)
+                            .let { it as? kotlinx.serialization.json.JsonObject }
+                            ?.get("detail")?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+                            ?.content
+                    }.getOrNull()
+                    throw ApiException.Forbidden(detail ?: "That is not allowed from this device.")
                 }
                 else -> throw ApiException.BadStatus(response.code, bodyString)
             }
@@ -422,6 +443,14 @@ sealed class ApiException(message: String, cause: Throwable? = null) : Exception
     data class Decoding(val msg: String) : ApiException("Failed to parse response: $msg")
     data object Unauthorized : ApiException("Not authorized.")
     data object TokenRevoked : ApiException("Token revoked.")
+
+    /**
+     * The request was refused for this device, but the session is still valid.
+     *
+     * Distinct from [TokenRevoked]: a 403 names an action the surface may not
+     * take, not a credential that has died. The pairing must survive it.
+     */
+    data class Forbidden(val reason: String) : ApiException(reason)
 
     /**
      * The host's certificate cannot be verified, so no request may be sent.
