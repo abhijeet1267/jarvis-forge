@@ -59,6 +59,45 @@ log = get_logger("core.model_planner")
 #: planner still reaches those tiers on the phrasings it knows.
 PROPOSABLE_RISKS = (RiskLevel.READ, RiskLevel.LOW, RiskLevel.EXTERNAL)
 
+
+#: The parameter types a tool may declare, mapped to the check that accepts them.
+#:
+#: Deliberately small: these are the words the registry's own declarations use
+#: (`"string"`, `"list"`, ...), and a type outside this map is *not* a problem --
+#: an unknown declaration word means this check has no opinion, which is the
+#: honest answer for a vocabulary it was not written against.
+_PARAM_TYPES = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "list": lambda v: isinstance(v, (list, tuple)),
+    "array": lambda v: isinstance(v, (list, tuple)),
+    "object": lambda v: isinstance(v, dict),
+}
+
+
+def _type_problems(tool: str, params: Dict[str, Any],
+                   declared: Dict[str, str]) -> List[str]:
+    """Values whose type does not match the declaration, as readable problems.
+
+    A ``None`` value is left alone: "absent" is the required-parameter check's
+    business, and a caller that explicitly sends null is asking the handler for
+    its default rather than proposing a wrong type.
+    """
+    found: List[str] = []
+    for key, value in params.items():
+        expected = declared.get(key)
+        if expected is None or value is None:
+            continue
+        check = _PARAM_TYPES.get(str(expected).strip().lower())
+        if check is None or check(value):
+            continue
+        found.append(
+            f"parameter {key!r} of {tool!r} was declared a {expected} but was "
+            f"given a {type(value).__name__}")
+    return found
+
 #: How many actions one proposal may contain. A request that needs five steps
 #: is not something a single sentence reliably decomposes into, and a long
 #: chain of model-proposed actions is a chain where one wrong step is enough.
@@ -237,6 +276,19 @@ class ModelPlanner:
         params = {str(k): v for k, v in params.items()}
 
         problems = self.tools.validate_params(tool, params)
+        # `validate_params` checks that required names are present and that no
+        # unknown names are sent, but not that a value has the declared *type*.
+        # Measured: `schedule_task` declares `schedule` as a string, and
+        # `{"schedule": ["a","b"], "name": {"x":1}, ...}` validated clean. A
+        # wrong-typed value reaches the handler, which either crashes or coerces
+        # it into something nobody asked for -- so the model path checks types
+        # itself, from the same `spec.parameters` declaration the prompt was
+        # built from.
+        #
+        # Kept here rather than in the registry for the same reason the
+        # undeclared-key check above is: the rule planner's extractions are
+        # trusted and tightening the shared check would change its behaviour.
+        problems.extend(_type_problems(tool, params, spec.parameters))
         # `validate_params` only rejects an unexpected parameter when the tool
         # declares *some* parameters -- a tool with an empty declaration accepts
         # anything, which is the right shape for the rule planner (its
