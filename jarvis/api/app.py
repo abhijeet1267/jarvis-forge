@@ -1110,6 +1110,84 @@ async def companion_status(_: None = Protected) -> Dict[str, Any]:
     }
 
 
+@app.get("/clipboard/status")
+async def clipboard_status(_: None = Protected) -> Dict[str, Any]:
+    """Whether capture is on, and how many entries exist. Never any content."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    return get_clipboard_history().status()
+
+@app.post("/clipboard/enable")
+async def clipboard_enable(enabled: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
+    """Turn history capture on or off.
+
+    A decision the person makes explicitly. Nothing enables it on install, on
+    upgrade, or as a side effect of opening the screen.
+    """
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    history.set_enabled(bool(enabled))
+    if not enabled:
+        history.set_paused(False)
+    return history.status()
+
+@app.post("/clipboard/pause")
+async def clipboard_pause(paused: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
+    """Stop (or resume) capture without turning the feature off."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    history.set_paused(bool(paused))
+    return history.status()
+
+@app.get("/clipboard/items")
+async def clipboard_items(query: str = Query(""), kind: str = Query(""),
+                          limit: int = Query(50),
+                          _: None = Protected) -> List[Dict[str, Any]]:
+    """Recent entries, newest first. Deterministic search, no model call."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if not history.enabled():
+        # Reading a history that is off would hand back entries captured before
+        # it was turned off. Say the feature is off instead.
+        raise HTTPException(status_code=409,
+                            detail="Clipboard history is off. Enable it first.")
+    return [{"entry_id": e.entry_id, "kind": e.kind,
+             "created_at": e.created_at, "pinned": e.pinned,
+             "preview": e.preview(), "content": e.content}
+            for e in history.items(query=query, kind=kind, limit=max(1, min(limit, 200)))]
+
+@app.post("/clipboard/{entry_id}/pin")
+async def clipboard_pin(entry_id: int, pinned: bool = Query(True),
+                        _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if history.get(entry_id) is None:
+        raise HTTPException(status_code=404, detail="no such clipboard entry")
+    history.pin(entry_id, pinned)
+    return history.status()
+
+@app.delete("/clipboard/{entry_id}")
+async def clipboard_delete(entry_id: int, _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if not history.delete(entry_id):
+        raise HTTPException(status_code=404, detail="no such clipboard entry")
+    return history.status()
+
+@app.post("/clipboard/clear")
+async def clipboard_clear(keep_pinned: bool = Query(True),
+                          _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    removed = history.clear(keep_pinned=keep_pinned)
+    return {"removed": removed, **history.status()}
+
 @app.get("/diagnostics")
 async def diagnostics(sections: str = Query(""), _: None = Protected) -> Dict[str, Any]:
     """Vantage Doctor: does this actually work right now?

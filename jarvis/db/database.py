@@ -62,6 +62,24 @@ CREATE TABLE IF NOT EXISTS device_messages (
 CREATE INDEX IF NOT EXISTS idx_device_messages_pending
     ON device_messages (device_id, delivered_at);
 
+CREATE TABLE IF NOT EXISTS clipboard_items (
+    entry_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    content     TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'text',
+    created_at  REAL NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    source_app  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_clipboard_recent
+    ON clipboard_items (pinned DESC, created_at DESC);
+
+-- Capture is OFF unless this table says otherwise. Absence of the row is the
+-- default state, so a migration that does nothing leaves it off.
+CREATE TABLE IF NOT EXISTS clipboard_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS device_reports (
     device_id   TEXT PRIMARY KEY,
     report      TEXT NOT NULL DEFAULT '{}',  -- what the device said about itself
