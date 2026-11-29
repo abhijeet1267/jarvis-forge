@@ -1110,6 +1110,21 @@ async def companion_status(_: None = Protected) -> Dict[str, Any]:
     }
 
 
+@app.get("/diagnostics")
+async def diagnostics(sections: str = Query(""), _: None = Protected) -> Dict[str, Any]:
+    """Vantage Doctor: does this actually work right now?
+
+    Distinct from `/health`, which reports what is loaded. This runs probes and
+    says what was observed, using NOT_TESTED rather than PASS when nothing was.
+    `sections` narrows the run (comma-separated): system, desktop, voice,
+    models, devices.
+    """
+    from ..core.doctor import run_doctor
+
+    wanted = [s.strip() for s in sections.split(",") if s.strip()] or None
+    # Run off the event loop: several probes shell out or touch the filesystem.
+    return await asyncio.to_thread(run_doctor, get_core().settings, sections=wanted)
+
 @app.get("/health/identity")
 async def health_identity() -> Dict[str, Any]:
     """Who is answering, before any credential is checked.
