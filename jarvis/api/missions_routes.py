@@ -699,7 +699,8 @@ def build_router(require_auth) -> APIRouter:
             probe = SimpleNamespace(step_id="shadow", tool=tool, params=params)
             return real_gate(probe, SimpleNamespace(mission_id=session_id))
 
-        shadow = ShadowMission(guard=file_guard)
+        shadow = ShadowMission(guard=file_guard, registry=core.tools,
+                               verification_methods=_declared_verifications())
         report = shadow.run(
             [{"step_id": s.step_id, "title": s.title, "tool": s.tool,
               "params": dict(s.params or {})} for s in mission.steps],
@@ -1293,4 +1294,30 @@ def _verifiers_from(spec: Dict[str, Any]) -> Dict[str, Any]:
             Verifiers.always_unknown(
                 f"no verifier of kind {raw.get('kind')!r} exists, so this "
                 "condition was not checked", condition_id)
+    return out
+
+
+def _declared_verifications() -> Dict[str, str]:
+    """tool -> the verification method its own declaration names, if any.
+
+    A shadow that reports "declared verification: unknown" about a tool whose
+    declaration *does* name a check would understate what is known. The
+    declarations this build actually carries live on the legacy ``jarvis.agent``
+    tool registry (``ToolDefinition.verification_method``); they are read here
+    as data, mapped by tool name, and handed to ``ShadowMission``. A spec that
+    carries its own ``verification_method`` is read directly by the shadow, so
+    the two sources combine rather than override. Nothing is executed, and a
+    missing declaration stays absent, which the shadow reports as "unknown".
+    """
+    out: Dict[str, str] = {}
+    try:
+        from ..agent.tools import DEFAULT_REGISTRY
+
+        for definition in DEFAULT_REGISTRY.list_tools():
+            method = str(getattr(definition, "verification_method", "") or "")
+            name = str(getattr(definition, "tool_name", "") or "")
+            if name and method:
+                out[name] = method
+    except Exception:  # the legacy registry is optional; its absence is not fatal
+        pass
     return out
