@@ -68,7 +68,9 @@ PHONE_ALLOWED: frozenset = frozenset({
     "/emergency_stop",
     # The phone's side of the Mac-to-phone channel: drain its own queue and
     # acknowledge what it showed. Scoped by the session's own device id, so it
-    # cannot reach another device's messages. There is no enqueue route here --
+    # cannot reach another device's messages -- and the session must be
+    # *entitled* to that device's queue, which a re-pair claiming an existing
+    # identity is not (see `create_session`). There is no enqueue route here --
     # queuing is a Mac-surface act.
     "/companion/collect",
     "/companion/acknowledge",
@@ -81,6 +83,16 @@ PHONE_ALLOWED: frozenset = frozenset({
     "/google/tasks",
 })
 PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/", "/missions/")
+
+#: Paths that drain or acknowledge one device's private Mac-to-phone queue.
+#: Being bound to a device id is not, by itself, permission to reach them --
+#: see `may_bind_device` and `session_may_collect` for why the two are separate.
+OUTBOX_PATHS: frozenset = frozenset({"/companion/collect", "/companion/acknowledge"})
+
+#: How long an explicit owner re-trust (`POST /companion/re-trust`) allows a
+#: re-paired device to inherit its queue. Long enough to issue a code and pair
+#: the phone, short enough that it is one decision, not a standing permission.
+RETRUST_TTL_SECONDS = 10 * 60
 
 #: Mission sub-paths a companion may never reach, at this layer as well as the
 #: backend's. A mission is readable by the companion that raised it -- that is
@@ -110,7 +122,7 @@ def _mission_write(path: str) -> bool:
 # ---------------------------------------------------------------------------
 #: pairing_code -> (expires_at, surface)
 _pairing_codes: Dict[str, Tuple[float, str]] = {}
-#: session_token -> (expires_at, surface, client_info, device_id)
+#: session_token -> (expires_at, surface, client_info, device_id, can_act)
 #
 # The device id is kept because a session and a device are different facts and
 # the Mac has to be able to show both: "_no_ live session" is not the same as
@@ -118,7 +130,23 @@ _pairing_codes: Dict[str, Tuple[float, str]] = {}
 # "never paired". Without this field the backend could only guess a session
 # state from `last_seen`, which is evidence of past traffic, not of a live
 # credential.
-_sessions: Dict[str, Tuple[float, str, str, str]] = {}
+#
+# `can_act` is the separate permission, and it is what makes the device id a
+# routing label rather than a credential. Possession of a pairing code proves
+# the owner authorized *a* device to pair; it does not prove the client holding
+# the code is the physical phone that previously held this id's trust. A
+# session that merely claims an already-paired id is tracked (so the Mac can
+# see it, and so the one-live-session rule holds) but may not act as that
+# device and may not drain its queue. Only a pairing the gateway can tell is
+# the same physical phone -- a brand-new id, or an id whose owner explicitly
+# re-trusted its next pairing on the Mac -- gets `can_act = True`.
+_sessions: Dict[str, Tuple[float, str, str, str, bool]] = {}
+
+#: device_id -> monotonic deadline until which the next pairing of that id may
+#: bind to it. Set only by `POST /companion/re-trust`, which is loopback-only:
+#: the owner, on the Mac, saying "the next client to pair as this id is the
+#: same phone". One-shot; consumed by the pairing it authorizes.
+_retrust_windows: Dict[str, float] = {}
 
 SESSION_CAP = 500
 BOOTSTRAP_CAP = 20
@@ -154,6 +182,16 @@ def _capped_cleanup(store: Dict, cap: int) -> None:
         oldest = sorted(store.items(), key=lambda kv: kv[1][0])[:len(store) - cap]
         for k, _ in oldest:
             del store[k]
+
+
+def _capped_deadline_cleanup(store: Dict[str, float], cap: int = 500) -> None:
+    """Drop expired deadlines from a ``device_id -> deadline`` map, then trim."""
+    now = time.monotonic()
+    for key in [k for k, deadline in store.items() if now > deadline]:
+        del store[key]
+    if len(store) > cap:
+        for key in sorted(store, key=store.get)[:len(store) - cap]:
+            del store[key]
 
 
 def issue_pairing_code(surface: str = "phone") -> str:
@@ -192,25 +230,33 @@ def consume_pairing_code(code: str) -> Optional[str]:
 
 
 def create_session(surface: str, client: str = "unknown",
-                   device_id: str = "") -> str:
-    """Issue a gateway session token, bound to the device that redeemed it.
+                   device_id: str = "", *,
+                   can_act: Optional[bool] = None) -> str:
+    """Issue a gateway session token. ``device_id`` is a label, not a credential.
 
     A device id may hold only ONE live session at a time. Two sessions for the
     same id meant two clients could both collect that device's queued messages,
     because `collect` resolves the device from the session -- measured
     2026-11-29: two sessions created for one id, both live, both able to read
-    its outbox. The id is a label a caller supplies, so it cannot be the thing
-    that grants access to another client's queue.
+    its outbox.
 
     A re-pair therefore SUPERSEDES the previous session rather than sitting
-    beside it: the ordinary case is one phone reconnecting after a gateway
-    restart, and the previous credential is stale by definition. The trade is
-    deliberate -- someone who knows a device's id can force that device to
-    reconnect, but cannot read its messages. A denial of service on an
-    already-guessable label is a far smaller problem than disclosure.
+    beside it -- but only when the new binding is *entitled* (``can_act``).
+    A client that merely claims an already-paired id must not be able to log
+    the real phone out: the one-live-session rule exists so that two clients
+    cannot read one queue, and a session that may not read the queue at all
+    earns no such exclusivity. Its entry is still tracked (it is a live
+    credential, and the Mac may want to see it), but the legitimate device's
+    session and queue stay exactly as they were.
+
+    ``can_act=None`` means "the caller vouches for this binding" -- the
+    historical contract for direct callers. The redeem route always passes the
+    answer of `may_bind_device`, never the default, because its id comes from
+    an untrusted body.
     """
     _capped_cleanup(_sessions, SESSION_CAP)
-    if device_id:
+    entitled = True if can_act is None else bool(can_act)
+    if device_id and entitled:
         superseded = 0
         for existing_token, entry in list(_sessions.items()):
             if entry[3] == device_id:
@@ -222,12 +268,102 @@ def create_session(surface: str, client: str = "unknown",
                                    "superseded": superseded})
     token = new_id("CMP")
     expires = time.monotonic() + SESSION_TTL_SECONDS
-    _sessions[token] = (expires, surface, client, device_id)
+    _sessions[token] = (expires, surface, client, device_id, entitled)
     log.info("companion session created", extra_fields={
         "surface": surface, "ttl": SESSION_TTL_SECONDS,
-        "device_id": device_id or None,
+        "device_id": device_id or None, "can_act": entitled,
     })
     return token
+
+
+def _auth_state_fresh(device_id: str) -> Tuple[bool, Optional[str]]:
+    """``(readable, auth_state)`` for this device, read from the database.
+
+    Fresh, not cached: the backend writes revocations and pairings, and the
+    gateway's registry cache can predate either. ``auth_state`` is None when
+    there is no row (a brand-new device). ``readable`` is False when the
+    registry could not be read at all -- which every caller treats as "cannot
+    confirm trust", never as "trusted".
+    """
+    if not device_id:
+        return True, None
+    try:
+        from ..registry.devices import get_device_registry
+
+        row = get_device_registry().db.query(
+            "SELECT auth_state FROM devices WHERE device_id = ?", (device_id,)
+        )
+    except Exception as exc:  # noqa: BLE001 - unreadable is not a "yes"
+        log.warning("could not read a device's trust state",
+                    extra_fields={"device_id": device_id, "error": str(exc)})
+        return False, None
+    if not row:
+        return True, None
+    return True, str(row[0]["auth_state"] or "")
+
+
+def may_bind_device(device_id: str) -> bool:
+    """Whether a redeem that *claims* ``device_id`` may take over that identity.
+
+    A device id is derived from the handset (ANDROID_ID) and travels in a
+    request body -- it is observable and guessable, so it is a routing label,
+    never a credential. The only credential in a redeem is the pairing code, and
+    that proves the owner authorized *a* device to pair, not that this client is
+    the physical phone that held the id's trust before.
+
+    So: a brand-new id (no registry row, or a row that was never paired) binds
+    with full entitlement -- there is no prior identity to steal, and no queue
+    can exist for it. An id that is already paired or trusted binds only when
+    the owner has, on the Mac, explicitly re-trusted its *next* pairing
+    (`POST /companion/re-trust`, loopback-only). A revoked id never binds here;
+    the pairing route refuses it outright with `RevokedDeviceRefusal`.
+
+    Otherwise the redeem still gets a session -- the ordinary reconnect after a
+    gateway restart must keep working, and refusing outright would break it --
+    but that session may not act as the device, cannot drain its queue, and
+    cannot sign a device assertion.
+
+    The trade is deliberate and asymmetric: the gateway cannot tell an impostor
+    who knows an id from the real phone in the same ordinary re-pair flow, so it
+    favours not disclosing queued private data. The cost is that a legitimate
+    phone reconnecting after a gateway restart does not collect its queue until
+    the owner re-trusts it once; refusing to disclose is recoverable,
+    disclosing is not.
+    """
+    if not device_id:
+        return True
+    _capped_deadline_cleanup(_retrust_windows)
+    if device_id in _retrust_windows:
+        # One-shot: the owner authorized exactly one pairing, and this is it.
+        del _retrust_windows[device_id]
+        log.info("companion device re-trusted by its owner",
+                 extra_fields={"device_id": device_id})
+        return True
+    _readable, state = _auth_state_fresh(device_id)
+    if not _readable:
+        # Trust that cannot be confirmed is not trust. The session is still
+        # minted (the caller decides whether to refuse), but it may not act as
+        # the device and may not drain its queue.
+        return False
+    # None: no row (brand new). Nothing can have been queued for an id no
+    # pairing has ever registered, so it is safe to bind.
+    return state is None or state not in ("paired", "trusted", "revoked")
+
+
+def grant_re_trust(device_id: str, ttl: float = RETRUST_TTL_SECONDS) -> float:
+    """Let the next pairing claiming ``device_id`` bind to it. Returns seconds.
+
+    The owner's explicit act, made on the Mac (the route is loopback-only):
+    "this next client pairing as my phone is my phone." It authorizes one
+    redeem, not a standing ability, so possession of the id alone still buys
+    nothing after it is consumed or the window closes.
+    """
+    _capped_deadline_cleanup(_retrust_windows)
+    deadline = time.monotonic() + max(1.0, float(ttl))
+    _retrust_windows[device_id] = deadline
+    log.info("companion re-trust granted",
+             extra_fields={"device_id": device_id, "ttl": int(deadline - time.monotonic())})
+    return max(0.0, deadline - time.monotonic())
 
 
 def device_has_session(device_id: str) -> Optional[int]:
@@ -235,7 +371,10 @@ def device_has_session(device_id: str) -> Optional[int]:
 
     Several sessions can be open for one device (a phone that pairs, signs out
     and pairs again), so the longest-lived one is the answer: the device is not
-    signed out while any of its sessions is still valid.
+    signed out while any of its sessions is still valid. A session that claimed
+    the id without proving it is the same phone (`can_act` false) is not a
+    session *for* this device and does not count -- the Devices screen must not
+    say a phone is signed in because an impostor holding its label is.
 
     This reads the gateway's own credential store. It is only meaningful inside
     the gateway process -- the backend keeps sessions in a different store and
@@ -246,8 +385,8 @@ def device_has_session(device_id: str) -> Optional[int]:
     _capped_cleanup(_sessions, SESSION_CAP)
     now = time.monotonic()
     remaining: list = []
-    for expires, _surface, _client, bound in _sessions.values():
-        if bound and bound == device_id and expires > now:
+    for expires, _surface, _client, bound, can_act in _sessions.values():
+        if bound and bound == device_id and can_act and expires > now:
             remaining.append(expires - now)
     if not remaining:
         return None
@@ -395,6 +534,30 @@ def _device_is_still_trusted(device_id: str) -> bool:
     return str(row[0]["auth_state"] or "") in ("paired", "trusted")
 
 
+def validated_binding(token: str) -> Tuple[str, bool]:
+    """``(surface, can_act)`` for a live, trusted session, or ``("", False)``.
+
+    This is `validate_session` plus the one extra fact the proxy needs: whether
+    the session is entitled to *act as* the device it is labelled with. A
+    session that merely claimed an existing id is not, and must not reach the
+    outbox or sign a device assertion.
+    """
+    _capped_cleanup(_sessions, SESSION_CAP)
+    entry = _sessions.get(token)
+    if entry is None:
+        return "", False
+    expires, surface, _client, device, can_act = entry
+    if time.monotonic() > expires:
+        del _sessions[token]
+        return "", False
+    if device and not _device_is_still_trusted(device):
+        del _sessions[token]
+        log.info("companion session ended: device no longer trusted",
+                 extra_fields={"device_id": device})
+        return "", False
+    return surface, can_act
+
+
 def validate_session(token: str) -> Optional[str]:
     """Check a gateway session token. Returns surface or None.
 
@@ -404,23 +567,8 @@ def validate_session(token: str) -> Optional[str]:
     now loses its session on the next request, and the entry is dropped so the
     check is paid once rather than on every call.
     """
-    _capped_cleanup(_sessions, SESSION_CAP)
-    entry = _sessions.get(token)
-    if entry is None:
-        return None
-    expires, surface, _client, device = entry
-    if time.monotonic() > expires:
-        del _sessions[token]
-        return None
-    # An unbound session proves nothing about a device, so there is nothing to
-    # re-check; a bound one must still be trusted. Dropping the entry on failure
-    # means the device must pair again rather than retry forever.
-    if device and not _device_is_still_trusted(device):
-        del _sessions[token]
-        log.info("companion session ended: device no longer trusted",
-                 extra_fields={"device_id": device})
-        return None
-    return surface
+    surface, _can_act = validated_binding(token)
+    return surface or None
 
 
 def revoke_session(token: str) -> bool:
@@ -437,10 +585,29 @@ def _bound_device(token: str) -> str:
     entry = _sessions.get(token)
     if not entry:
         return ""
-    expires, _surface, _client, bound = entry
+    expires, _surface, _client, bound, _can_act = entry
     if expires <= time.monotonic():
         return ""
     return bound or ""
+
+
+def session_may_collect(token: str) -> bool:
+    """Whether this session may drain the queue of the device it is labelled with.
+
+    Only a session whose binding the gateway could confirm is the same physical
+    phone as before may see that queue. A redeem that merely claimed an
+    existing, already-paired id does not -- `can_act` is False for it -- because
+    possessing the id (a guessable ANDROID_ID derived label sent in a request
+    body) is not possession of the phone.
+    """
+    _capped_cleanup(_sessions, SESSION_CAP)
+    entry = _sessions.get(token)
+    if not entry:
+        return False
+    expires, _surface, _client, bound, can_act = entry
+    if expires <= time.monotonic() or not bound:
+        return False
+    return bool(can_act)
 
 
 #: Header carrying the gateway's signed statement that "this device id belongs
@@ -549,13 +716,14 @@ def device_bound_to_session(session_digest: str, device_id: str) -> bool:
     Only meaningful *inside the gateway process*; the backend cannot call it,
     because it keeps a separate session store. The backend therefore checks the
     signed assertion instead. This function exists for the gateway's own use and
-    for tests.
+    for tests. Only an entitled binding counts -- a session that merely claimed
+    the id is not bound to the device in the sense any caller means.
     """
     if not session_digest or not device_id:
         return False
     now = time.monotonic()
-    for token, (expires, _surface, _client, bound) in list(_sessions.items()):
-        if expires <= now or not bound or bound != device_id:
+    for token, (expires, _surface, _client, bound, can_act) in list(_sessions.items()):
+        if expires <= now or not bound or not can_act or bound != device_id:
             continue
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
         if hmac.compare_digest(digest, session_digest):
@@ -610,6 +778,61 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             "companion_port": s.companion_port,
         }
 
+    # -- Loopback-only: authorize the next pairing of an existing id -------
+    # A re-pair claiming an already-paired id does not silently inherit that
+    # device's trust and queue (see `may_bind_device`). The ordinary recovery
+    # path -- one phone reconnecting after a gateway restart -- is the same
+    # code path as an impostor knowing the id, and the gateway cannot tell them
+    # apart. So the owner, on the Mac, says "the next pairing as this id is my
+    # phone"; that authorizes exactly one redeem, and nothing more. Loopback
+    # only, for the same reason code issuance is: it is the owner's own act,
+    # and a remote peer must never be able to grant it to itself.
+    @app.post("/companion/re-trust")
+    async def re_trust(request: Request):
+        peer = request.client.host if request.client else ""
+        if not _is_local_peer(peer):
+            raise HTTPException(
+                status_code=403,
+                detail="Re-trusting a device may only be done from the Mac itself.",
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Expected JSON body")
+        device_id = (str(body.get("device_id") or "").strip()
+                     if isinstance(body, dict) else "")
+        if not device_id:
+            raise HTTPException(status_code=400, detail="Missing 'device_id' field")
+        try:
+            from ..registry.devices import get_device_registry
+
+            row = get_device_registry().db.query(
+                "SELECT auth_state FROM devices WHERE device_id = ?", (device_id,)
+            )
+        except Exception as exc:  # noqa: BLE001 - cannot confirm, cannot grant
+            raise HTTPException(status_code=503,
+                                detail=f"the device registry is unreadable: {exc}")
+        if not row:
+            raise HTTPException(status_code=404,
+                                detail=f"no device {device_id!r} is registered")
+        if str(row[0]["auth_state"] or "") == "revoked":
+            # Re-trust must not become the revocation bypass the pairing route
+            # refuses. Restoring a revoked device is a separate owner decision
+            # with its own explicit path; this one is not it.
+            raise HTTPException(
+                status_code=409,
+                detail=(f"device {device_id!r} is revoked; re-trust does not "
+                        "restore a revocation."))
+        seconds = grant_re_trust(device_id)
+        return {
+            "device_id": device_id,
+            "re_trusted": True,
+            "expires_in_seconds": int(seconds),
+            "note": ("The next pairing claiming this device id may act as it and "
+                     "drain its queue. One pairing only; the window closes when "
+                     "it is used or after the stated seconds."),
+        }
+
     # -- Public: redeem pairing code for session token (Android calls this)
     @app.post("/companion/pairing-redeem")
     async def redeem_code(request: Request):
@@ -637,9 +860,46 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             device_id = str(body.get("device_id") or "").strip()
             device_name = str(body.get("device_name") or "").strip()
 
-        token = create_session(surface, client, device_id)
+        # The id is a label the client chose; it is not proof this client is the
+        # phone that label belonged to. Settle the entitlement BEFORE minting
+        # the session and registering the device: a claim on an already-paired
+        # id that the owner has not re-trusted gets a session (the ordinary
+        # reconnect must not break) but no entitlement, so `collect` and the
+        # device assertion refuse it and it cannot read that queue.
+        #
+        # Order matters: `may_bind_device` consults the registry, so it must run
+        # before `_register_device` turns (or keeps) the id "paired".
+        may_act = may_bind_device(device_id) if device_id else True
 
+        # A revocation written by the backend after this process started lives
+        # in the shared table, not in this process's registry cache, so
+        # `_register_device` alone can miss it and re-pair a revoked device.
+        # The fresh row is authoritative; the refusal is the same one
+        # `_register_device` raises. Checked before the session is minted so a
+        # refused pairing leaves nothing behind -- not even a superseded
+        # binding for the real phone.
         if device_id:
+            readable, state = _auth_state_fresh(device_id)
+            if not readable:
+                raise HTTPException(
+                    status_code=503,
+                    detail=("the device registry is unreadable, so this pairing "
+                            "cannot be checked against it; try again"),
+                )
+            if state == "revoked":
+                log.info("companion refused to re-pair a revoked device",
+                         extra_fields={"device_id": device_id})
+                raise HTTPException(status_code=403,
+                                    detail=str(RevokedDeviceRefusal(device_id)))
+
+        token = create_session(surface, client, device_id, can_act=may_act)
+
+        # Only an entitled pairing writes into the device's registry row. An
+        # unentitled claim may not touch the real phone's record -- refreshing
+        # its last_seen or overwriting its name would let anyone who knows the
+        # id falsify "when did we last hear from it". (A brand-new id is always
+        # entitled, so a device that needs registering reaches here.)
+        if device_id and may_act:
             try:
                 _register_device(device_id, device_name, client)
             except RevokedDeviceRefusal as exc:
@@ -649,10 +909,19 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
                 revoke_session(token)
                 raise HTTPException(status_code=403, detail=str(exc))
 
+        if device_id and not may_act:
+            log.info("companion session cannot act as the device it claimed",
+                     extra_fields={"device_id": device_id})
+
         return {
             "session_token": token,
             "surface": surface,
             "expires_in": SESSION_TTL_SECONDS,
+            # The phone is told, in the redeem response, whether this pairing
+            # may act as the claimed device -- so its UI can offer the
+            # owner-side re-trust instead of showing a queue that will never
+            # arrive.
+            "device_bound": bool(device_id) and may_act,
         }
 
     # -- Loopback-only: which devices hold a live session right now --------
@@ -673,8 +942,10 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             )
         now = time.monotonic()
         out: Dict[str, int] = {}
-        for expires, _surface, _client, bound in list(_sessions.values()):
-            if not bound or expires <= now:
+        for expires, _surface, _client, bound, can_act in list(_sessions.values()):
+            # A session that claimed the id without proving it is the same
+            # phone is not this device being signed in.
+            if not bound or not can_act or expires <= now:
                 continue
             left = int(expires - now)
             if out.get(bound, -1) < left:
@@ -707,8 +978,8 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         session_token = request.headers.get("X-JARVIS-Token", "")
         if not session_token:
             raise HTTPException(status_code=401, detail="Missing X-JARVIS-Token header")
-        surface = validate_session(session_token)
-        if surface is None:
+        surface, can_act = validated_binding(session_token)
+        if not surface:
             raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
         # 2. Reject non-phone paths BEFORE they reach the main backend
@@ -717,6 +988,22 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(
                 status_code=403,
                 detail=f"Path not available to companion devices: {clean_path}",
+            )
+
+        # 2b. The queue and device standing are for the device itself, and a
+        # session that only *claimed* an already-paired id is not entitled to
+        # them (see `may_bind_device`). Refused here, before the master-token
+        # forward, so the private rows are never read for it.
+        if clean_path in OUTBOX_PATHS and not can_act:
+            log.info("gateway refused the outbox to a session that claimed an "
+                     "already-paired identity",
+                     extra_fields={"path": clean_path,
+                                   "session_bound": _bound_device(session_token) or "<unbound>"})
+            raise HTTPException(
+                status_code=403,
+                detail=("This session claimed an existing device id without the "
+                        "owner re-trusting it. It cannot read that device's "
+                        "messages. Re-trust the device on the Mac and pair again."),
             )
 
         # 3. Forward to main backend with the MASTER API TOKEN
@@ -756,11 +1043,17 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # the *bound* id is what gets forwarded.
         bound = _bound_device(session_token)
         claimed = (request.headers.get("X-Vantage-Device-Id") or "").strip()
-        # A session proves identity only for the device it redeemed its code as.
-        # If it is bound to nothing, it can vouch for nothing: a claimed id is
-        # refused rather than forwarded, because forwarding it would assert an
-        # identity no credential supports. (Found by test: the unbound case was
-        # passing the header straight through.)
+        # A session proves identity only for the device it redeemed its code as,
+        # and only when that binding is *entitled* (the same phone, not merely
+        # someone who knows its id). A claimed id that does not agree with the
+        # binding is refused -- forwarding it would assert an identity no
+        # credential supports. An *unentitled* session that agrees with its own
+        # binding is not refused outright: the Android client sends its device
+        # header on every request, and a reconnect after a gateway restart must
+        # still reach /health and the rest of the surface. It simply forwards
+        # no identity, so the backend has nothing to aim a device action at;
+        # the outbox itself is refused above. (Found by test: the unbound case
+        # was passing the header straight through.)
         if claimed and claimed != bound:
             log.info("gateway refused a device id the session does not own",
                      extra_fields={"session_bound": bound or "<unbound>"})
@@ -768,7 +1061,7 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
                 status_code=403,
                 detail="This session is not bound to the claimed device.",
             )
-        forwarded_device = bound
+        forwarded_device = bound if (bound and can_act) else ""
         session_digest = hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:32]
         if forwarded_device:
             headers["X-Vantage-Device-Id"] = forwarded_device
