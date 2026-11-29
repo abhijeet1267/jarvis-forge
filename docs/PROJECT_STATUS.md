@@ -9592,3 +9592,32 @@ write paths), the workflow recorder, and file undo. All implemented and wired.
 Working-tree clean, production untouched on `8e8108a`. Not yet done:
 clipboard workspace, native Doctor acceptance in a running candidate, native
 voice acceptance, and the V32 candidate build.
+
+## 84. V32 candidate built and verified (2026-11-29)
+
+`build/artifacts/release-candidate/`, source `3b5e5ac`, clean at stamp time.
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `1c1f2d08dfd3c9499c8cd8c52fce282cef4dceecfce1cb60d3eb5966d1a63124` |
+| `Vantage-companion-0.2.0-release.apk` | `4b0beef6a9f7bd0fde59d62d4d66c1aac67c1ccf3543416ed057a8d3e6dae9d5` |
+
+DMG and bundle byte-identical (`7ad14f1b…`), all five changes present in the
+shipped source, signature verified.
+
+**Not installed.** Production remains `8e8108a`.
+
+### Honest state of the round
+
+Five commits: two device-authority holes closed, one model-behaviour gap
+closed, clipboard history built backend-to-UI. Verified against a live backend
+where the change was behavioural (revocation, delivery, clipboard API) and by
+test where it was internal (model correction, preview boundary).
+
+Three P0 areas in the brief were **already implemented** and were verified
+rather than rebuilt: the shadow dry-run, the workflow recorder, and file undo.
+The audit's judgement held — rebuilding them would have been a regression.
+
+Not done: native Doctor/Clipboard acceptance in a running app, native voice
+through the app's TCC identity, a clipboard capture daemon (the store and API
+are complete; nothing polls the pasteboard yet), and physical USB.
