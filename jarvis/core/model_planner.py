@@ -205,11 +205,47 @@ class ModelPlanner:
                 reply_kind="model_unavailable",
             )
 
-        try:
-            payload = self._parse(raw)
-        except ModelProposalError as exc:
-            log.info("model proposal rejected", extra_fields={"reason": str(exc)})
-            return self._no_action(str(exc), reply_kind="not_understood")
+        payload, problem = self._usable(raw)
+
+        # ONE bounded correction, then stop.
+        #
+        # Before this, an unusable answer ended the turn: the person asked for
+        # something, the model produced malformed JSON or a proposal with no
+        # usable tool, and Vantage replied "I did not understand" without ever
+        # asking the model to fix it. One retry that states the specific problem
+        # is cheap and usually sufficient.
+        #
+        # Deliberately NOT more than one: repeated re-asking burns latency and
+        # tokens, and a model that cannot correct itself once will not on the
+        # fourth attempt. Deliberately NOT an escalation to another model: a
+        # malformed answer is not evidence that a stronger model would respect
+        # policy differently, and letting an invalid response become a route
+        # change is exactly the bypass this must not create.
+        #
+        # The correction never skips the gates: the retry produces a proposal
+        # that goes through the same validation and the same permission engine
+        # as the first, and a policy refusal is never retried (see `_usable`).
+        if problem is not None and self._corrects:
+            log.info("model proposal unusable, asking once for a correction",
+                     extra_fields={"reason": problem})
+            corrected = await complete_json(
+                _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue,
+                text + "\n\nYour previous answer could not be used: " + problem
+                     + "\nReply with ONE JSON object only, using a tool name and "
+                       "parameters from the list above.",
+                task_type="planning",
+                timeout=timeout,
+            )
+            if corrected is None:
+                return self._no_action(
+                    "I could not make a usable plan for that.",
+                    reply_kind="not_understood",
+                )
+            payload, problem = self._usable(corrected)
+
+        if problem is not None:
+            log.info("model proposal rejected", extra_fields={"reason": problem})
+            return self._no_action(problem, reply_kind="not_understood")
 
         kind = str(payload.get("kind") or "").strip().lower()
 
@@ -341,6 +377,44 @@ class ModelPlanner:
         plan = Plan(goal="", intent="model", planner="llm", reply_kind=reply_kind)
         plan.direct_reply = reply
         return plan
+
+
+    #: Whether an unusable answer is worth one correction attempt. A subclass or
+    #: a test can turn this off; the default is to try once.
+    _corrects = True
+
+    def _usable(self, raw: Any) -> tuple:
+        """Read the answer and say whether it is a proposal this build can use.
+
+        Returns ``(payload, None)`` when usable, else ``({}, reason)``. Two
+        shapes of unusable answer are treated the same, because to the person
+        they are the same failure:
+
+        * JSON that could not be read at all;
+        * a well-formed object that names no tool this build has, or an
+          unsupported kind.
+
+        A POLICY REFUSAL IS NOT UNUSABLE. If the model proposed a tool at a
+        risk tier this planner will not run, that is the system working, and
+        re-asking would be pushing the model to have another go at something
+        already declined. So that path returns a usable payload and the refusal
+        is applied downstream, untouched.
+        """
+        try:
+            payload = self._parse(raw)
+        except ModelProposalError as exc:
+            return {}, str(exc)
+
+        kind = str(payload.get("kind") or "").strip().lower()
+        if kind == "action":
+            tool = str(payload.get("tool") or "").strip()
+            if not tool:
+                return {}, "the proposal did not name a tool"
+            if self.tools.get(tool) is None:
+                return {}, f"there is no tool called {tool!r} in this build"
+        elif kind not in ("answer", "clarify", "action"):
+            return {}, f"the kind {kind!r} is not one I understand"
+        return payload, None
 
     @staticmethod
     def _parse(raw: Any) -> Dict[str, Any]:
