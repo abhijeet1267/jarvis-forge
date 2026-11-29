@@ -4211,6 +4211,77 @@ def _request_pairing_code_from_gateway(settings) -> str:
         return ""
 
 
+@app.post("/devices/{device_id}/re-trust")
+async def device_re_trust(device_id: str, _: None = Protected) -> Dict[str, Any]:
+    """Let an already-paired device reclaim its own identity on its NEXT pairing.
+
+    The gateway refuses to hand an already-paired id's queue to a client that
+    merely presents that id, because a pairing code proves the owner authorised
+    *a* device to pair, not that this client is the phone that id belonged to.
+    The cost of that rule is that a legitimate phone reconnecting after a data
+    wipe cannot recover its queue on its own.
+
+    This is the owner's side of that trade: an explicit act, on the Mac, that
+    permits the next pairing for this device to be entitled. It is a narrow,
+    one-pairing, time-boxed grant rather than a permanent widening -- and it is
+    deliberately NOT reachable from the phone surface, since a device may not
+    vouch for itself.
+
+    Refused for a revoked device: re-trusting is for resuming a device the
+    owner still trusts, not for undoing a revocation.
+    """
+    import ssl
+
+    import httpx
+
+    from ..companion.cert import cert_path, ensure
+
+    registry = get_core().devices
+    registry.refresh()
+    device = registry.get(device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id!r}")
+    if str(getattr(device, "auth_state", "")) == "revoked":
+        raise HTTPException(
+            status_code=409,
+            detail=(f"{device_id} was revoked. Re-trusting resumes a device you "
+                    "still trust; it does not undo a revocation."))
+
+    settings = get_core().settings
+    try:
+        ensure(settings)
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(str(cert_path(settings)))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503,
+                            detail=f"the companion gateway certificate is unavailable: {exc}")
+
+    url = f"https://127.0.0.1:{settings.companion_port}/companion/re-trust"
+    try:
+        with httpx.Client(timeout=10.0, verify=context) as client:
+            response = client.post(url, json={"device_id": device_id})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503,
+                            detail=f"the companion gateway did not answer: {type(exc).__name__}")
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code,
+                            detail="the companion gateway refused the re-trust")
+
+    payload: Dict[str, Any] = {}
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001
+        payload = {}
+    get_core().audit.record(
+        intent="device.re-trust", tool="re_trust_device", target=device_id,
+        risk="medium", confirmation=True, result="granted",
+        detail={"expires_in": payload.get("expires_in")})
+    return {"ok": True, "device_id": device_id,
+            "expires_in": payload.get("expires_in"),
+            "note": "The device may reclaim its identity on its next pairing."}
+
 @app.post("/devices/pair/request")
 async def pair_request(body: PairRequestBody) -> Dict[str, Any]:
     """A device asks to pair.

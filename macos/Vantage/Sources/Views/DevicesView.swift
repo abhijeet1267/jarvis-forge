@@ -557,6 +557,9 @@ private struct DeviceDetail: View {
     @State private var activity: [APIModels.AuditRecord] = []
     @State private var policy: [APIModels.PermissionRow] = []
     @State private var showRevokeConfirm = false
+    /// Result of the last re-trust request, or nil before one.
+    @State private var reTrustNote: String?
+    @State private var isReTrusting = false
     @State private var errorMessage: String?
     @State private var isBusy = false
     // Composer for the Mac-to-phone message channel.
@@ -807,6 +810,38 @@ private struct DeviceDetail: View {
             }
 
             SectionHeader("Danger Zone")
+            // Reclaiming an identity is the owner's side of a deliberate trade:
+            // the gateway will not hand an already-paired id's queue to a client
+            // that merely presents that id, so a phone that lost its data needs
+            // the owner to allow its next pairing. Offered only for a device
+            // that is still trusted — re-trusting must not undo a revocation.
+            if device.auth_state == "paired" {
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.xs) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Allow this device to reclaim itself").font(V.Font.body)
+                                Text("After a wipe or reinstall this device keeps its id but loses its credentials, so it cannot collect messages queued to it. Allowing one pairing lets it recover them.")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button(isReTrusting ? "Allowing…" : "Allow next pairing") {
+                                Task { await reTrust() }
+                            }
+                            .disabled(isBusy || isReTrusting)
+                        }
+                        if let reTrustNote {
+                            Text(reTrustNote)
+                                .font(V.Font.caption)
+                                .foregroundStyle(reTrustNote.hasPrefix("Allowed") ? V.accent : V.danger)
+                        }
+                    }
+                    .padding(V.Space.m)
+                }
+            }
+
             Card {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -958,6 +993,20 @@ private struct DeviceDetail: View {
     private func loadDetail() async {
         activity = (try? await api.audit(limit: 50, device: device.device_id)) ?? []
         policy = (try? await api.permissionPolicy()) ?? []
+    }
+
+    /// Let this device reclaim its identity on its next pairing.
+    private func reTrust() async {
+        isReTrusting = true
+        reTrustNote = nil
+        defer { isReTrusting = false }
+        do {
+            let _: [String: AnyCodable] = try await api.post(
+                "/devices/\(device.device_id)/re-trust")
+            reTrustNote = "Allowed — this device may reclaim its identity on its next pairing."
+        } catch let failure {
+            reTrustNote = "Could not allow it: \(failure.localizedDescription)"
+        }
     }
 
     private func revoke() async {

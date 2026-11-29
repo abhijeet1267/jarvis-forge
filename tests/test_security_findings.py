@@ -145,3 +145,48 @@ class TestIdentifierIsNotACredentialAfterTheFix:
         assert validate_session(real) is not None, (
             "claiming the id ended the real device's session")
         assert session_may_collect(real) is True
+
+
+class TestOwnerReTrustRecoversAStrandedQueue:
+    """The owner's side of the disclosure trade.
+
+    The fix above means a legitimate phone that lost its data cannot reclaim its
+    queue by itself. That is deliberate — refusing to disclose is recoverable.
+    This is the recovery: an explicit act on the Mac that authorises ONE next
+    pairing. It must be single-use, or it becomes a standing hole.
+    """
+
+    def test_an_impostor_cannot_bind_without_a_grant(self):
+        from jarvis.companion.gateway import _register_device, may_bind_device
+
+        victim = "phone_rt_victim"
+        _register_device(victim, "Phone", "10.0.0.1")
+        assert may_bind_device(victim) is False
+
+    def test_a_grant_allows_exactly_one_binding(self):
+        from jarvis.companion.gateway import (_register_device, grant_re_trust,
+                                              may_bind_device)
+
+        victim = "phone_rt_once"
+        _register_device(victim, "Phone", "10.0.0.1")
+        assert grant_re_trust(victim) > 0
+        assert may_bind_device(victim) is True, "the grant did not take effect"
+        assert may_bind_device(victim) is False, (
+            "the grant was reusable — that is a standing hole, not a one-pairing act")
+
+    def test_a_recovered_session_can_collect_the_stranded_note(self):
+        from jarvis.companion.gateway import (_register_device, create_session,
+                                              grant_re_trust, may_bind_device,
+                                              session_may_collect)
+        from jarvis.companion.outbox import get_device_outbox
+
+        victim = "phone_rt_recover"
+        _register_device(victim, "Phone", "10.0.0.1")
+        get_device_outbox().enqueue(victim, "note", "STRANDED NOTE")
+
+        grant_re_trust(victim)
+        entitled = may_bind_device(victim)
+        session = create_session("phone", "10.0.0.99", victim, can_act=entitled)
+
+        assert session_may_collect(session) is True
+        assert [m.body for m in get_device_outbox().collect(victim)] == ["STRANDED NOTE"]
