@@ -622,7 +622,21 @@ def verifier_from_spec(spec: str, condition_id: str):
             # observer is pointed at that document rather than at whichever one
             # happens to be in front. Read here, at verification time, because
             # the id does not exist until the step has run.
-            bound = _created_window(mission)
+            #
+            # A *target* window counts too, and it is the only one some
+            # missions record: `cmd+n` makes a new window only when the
+            # application has none, and with a document already open it writes
+            # into the one in front instead, which the shortcut step records as
+            # `[target_window:N]`. Binding on `created_window` alone left those
+            # missions unbound, and the unbound observer searches *every*
+            # document -- so a decoy holding the same text could answer for the
+            # intended one. Measured 2026-11-29: identical missions bound and
+            # verified through window 6339 when the tag was `created_window`,
+            # and the same window's write was reported "none of the 10 TextEdit
+            # window(s) holds the requested text" when the tag was
+            # `target_window` -- the write was really there, read back through
+            # the element; only the verification had lost its binding.
+            bound = _created_window(mission) or _target_window(mission)
             if bound:
                 try:
                     obs = observation(window_id=bound)

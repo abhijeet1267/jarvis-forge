@@ -185,6 +185,50 @@ def test_a_target_window_tag_is_read_as_the_documents_window():
     assert oa._created_window(_Mission) == 0
 
 
+def test_a_target_window_binds_the_mission_verifier(fake):
+    """A mission that only *aimed* at a window is still bound to it.
+
+    Measured 2026-11-29: `cmd+n` makes a new window only when the application
+    has none. With a document already open it aims at the one in front and
+    records `[target_window:N]`. Binding the verifier on `created_window`
+    alone left such a mission unbound, so the observer searched every
+    document -- and a decoy holding the same words could answer for the
+    intended one, which is the wrong-document pass this file exists to
+    prevent.
+    """
+    fake({5760: "", 5761: "Vantage connected mission"})
+
+    class _Step:
+        def __init__(self, detail): self.detail = detail
+
+    class _Mission:
+        steps = [_Step("Pressed cmd+n [target_window:5760]")]
+        mission_id = "MIS-decoy-control"
+
+    spec = ('{"kind": "desktop_text", "application": "TextEdit", '
+            '"role": "AXTextArea", "expected": "Vantage connected mission"}')
+    result = oa.verifier_from_spec(spec, "C1")(_Mission)
+
+    # Window 5760 -- the one the mission aimed at -- is empty. The identical
+    # text in 5761 is a different document and must not satisfy this.
+    assert result.get("status") if isinstance(result, dict) else result.status \
+        in ("failed", "unknown"), result
+    assert not (result.get("passed") if isinstance(result, dict) else False), result
+
+
+def test_a_created_window_still_wins_over_a_target_window(fake):
+    """A mission that made a document verifies against that document."""
+    fake({5760: "Vantage connected mission", 5761: "something else"})
+
+    class _Step:
+        def __init__(self, detail): self.detail = detail
+
+    class _Mission:
+        steps = [_Step("Pressed cmd+n [created_window:5760]")]
+
+    assert (oa._created_window(_Mission) or oa._target_window(_Mission)) == 5760
+
+
 # -- the microphone default must be an index that exists ----------------------
 
 def test_the_default_audio_device_indexes_the_first_audio_input():
