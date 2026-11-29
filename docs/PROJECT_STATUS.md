@@ -9430,3 +9430,29 @@ identically with the executor forced into its path. The fixture now stubs the
 read-only calls a guarded tool makes around its action, so the test no longer
 depends on the desktop being unlocked. Affected-area regression: **399 passed,
 4 skipped**.
+
+## 80. V31 candidate built and verified at exact identity (2026-11-29)
+
+`build/artifacts/release-candidate/` (gitignored — `build/` is in `.gitignore`).
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `5a77c154d764e93f52e97ee9c7788c5d4a06764b234a69651282d6a95030f8e6` |
+| `Vantage-companion-0.2.0-release.apk` | `285fbccd4f3087dd5b63b0d529357bdb05b3491d1e2c170e7df962792586d006` |
+
+Source revision `8e8108a`, working tree clean at stamp time.
+
+**Exact identity checked, not assumed:** the DMG was packaged with
+`--from-app` from the bundle `assemble_app.sh` had just produced, then mounted
+and hashed — the DMG's executable and the verified bundle's are both
+`0ad979e7…`. This is the check that caught a stale bundle shipping last round.
+
+**The release APK was exercised, not just built:** installed on the emulator,
+paired through its own form against a live isolated backend, then it received a
+real message and rendered "Delivered -- not yet shown" with a Mark seen action.
+R8 renames Kotlin symbols, so the DEX check looks at wire strings —
+`/companion/collect`, `/companion/acknowledge`, `delivered`, `acknowledged`,
+"Mark seen", `battery` — all present.
+
+Not installed over production: `/Applications/Vantage.app` is still `20a577c`.
+Installing this candidate is an owner decision naming the digest above.
