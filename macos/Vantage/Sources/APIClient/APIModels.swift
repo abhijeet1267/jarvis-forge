@@ -199,11 +199,20 @@ enum APIModels {
         /// that project. Without it a mission created while several projects
         /// were open carried no project at all -- the backend only attributed
         /// work automatically when exactly one was open, and declined otherwise.
-        init(text: String, sessionId: String? = nil, workspaceId: String? = nil) {
+        /// `source` says which surface the words came from, and the backend uses
+        /// it to decide whether a bare "yes" may resolve a pending confirmation.
+        ///
+        /// It was hardcoded `"native"`, which made every spoken turn
+        /// indistinguishable from a typed one -- so a person who said "yes" to an
+        /// approval had it read as an unrecognised command while the approval
+        /// stayed parked. Only the voice surface is allowed to resolve by
+        /// utterance; a typed "yes" still has to go through the approval UI.
+        init(text: String, sessionId: String? = nil, workspaceId: String? = nil,
+             source: String = "native") {
             self.text = text
             self.session_id = sessionId
             self.device_id = "laptop_main"
-            self.source = "native"
+            self.source = source
             var context: [String: String] = [:]
             if let workspaceId, !workspaceId.isEmpty {
                 context["workspace_id"] = workspaceId

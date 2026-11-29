@@ -1317,6 +1317,82 @@ async def auth_revoke_one(session_ref: str,
     return {"revoked": session_ref not in [row["session_ref"] for row in _session_list()]}
 
 
+#: Utterances that answer a pending confirmation, and what they mean.
+#:
+#: Deliberately tiny and exact. A spoken approval executes a consequential
+#: action, so anything ambiguous must NOT resolve a confirmation -- it has to
+#: fall through to the planner as an ordinary command, where the person can see
+#: what was understood. "yes please open safari" is therefore not an approval:
+#: it is a new instruction, and treating it as one keeps a stray word from
+#: firing whatever happened to be parked.
+_VOICE_APPROVALS = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm",
+    "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
+    "yes please",
+})
+_VOICE_DENIALS = frozenset({
+    "no", "nope", "nah", "cancel", "stop", "don't", "dont", "deny", "denied",
+    "no thanks", "never mind", "nevermind", "abort",
+})
+
+def _spoken_decision(text: str) -> Optional[bool]:
+    """What a spoken utterance means for a pending confirmation, if anything.
+
+    Returns True/False only for an utterance that is *exactly* one of the short
+    replies above, after lowercasing, trimming, and dropping a leading wake
+    word. Returns None for everything else, including a sentence that merely
+    starts with "yes" -- that is a new instruction, not an answer.
+    """
+    said = (text or "").strip().lower()
+    for wake in ("hey jarvis", "ok jarvis", "hey vantage", "jarvis", "vantage"):
+        if said == wake:
+            return None
+            # A bare wake word is not a decision.
+        if said.startswith(wake):
+            # "Hey Jarvis, yes" carries a comma after the wake word, so the
+            # separator has to come off here rather than in one pass at the end.
+            said = said[len(wake):].lstrip(" ,.!?-").strip()
+    said = said.rstrip(".!?,").strip()
+    if said in _VOICE_APPROVALS:
+        return True
+    if said in _VOICE_DENIALS:
+        return False
+    return None
+
+async def _resolve_spoken_decision(core, text: str, source: str,
+                                   session_id: str):
+    """Resolve a parked confirmation if this utterance is a spoken decision.
+
+    Returns the `CommandResponse` when it resolved one, else None so the caller
+    continues with the ordinary pipeline.
+
+    Shared by `/command` and `/command/stream` because the defect it fixes was
+    that the decision branch existed on neither: the app records with its own
+    recogniser and posts the transcript, so a spoken "yes" reached the planner
+    as an unrecognised command while the approval it answered stayed parked.
+
+    Three conditions, all required, and each one is a guard against approving
+    something the person did not mean:
+      * the words came from the voice surface (a typed "yes" must not fire an
+        approval that was never looked at);
+      * the utterance IS a decision, not a sentence that starts with one;
+      * exactly one confirmation is pending -- two make "yes" ambiguous, and
+        guessing which to run is the failure this must not have.
+    """
+    approve = _spoken_decision(text)
+    if source != "voice" or approve is None:
+        return None
+    pending = core.policy.pending()
+    if len(pending) != 1:
+        return None
+    confirmation_id = str(pending[0].get("confirmation_id") or "")
+    if not confirmation_id:
+        return None
+    return await core.resolve_confirmation(
+        confirmation_id, approve=bool(approve), session_id=session_id or "",
+        approver_surface="voice",
+    )
+
 @app.post("/command", response_model=CommandResponse)
 async def command(body: CommandBody, _: None = Protected,
                   request: Request = None) -> CommandResponse:  # type: ignore[assignment]
@@ -1334,6 +1410,14 @@ async def command(body: CommandBody, _: None = Protected,
     validated = _validated_device_id(request)
     if validated:
         device_id = validated
+
+    # A spoken "yes" has to be able to finish what a spoken command started.
+    # See `_resolve_spoken_decision` for why each condition is required.
+    resolved = await _resolve_spoken_decision(
+        core, body.text, body.source, body.session_id or "")
+    if resolved is not None:
+        return resolved
+
     request_model = CommandRequest(
         text=body.text,
         device_id=device_id,
@@ -3531,7 +3615,8 @@ async def voice_reset(_: None = Protected) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Streaming (section 3: streaming responses)
 # ---------------------------------------------------------------------------
-async def _event_stream(text: str, device_id: str, session_id: str) -> AsyncIterator[str]:
+async def _event_stream(text: str, device_id: str, session_id: str,
+                        source: str = "stream") -> AsyncIterator[str]:
     """Server-sent events carrying REAL incremental model output.
 
     This used to `await` the whole turn and then split the finished string into
@@ -3556,7 +3641,18 @@ async def _event_stream(text: str, device_id: str, session_id: str) -> AsyncIter
         return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
 
     core = get_core()
-    request = CommandRequest(text=text, device_id=device_id, source="stream")
+
+    # The Decision Center streams its turns, so the spoken-decision branch has
+    # to exist here too or a voice approval would only work on the screen that
+    # does not stream. The stream emits the resolution as its single `done`
+    # frame, with no `delta` frames: an approval produces no model tokens, and
+    # inventing some would be the same lie as a simulated stream.
+    spoken = await _resolve_spoken_decision(core, text, source, session_id)
+    if spoken is not None:
+        yield frame("done", spoken.model_dump(mode="json"))
+        return
+
+    request = CommandRequest(text=text, device_id=device_id, source=source)
     if session_id:
         request.session_id = session_id
 
@@ -3577,11 +3673,17 @@ async def command_stream(
     text: str = Query(..., min_length=1),
     device_id: str = Query("laptop_main"),
     session_id: str = Query(""),
+    source: str = Query("stream"),
     _: None = Protected,
 ) -> StreamingResponse:
-    """Stream a command's progress and reply as server-sent events."""
+    """Stream a command's progress and reply as server-sent events.
+
+    `source` defaults to `"stream"`, so a caller that does not state its surface
+    cannot resolve a confirmation by utterance: only an explicit `voice` turn
+    may, and the app sends that for a transcript it recorded itself.
+    """
     return StreamingResponse(
-        _event_stream(text, device_id, session_id),
+        _event_stream(text, device_id, session_id, source),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

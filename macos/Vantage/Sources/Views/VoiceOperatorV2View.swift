@@ -195,6 +195,7 @@ struct VoiceOperatorV2View: View {
             // becomes an action. It is never submitted on our initiative.
             voice.onFinalTranscript = { text in
                 draftTranscript = text
+                voice.lastComposerWasSpeech = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 endTranscribing()
                 // Hands-free submits exactly once per finished utterance. The
                 // recogniser can deliver a final result more than once for one
@@ -625,9 +626,11 @@ struct VoiceOperatorV2View: View {
         let cleared = VoiceOperatorComposer.afterSend()
         draftTranscript = cleared.draftTranscript
         typedCommand = cleared.typedCommand
+        let turnSource = voice.lastComposerWasSpeech ? "voice" : "native"
+        voice.lastComposerWasSpeech = false
         Task {
             defer { isSending = false }
-            if await chat.send(text) != nil {
+            if await chat.send(text, source: turnSource) != nil {
                 await speakLast()
             }
         }

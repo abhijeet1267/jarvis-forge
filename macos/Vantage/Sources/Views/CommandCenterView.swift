@@ -227,6 +227,7 @@ struct CommandCenterView: View {
         .onAppear {
             voice.onFinalTranscript = { text in
                 inputText = text
+                voice.lastComposerWasSpeech = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Task { await sendCommand() }
             }
             Task {
@@ -802,6 +803,11 @@ struct CommandCenterView: View {
         // against what was just said.
         guard !text.isEmpty else { return }
         followNextTurn = true
+        // Which surface these words came from, captured before the send clears
+        // it. Only a spoken turn may resolve a parked confirmation by saying
+        // "yes"; a typed one has to go through the approval screen.
+        let turnSource = voice.lastComposerWasSpeech ? "voice" : "stream"
+        voice.lastComposerWasSpeech = false
         // Mac control is executed by this app, not the backend, so it is tried
         // first and stays a single non-streamed turn. Everything the backend
         // answers goes over the streaming endpoint, so a conversational reply
@@ -811,7 +817,7 @@ struct CommandCenterView: View {
             if answer.role == .assistant, !answer.text.isEmpty { voice.speak(answer.text) }
             return
         }
-        if let answer = await chat.sendStreaming(text) {
+        if let answer = await chat.sendStreaming(text, source: turnSource) {
             // Speak the reply in the signed app (AVSpeechSynthesizer), so the
             // response is audible without any backend TTS dependency.
             //

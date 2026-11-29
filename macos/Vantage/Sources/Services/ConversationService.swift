@@ -141,8 +141,13 @@ final class ConversationService: ObservableObject {
     ///
     /// The person's own words are added to the transcript *before* the request
     /// goes out, so a slow or failing turn still shows what was asked.
+    ///
+    /// `source` travels to the backend, where it is the gate on one thing: only
+    /// a spoken turn may resolve a parked confirmation by saying "yes". Typed
+    /// chat stays `"native"` so a typed "yes" cannot fire an approval that was
+    /// never looked at.
     @discardableResult
-    func send(_ text: String) async -> ChatMessage? {
+    func send(_ text: String, source: String = "native") async -> ChatMessage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -157,7 +162,7 @@ final class ConversationService: ObservableObject {
         if let result = await MacControlCoordinator.shared.handleCommandCenter(trimmed) {
             return recordLocalResult(text: trimmed, result: result)
         }
-        return await turn(trimmed, appendUserTurn: true)
+        return await turn(trimmed, appendUserTurn: true, source: source)
     }
 
     /// Record a Mac-control outcome as this conversation's turn.
@@ -230,7 +235,7 @@ final class ConversationService: ObservableObject {
     /// If the stream breaks before `final`, the answer is marked failed rather
     /// than left as a half sentence that looks complete.
     @discardableResult
-    func sendStreaming(_ text: String) async -> ChatMessage? {
+    func sendStreaming(_ text: String, source: String = "stream") async -> ChatMessage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         conversation.appendUser(trimmed)
@@ -246,6 +251,7 @@ final class ConversationService: ObservableObject {
         let query = "text=\(Self.percentEncode(trimmed))"
             + "&device_id=laptop_main"
             + "&session_id=\(Self.percentEncode(session))"
+            + "&source=\(Self.percentEncode(source))"
 
         let streamedID = conversation.beginStreaming(meta: .init())
         var sawFinal = false
@@ -615,7 +621,8 @@ final class ConversationService: ObservableObject {
     /// One network turn. `appendUserTurn` is false only for a retry, whose
     /// question is already in the transcript.
     @discardableResult
-    private func turn(_ trimmed: String, appendUserTurn: Bool) async -> ChatMessage? {
+    private func turn(_ trimmed: String, appendUserTurn: Bool,
+                      source: String = "native") async -> ChatMessage? {
         if appendUserTurn {
             conversation.appendUser(trimmed)
         }
@@ -650,7 +657,8 @@ final class ConversationService: ObservableObject {
             // The project the person selected app-wide. The backend resolves it
             // against its own registry and ignores an id that is not open, so a
             // stale selection cannot attribute work to a project that is gone.
-            workspaceId: AppNavigation.shared.selectedProjectID
+            workspaceId: AppNavigation.shared.selectedProjectID,
+            source: source
         )
 
         // One key per logical submission. `send` is a new submission and always

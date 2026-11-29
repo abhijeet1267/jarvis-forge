@@ -70,6 +70,15 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     @Published private(set) var isRecording = false
     @Published private(set) var liveTranscript = ""
+
+    /// True while the composer holds words the recogniser produced.
+    ///
+    /// It decides the `source` a turn is sent with, and the backend lets only a
+    /// spoken turn resolve a parked confirmation by saying "yes". Living here
+    /// rather than in one view matters: Voice Operator and Command Center share
+    /// this singleton, and a per-view flag meant the two entry points disagreed
+    /// about whether the same words were spoken.
+    @Published var lastComposerWasSpeech = false
     @Published private(set) var microphoneGranted = false
     @Published private(set) var speechGranted = false
 
@@ -226,6 +235,9 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     func startRecording() {
         errorMessage = nil
         liveTranscript = ""
+        // A new recording replaces whatever the composer held, so the previous
+        // turn's "these words were spoken" mark must not survive it.
+        lastComposerWasSpeech = false
 
         // A reply being spoken out of the same speakers the microphone can hear
         // is an input source. Starting to listen mid-reply meant Vantage could
