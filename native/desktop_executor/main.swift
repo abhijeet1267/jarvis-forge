@@ -875,6 +875,12 @@ let operationGates: [String: OpGate] = [
     "verify_change":  OpGate(gate: "accessibility"),
     "set_element_value": OpGate(gate: "accessibility",
                                 note: "writes AXValue directly; posts no events and needs no focus"),
+    "resize_window":  OpGate(gate: "accessibility",
+                             note: "sets AXSize on one window and reads it back"),
+    "minimize_window": OpGate(gate: "accessibility",
+                              note: "sets AXMinimized; reads the flag back"),
+    "close_application": OpGate(gate: "none",
+                                note: "asks the app to terminate; force= asks for escalation"),
     "release_all":    OpGate(gate: "post_events"),
 ]
 
@@ -1570,6 +1576,164 @@ func opFocus(application: String, windowTitle: String) -> Never {
              body)
 }
 
+/// The one window these window-level operations act on.
+///
+/// With a title, it must match exactly one window; with none, the app must have
+/// exactly one ordinary window. Ambiguity is refused rather than resolved by
+/// picking the first, because resizing or minimising the wrong document is a
+/// visible, unwanted change and the caller has no way to tell it happened.
+func singleWindow(application: String, windowTitle: String) -> AXUIElement? {
+    let app = resolveApplication(application)
+    let all = axWindows(application: application)
+    if all.isEmpty {
+        Emit.out(.target_not_found,
+                 "\(application) is running but has no accessible window")
+    }
+    if windowTitle.isEmpty {
+        guard all.count == 1 else {
+            Emit.out(.target_ambiguous,
+                     "\(application) has \(all.count) windows; name one with window= "
+                     + "so the change lands on the window you mean",
+                     ["windows": all.map { ["title": axWindowTitle($0)] }])
+        }
+        return all[0]
+    }
+    let needle = windowTitle.lowercased()
+    let matches = all.filter { axWindowTitle($0).lowercased().contains(needle) }
+    if matches.isEmpty {
+        Emit.out(.target_not_found,
+                 "no window of \(application) has a title containing \(windowTitle)",
+                 ["windows": all.map { ["title": axWindowTitle($0)] }])
+    }
+    guard matches.count == 1 else {
+        Emit.out(.target_ambiguous,
+                 "\(matches.count) windows of \(application) contain \(windowTitle); "
+                 + "refusing to pick one",
+                 ["windows": matches.map { ["title": axWindowTitle($0)] }])
+    }
+    return matches[0]
+}
+
+/// A window frame as JSON-friendly numbers.
+func frameJSON(_ rect: CGRect) -> [String: Any] {
+    ["x": Double(rect.origin.x), "y": Double(rect.origin.y),
+     "width": Double(rect.width), "height": Double(rect.height)]
+}
+
+func opResizeWindow(application: String, windowTitle: String,
+                    width: CGFloat, height: CGFloat) -> Never {
+    requireAX("resizing a window")
+    guard let window = singleWindow(application: application, windowTitle: windowTitle) else {
+        // singleWindow already emitted the refusal.
+        exit(0)
+    }
+    let before = axFrame(window)
+    var body: [String: Any] = [
+        "requested": ["width": Double(width), "height": Double(height)],
+        "before": before.map(frameJSON) ?? [:],
+    ]
+    var size = CGSize(width: width, height: height)
+    guard let sizeValue = AXValueCreate(.cgSize, &size) else {
+        Emit.out(.failed, "could not build the requested size")
+    }
+    let setResult = AXUIElementSetAttributeValue(
+        window, kAXSizeAttribute as CFString, sizeValue)
+    guard setResult == .success else {
+        Emit.out(.failed,
+                 "macOS refused to resize the window (\(setResult.rawValue))",
+                 ["ax_error": Int(setResult.rawValue), "before": before.map(frameJSON) ?? [:]])
+    }
+    usleep(120_000)
+    // Report the geometry that is actually there now, not the one requested:
+    // applications clamp to their own minimum sizes.
+    let after = axFrame(window)
+    body["after"] = after.map(frameJSON) ?? [:]
+    guard let after else {
+        Emit.out(.performed_unverified,
+                 "the size was set but the window's new geometry could not be read back",
+                 body)
+    }
+    let matched = abs(after.width - width) < 1.0 && abs(after.height - height) < 1.0
+    body["matches_request"] = matched
+    if matched {
+        Emit.out(.verified,
+                 "window is now \(Int(after.width))x\(Int(after.height))", body)
+    }
+    Emit.out(.performed_unverified,
+             "the window accepted the size but is \(Int(after.width))x\(Int(after.height))"
+             + " -- the application clamps to its own minimum", body)
+}
+
+func opMinimizeWindow(application: String, windowTitle: String) -> Never {
+    requireAX("minimising a window")
+    guard let window = singleWindow(application: application, windowTitle: windowTitle) else {
+        exit(0)
+    }
+    let flag: CFBoolean = kCFBooleanTrue
+    let setResult = AXUIElementSetAttributeValue(
+        window, kAXMinimizedAttribute as CFString, flag)
+    guard setResult == .success else {
+        Emit.out(.failed,
+                 "macOS refused to minimise the window (\(setResult.rawValue))",
+                 ["ax_error": Int(setResult.rawValue)])
+    }
+    usleep(220_000)
+    var readback: CFTypeRef?
+    let readResult = AXUIElementCopyAttributeValue(
+        window, kAXMinimizedAttribute as CFString, &readback)
+    let minimized = (readback as? Bool) ?? false
+    let body: [String: Any] = [
+        "title": axWindowTitle(window),
+        "minimized": minimized,
+        "readback_ok": readResult == .success,
+    ]
+    if readResult == .success && minimized {
+        Emit.out(.verified, "window is minimised", body)
+    }
+    Emit.out(.performed_unverified,
+             "the minimise request was accepted but the window does not report as "
+             + "minimised", body)
+}
+
+func opCloseApplication(application: String, force: Bool) -> Never {
+    let app = resolveApplication(application)
+    let name = app.localizedName ?? application
+    let pid = app.processIdentifier
+    // A graceful terminate is the default even when `force` is asked for: an
+    // application with unsaved work gets to run its own save prompt, and
+    // killing it first would silently discard the document.
+    let asked = app.terminate()
+    if !asked {
+        Emit.out(.failed, "macOS would not send a terminate request to \(name)")
+    }
+    // Wait for it to actually go, rather than reporting the request as the
+    // outcome. 4s is enough for a well-behaved application to close.
+    for _ in 0..<40 {
+        usleep(100_000)
+        // `NSRunningApplication(processIdentifier:)` returns nil once the
+        // process is gone; a live but terminated app reports isTerminated.
+        let current = NSRunningApplication(processIdentifier: pid)
+        if current == nil || current?.isTerminated == true {
+            Emit.out(.verified, "\(name) has closed", ["pid": pid, "forced": false])
+        }
+    }
+    guard force else {
+        Emit.out(.performed_unverified,
+                 "\(name) was asked to quit but is still running -- it is probably "
+                 + "showing a save prompt",
+                 ["pid": pid, "forced": false])
+    }
+    let killed = app.forceTerminate()
+    usleep(400_000)
+    let stillRunning = NSRunningApplication(processIdentifier: pid) != nil
+    let body: [String: Any] = ["pid": pid, "forced": true, "still_running": stillRunning]
+    if killed && !stillRunning {
+        Emit.out(.verified, "\(name) was force-closed", body)
+    }
+    Emit.out(.failed,
+             "\(name) is still running after a force-terminate request", body)
+}
+
 func opInspect(application: String, maxDepth: Int) -> Never {
     requireAX("inspecting the UI")
     let app = resolveApplication(application)
@@ -2158,6 +2322,9 @@ let consumedKeysByOp: [String: Set<String>] = [
     "press_element":  ["application", "keyword", "role"],
     "verify_change":  ["application", "keyword", "role", "key", "value"],
     "set_element_value": ["application", "keyword", "role", "value", "window_id"],
+    "resize_window":  ["application", "window", "width", "height"],
+    "minimize_window": ["application", "window"],
+    "close_application": ["application", "force"],
 ]
 
 /// Refuse any argument the operation does not consume, before it runs.
@@ -2260,6 +2427,19 @@ case "set_element_value":
                       role: str("role"), value: str("value"),
                       valueProvided: params["value"] != nil,
                       windowID: int("window_id", 0))
+case "resize_window":
+    guard int("width", 0) > 0, int("height", 0) > 0 else {
+        failUsage("resize_window needs width= and height= (both positive)")
+    }
+    opResizeWindow(application: str("application"),
+                   windowTitle: str("window"),
+                   width: CGFloat(int("width", 0)),
+                   height: CGFloat(int("height", 0)))
+case "minimize_window":
+    opMinimizeWindow(application: str("application"),
+                     windowTitle: str("window"))
+case "close_application":
+    opCloseApplication(application: str("application"), force: str("force") == "true")
 case "release_all":
     opReleaseAll()
 default:

@@ -588,6 +588,44 @@ async def desktop_permissions(ctx: ToolContext, **_: Any) -> Any:
               **payload)
 
 
+async def desktop_resize_window(ctx: ToolContext, application: str = "",
+                                window: str = "", width: int = 0,
+                                height: int = 0, **_: Any) -> Any:
+    """Resize one window, and say what size it actually ended up.
+
+    Accessibility only, no events posted and no focus taken. Applications clamp
+    to their own minimum, so the result reports the real geometry rather than
+    the requested one, and asks the caller to name a window when the
+    application has more than one -- resizing the wrong document is visible and
+    the caller could not tell it happened.
+    """
+    result = executor.resize_window(application, int(width), int(height),
+                                    window=window)
+    return _finish("desktop_resize_window", result, ctx,
+                   f"Resized {application or 'the application'}")
+
+
+async def desktop_minimize_window(ctx: ToolContext, application: str = "",
+                                  window: str = "", **_: Any) -> Any:
+    """Minimise one window, verifying the flag was actually set."""
+    result = executor.minimize_window(application, window=window)
+    return _finish("desktop_minimize_window", result, ctx,
+                   f"Minimised {application or 'the application'}")
+
+
+async def desktop_close_application(ctx: ToolContext, application: str = "",
+                                    **_: Any) -> Any:
+    """Quit an application, waiting to see that it really closed.
+
+    A graceful terminate is always tried, so an application with unsaved work
+    shows its own save prompt: an answer of "still running, probably a save
+    prompt" is the honest outcome, not a failure to be forced past.
+    """
+    result = executor.close_application(application)
+    return _finish("desktop_close_application", result, ctx,
+                   f"Closed {application or 'the application'}")
+
+
 async def desktop_windows(ctx: ToolContext, application: str = "", **_: Any) -> Any:
     """List on-screen windows and their real global bounds.
 
@@ -834,6 +872,45 @@ SPECS = [
             tags=["system", "desktop", "windows"],
         ),
         desktop_focus_window,
+    ),
+    (
+        ToolSpec(
+            name="desktop_resize_window",
+            description=("Resize one window and report the geometry it actually reached. "
+                         "Applications clamp to their own minimum, so the answer carries "
+                         "the real size. Needs Accessibility; posts no events."),
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=True,
+            parameters={"application": "string", "window": "string",
+                        "width": "integer", "height": "integer"},
+            tags=["desktop", "windows", "destructive"],
+        ),
+        desktop_resize_window,
+    ),
+    (
+        ToolSpec(
+            name="desktop_minimize_window",
+            description="Minimise one window, verified by reading the flag back.",
+            risk=RiskLevel.LOW,
+            parameters={"application": "string", "window": "string"},
+            tags=["desktop", "windows"],
+        ),
+        desktop_minimize_window,
+    ),
+    (
+        ToolSpec(
+            name="desktop_close_application",
+            description=("Ask an application to quit and wait to see whether it did. A "
+                         "graceful terminate is always tried first, so unsaved work gets "
+                         "its own save prompt rather than being discarded."),
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=False,
+            parameters={"application": "string"},
+            tags=["desktop", "lifecycle", "destructive"],
+        ),
+        desktop_close_application,
     ),
     (
         ToolSpec(

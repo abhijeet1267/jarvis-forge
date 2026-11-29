@@ -323,6 +323,42 @@ def focus_application(application: str = "", window: str = "") -> Dict[str, Any]
     return _run("focus", args)
 
 
+def resize_window(application: str, width: int, height: int,
+                  window: str = "") -> Dict[str, Any]:
+    """Resize one window, and report the geometry it actually ended up with.
+
+    Applications clamp to their own minimum sizes, so the result carries
+    `before`/`after` and a `matches_request` flag rather than assuming the
+    requested size is what happened.
+    """
+    args = [f"application={application}", f"width={int(width)}",
+            f"height={int(height)}"]
+    if window:
+        args.append(f"window={window}")
+    return _run("resize_window", args)
+
+
+def minimize_window(application: str, window: str = "") -> Dict[str, Any]:
+    """Minimise one window; `verified` means the flag was read back as set."""
+    args = [f"application={application}"]
+    if window:
+        args.append(f"window={window}")
+    return _run("minimize_window", args)
+
+
+def close_application(application: str, *, force: bool = False) -> Dict[str, Any]:
+    """Ask an application to quit, and wait to see whether it did.
+
+    A graceful terminate is always tried first so an application with unsaved
+    work can show its own save prompt; `force` only escalates after that wait
+    expires, and only when the caller asked for it.
+    """
+    args = [f"application={application}"]
+    if force:
+        args.append("force=true")
+    return _run("close_application", args)
+
+
 def inspect(application: str = "", *, depth: int = 6) -> Dict[str, Any]:
     return _run("inspect", [f"application={application}", f"depth={int(depth)}"],
                 timeout=DEFAULT_TIMEOUT_S * 2)
