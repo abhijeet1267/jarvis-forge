@@ -1672,6 +1672,20 @@ async def device_message(body: DeviceMessageBody,
     """
     from ..companion.outbox import get_device_outbox
 
+    # A message is addressed to a device the registry knows. Queueing to an
+    # unknown id used to reach the database and return a 500 on the foreign
+    # key; that is a caller mistake, so it gets a 404 with the ids that do
+    # exist. It also cannot quietly create a device row.
+    registry = get_core().devices
+    registry.refresh()
+    known = {d.device_id for d in registry.all()}
+    if body.device_id not in known:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"no device {body.device_id!r} is registered. "
+                    "Pair it first, or send to one of: "
+                    + ", ".join(sorted(known))))
+
     item = get_device_outbox().enqueue(body.device_id, body.kind, body.body)
     return {"ok": True, "state": "accepted", "message": item.to_dict()}
 
@@ -1776,6 +1790,18 @@ async def devices(_: None = Protected) -> List[Dict[str, Any]]:
         # neither answers this one.
         row["session_state"] = _session_state(device, sessions)
         row["session_seconds_left"] = (sessions or {}).get(device.device_id)
+        # Messages queued for this device and not yet collected.
+        #
+        # Surfaced because a queue can strand: each pairing mints a new device
+        # id, so a message aimed at the previous one is never collected by
+        # anything. Without this number the Mac would report "accepted" forever
+        # and nothing would say the message had gone nowhere.
+        try:
+            from ..companion.outbox import get_device_outbox
+            row["queued_messages"] = get_device_outbox().status(
+                device.device_id)["queued"]
+        except Exception:  # a queue read must never break the device list
+            row["queued_messages"] = None
         rows.append(row)
     return rows
 

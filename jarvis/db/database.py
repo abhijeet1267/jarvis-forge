@@ -50,8 +50,14 @@ CREATE TABLE IF NOT EXISTS device_messages (
     created_at      REAL NOT NULL,
     delivered_at    REAL,            -- set when the device collected it
     acknowledged_at REAL,            -- set when the device said it showed it
-    receipt         TEXT DEFAULT '{}',  -- what the device reported, verbatim
-    FOREIGN KEY (device_id) REFERENCES devices(device_id)
+    receipt         TEXT DEFAULT '{}'  -- what the device reported, verbatim
+    -- No FOREIGN KEY to devices: the registry seeds built-in devices
+    -- (laptop_main, phone_main, ...) from configuration, not from rows in that
+    -- table, which is empty on a fresh install. A foreign key here rejected
+    -- every message to a device that plainly exists -- measured: 500
+    -- "FOREIGN KEY constraint failed" for phone_main. Addressability is
+    -- enforced at the route, where the registry can be asked whether the device
+    -- is real.
 );
 CREATE INDEX IF NOT EXISTS idx_device_messages_pending
     ON device_messages (device_id, delivered_at);

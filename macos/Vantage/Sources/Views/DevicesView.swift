@@ -559,13 +559,80 @@ private struct DeviceDetail: View {
     @State private var showRevokeConfirm = false
     @State private var errorMessage: String?
     @State private var isBusy = false
+    // Composer for the Mac-to-phone message channel.
+    @State private var messageText = ""
+    @State private var messageSent: String?
+    @State private var isSendingMessage = false
 
     private let api = APIClient.shared
+
+    /// Whether the Mac can send this device a message right now.
+    ///
+    /// A message travels over the device's own companion session, so an
+    /// unpaired or expired device would accept the queue call and never
+    /// collect it -- which is exactly the "stranded message" the outbox makes
+    /// visible. Sending is offered only where a session could take it.
+    private var canMessage: Bool {
+        guard (device.platform ?? device.type) == "android" || device.platform == "android"
+        else { return false }
+        return device.auth_state == "paired" && device.session_state == "valid"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.l) {
             PageHeader(title: device.displayName,
                        subtitle: "\(device.deviceType) · \(device.device_id)")
+
+            if canMessage {
+                SectionHeader("Send a message")
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.s) {
+                        Text("Delivered the next time this phone opens Vantage. "
+                             + "Nothing is presented until it collects, and it is "
+                             + "marked seen only when someone taps it there.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        TextField("Message text", text: $messageText, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .lineLimit(2...4)
+                        HStack {
+                            if let messageSent {
+                                Text(messageSent)
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(messageSent.hasPrefix("Sent")
+                                                     ? V.accent : V.danger)
+                            }
+                            Spacer()
+                            Button(isSendingMessage ? "Sending…" : "Queue message") {
+                                Task { await sendMessage() }
+                            }
+                            .disabled(isSendingMessage
+                                      || messageText.trimmingCharacters(
+                                            in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+            } else if let stranded = device.queued_messages, stranded > 0 {
+                // Queue with nowhere to go. Each pairing mints a new device id,
+                // so messages aimed at a previous one are never collected --
+                // and a bare "queued" would read as "on its way".
+                SectionHeader("Stranded messages")
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.xs) {
+                        Text(stranded == 1
+                             ? "1 message is queued for this device and cannot be delivered."
+                             : "\(stranded) messages are queued for this device and cannot be delivered.")
+                            .font(V.Font.cardTitle)
+                        Text("This device has no live session, and a new pairing creates "
+                             + "a new device id, so these will not be collected. Send "
+                             + "to the currently paired device instead.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
 
             SectionHeader("Trust")
             Card {
@@ -902,6 +969,34 @@ private struct DeviceDetail: View {
             onChanged()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Queue a message for this device.
+    ///
+    /// The answer says `accepted`, not "delivered", and the card repeats that:
+    /// the Mac has queued it and the phone will collect it when it next opens
+    /// Vantage. Claiming delivery here would be the same lie as calling a
+    /// collected message "seen".
+    private func sendMessage() async {
+        let text = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSendingMessage = true
+        messageSent = nil
+        defer { isSendingMessage = false }
+        do {
+            let ack: APIModels.DeviceMessageAck = try await api.post(
+                "/devices/message",
+                body: APIModels.DeviceMessageRequest(
+                    device_id: device.device_id, kind: "note", body: text))
+            if ack.ok == true {
+                messageText = ""
+                messageSent = "Sent — queued for this phone."
+            } else {
+                messageSent = "The backend refused it."
+            }
+        } catch {
+            messageSent = "Could not queue it: \(error.localizedDescription)"
         }
     }
 

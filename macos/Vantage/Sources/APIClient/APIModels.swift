@@ -421,6 +421,35 @@ enum APIModels {
     /// The server sends ``type``, ``owner``, ``platform``, ``trust_level``,
     /// ``online`` and ``auth_state``, so every device rendered as "unknown"
     /// and the type-specific icon in ``DevicesView`` never matched.
+    /// One message queued for a paired device.
+    ///
+    /// `delivered` and `acknowledged` are separate because they are separate
+    /// facts: the device having the bytes is not the device having shown them.
+    struct DeviceMessage: Codable {
+        let message_id: String
+        let device_id: String?
+        let kind: String
+        let body: String
+        let created_at: Double?
+        let delivered: Bool?
+        let acknowledged: Bool?
+    }
+
+    /// What the Mac posts to queue a message.
+    struct DeviceMessageRequest: Codable {
+        let device_id: String
+        let kind: String
+        let body: String
+    }
+
+    /// The queueing answer. `state` is "accepted" -- nothing has reached the
+    /// device yet, and the card says so rather than implying delivery.
+    struct DeviceMessageAck: Codable {
+        let ok: Bool?
+        let state: String?
+        let message: DeviceMessage?
+    }
+
     struct Device: Codable, Identifiable {
         let device_id: String
         /// The kind of device: "computer", "phone", "tablet".
@@ -459,6 +488,13 @@ enum APIModels {
         /// is the name the companion sent when it redeemed its pairing code;
         /// `gateway_client` is where it connected from.
         let metadata: [String: String]?
+        /// Messages queued for this device that it has not collected.
+        ///
+        /// Non-zero on a device with no live session is a stranded queue: the
+        /// messages will not be collected, because a re-pair mints a new device
+        /// id. The UI says so rather than leaving "queued" to read as "on its
+        /// way".
+        let queued_messages: Int?
 
         var id: String { device_id }
 
