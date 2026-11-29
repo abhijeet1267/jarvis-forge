@@ -229,6 +229,21 @@ def device_has_session(device_id: str) -> Optional[int]:
     return int(max(remaining))
 
 
+class RevokedDeviceRefusal(Exception):
+    """A revoked device tried to pair again.
+
+    Raised instead of silently re-trusting it. Clearing a revocation is an owner
+    decision made in the Devices workspace, never a consequence of the device
+    presenting itself a second time.
+    """
+
+    def __init__(self, device_id: str) -> None:
+        super().__init__(
+            f"device {device_id!r} was revoked by its owner; re-pairing does not "
+            "restore trust. Remove the revocation in Devices first.")
+        self.device_id = device_id
+
+
 def _register_device(device_id: str, device_name: str, client: str) -> None:
     """Record the phone in the device registry, as a known device.
 
@@ -259,6 +274,22 @@ def _register_device(device_id: str, device_name: str, client: str) -> None:
             connection=["local_transfer"],
         )
     else:
+        # A REVOKED DEVICE MUST NOT BE RE-TRUSTED BY PAIRING AGAIN.
+        #
+        # This used to set `auth_state = "paired"` unconditionally, so a client
+        # that presented a revoked device's id and redeemed a fresh code became
+        # paired again -- revocation undid itself through reinstall-and-pair.
+        # Measured 2026-11-29: register -> revoke -> register produced
+        # auth_state "revoked" then "paired" for the same id.
+        #
+        # Clearing a revocation is an owner act, not a side effect of the
+        # device's own request, so it happens only through the explicit
+        # re-trust path. The refusal is recorded rather than silent, because a
+        # revoked device trying to pair is exactly what an operator should see.
+        if str(getattr(existing, "auth_state", "")) == "revoked":
+            log.info("companion refused to re-pair a revoked device",
+                     extra_fields={"device_id": device_id})
+            raise RevokedDeviceRefusal(device_id)
         existing.online = True
     # Redeeming a pairing code IS the pairing. Leaving `auth_state` at its
     # default recorded a freshly paired phone as "unpaired", so every surface
@@ -584,7 +615,14 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         token = create_session(surface, client, device_id)
 
         if device_id:
-            _register_device(device_id, device_name, client)
+            try:
+                _register_device(device_id, device_name, client)
+            except RevokedDeviceRefusal as exc:
+                # The session was minted a moment ago; a revoked device must not
+                # keep it. Ending the session before answering means the refusal
+                # leaves nothing usable behind.
+                revoke_session(token)
+                raise HTTPException(status_code=403, detail=str(exc))
 
         return {
             "session_token": token,
