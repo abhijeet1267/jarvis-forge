@@ -560,6 +560,9 @@ private struct DeviceDetail: View {
     /// Result of the last re-trust request, or nil before one.
     @State private var reTrustNote: String?
     @State private var isReTrusting = false
+    /// The pairing code this re-trust is approving. Named explicitly so the
+    /// grant binds to the pairing on screen, not to whatever is minted next.
+    @State private var reTrustCode = ""
     @State private var errorMessage: String?
     @State private var isBusy = false
     // Composer for the Mac-to-phone message channel.
@@ -818,6 +821,8 @@ private struct DeviceDetail: View {
             if device.auth_state == "paired" {
                 Card {
                     VStack(alignment: .leading, spacing: V.Space.xs) {
+                        TextField("Pairing code shown on this Mac", text: $reTrustCode)
+                            .textFieldStyle(.roundedBorder)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Allow this device to reclaim itself").font(V.Font.body)
@@ -830,7 +835,8 @@ private struct DeviceDetail: View {
                             Button(isReTrusting ? "Allowing…" : "Allow next pairing") {
                                 Task { await reTrust() }
                             }
-                            .disabled(isBusy || isReTrusting)
+                            .disabled(isBusy || isReTrusting
+                                      || reTrustCode.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                         if let reTrustNote {
                             Text(reTrustNote)
@@ -1001,9 +1007,16 @@ private struct DeviceDetail: View {
         reTrustNote = nil
         defer { isReTrusting = false }
         do {
-            let _: [String: AnyCodable] = try await api.post(
-                "/devices/\(device.device_id)/re-trust")
-            reTrustNote = "Allowed — this device may reclaim its identity on its next pairing."
+            let code = reTrustCode.trimmingCharacters(in: .whitespaces)
+            guard !code.isEmpty else {
+                reTrustNote = "Enter the pairing code this should apply to."
+                return
+            }
+            var path = "/devices/\(device.device_id)/re-trust?pairing_code="
+            path += code.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? code
+            let _: [String: AnyCodable] = try await api.post(path)
+            reTrustCode = ""
+            reTrustNote = "Allowed for that code only — it cannot be spent by a different pairing."
         } catch let failure {
             reTrustNote = "Could not allow it: \(failure.localizedDescription)"
         }

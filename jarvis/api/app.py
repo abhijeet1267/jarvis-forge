@@ -4212,7 +4212,8 @@ def _request_pairing_code_from_gateway(settings) -> str:
 
 
 @app.post("/devices/{device_id}/re-trust")
-async def device_re_trust(device_id: str, _: None = Protected) -> Dict[str, Any]:
+async def device_re_trust(device_id: str, pairing_code: str = Query(""),
+                          _: None = Protected) -> Dict[str, Any]:
     """Let an already-paired device reclaim its own identity on its NEXT pairing.
 
     The gateway refuses to hand an already-paired id's queue to a client that
@@ -4261,7 +4262,14 @@ async def device_re_trust(device_id: str, _: None = Protected) -> Dict[str, Any]
     url = f"https://127.0.0.1:{settings.companion_port}/companion/re-trust"
     try:
         with httpx.Client(timeout=10.0, verify=context) as client:
-            response = client.post(url, json={"device_id": device_id})
+            body: Dict[str, Any] = {"device_id": device_id}
+            # Name the code the owner is approving. Without it the grant binds
+            # to whatever pairing happens to be minted next, which is the
+            # weaker promise -- the owner would be authorising "the next
+            # client", not the pairing in front of them.
+            if pairing_code:
+                body["pairing_code"] = pairing_code
+            response = client.post(url, json=body)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503,
                             detail=f"the companion gateway did not answer: {type(exc).__name__}")
