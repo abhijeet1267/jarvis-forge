@@ -238,6 +238,7 @@ struct ContentView: View {
             case .goals:        GoalGuardView()
             case .doctor:       ProjectDoctorView()
             case .vantageDoctor: DoctorView()
+            case .clipboard:    ClipboardView()
             case .planner:      PlannerView()
             case .operator_:    OperatorView()
             case .control:      MacControlView()
@@ -399,7 +400,7 @@ private struct VantageSidebar: View {
                     group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
                                            .smartfiles, .parallelworld, .tower,
                                            .safety, .autonomy])
-                    group("Productivity", [.work, .people, .activity, .automation,
+                    group("Productivity", [.clipboard, .work, .people, .activity, .automation,
                                            .flows, .studio, .skills, .goals])
                     group("System", [.providers, .capabilities, .devices, .connections,
                                      .google, .mcp, .preferences, .settings])
@@ -723,7 +724,7 @@ private struct StatusFooter: View {
 // MARK: - Navigation model
 
 enum NavItem: String, Identifiable, CaseIterable {
-    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
+    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
          activity, memory, settings, attentionCenter
     // Phase 3
@@ -778,6 +779,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         // Distinct from Project Doctor, which inspects one repository. This one
         // asks whether the installed app actually works.
         case .vantageDoctor: return "Vantage Doctor"
+        case .clipboard: return "Clipboard"
         case .planner: return "Planner"
         case .codingWorkflow: return "Coding"
         case .research: return "Research"
@@ -836,6 +838,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .goals: return "eye"
         case .doctor: return "stethoscope"
         case .vantageDoctor: return "cross.case"
+        case .clipboard: return "doc.on.clipboard"
         case .planner: return "calendar.day.timeline.left"
         case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
         case .research: return "books.vertical"
