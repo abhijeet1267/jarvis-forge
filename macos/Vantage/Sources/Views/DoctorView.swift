@@ -34,6 +34,25 @@ struct DoctorView: View {
         var id: String { check_id }
     }
 
+    /// The backend's statuses mapped onto the one pill vocabulary.
+    ///
+    /// One mapping for both the overall pill and every row, so the header and
+    /// the list can never disagree. The rule that matters: a status the Doctor
+    /// uses for "not observed" (`not_tested`, `blocked_external`, `unsupported`)
+    /// is never painted as an error. It is not evidence of breakage, and
+    /// showing a red triangle for a probe that has not finished is exactly the
+    /// "cry wolf" the Doctor exists to avoid. An unknown status from a newer
+    /// backend reads as neutral (`idle`) rather than as a failure.
+    static func statusKind(_ status: String) -> StatusKind {
+        switch status {
+        case "pass": return .connected
+        case "warning": return .pending
+        case "fail", "permission_required": return .error
+        case "not_tested", "blocked_external", "unsupported": return .idle
+        default: return .idle
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -54,7 +73,7 @@ struct DoctorView: View {
                 }
                 Spacer()
                 if let report {
-                    StatusPill(kind: pillKind(report.overall), text: report.overall)
+                    StatusPill(kind: DoctorView.statusKind(report.overall), text: report.overall)
                 }
                 Button(isRunning ? "Checking…" : "Run checks") {
                     Task { await run() }
@@ -101,22 +120,16 @@ struct DoctorView: View {
     }
 
     private func summaryLine(_ report: Report) -> String {
+        // The backend's own order (STATUS_ORDER), including "unsupported": a
+        // status the summary skipped would be counted by the pill's overall but
+        // invisible in the breakdown, so the two could disagree.
         let parts = ["fail", "permission_required", "blocked_external",
-                     "warning", "not_tested", "pass"]
+                     "warning", "not_tested", "unsupported", "pass"]
             .compactMap { key -> String? in
                 guard let n = report.counts[key], n > 0 else { return nil }
                 return "\(n) \(key.replacingOccurrences(of: "_", with: " "))"
             }
         return parts.isEmpty ? "no checks ran" : parts.joined(separator: " · ")
-    }
-
-    private func pillKind(_ status: String) -> StatusKind {
-        switch status {
-        case "pass": return .connected
-        case "warning", "not_tested": return .pending
-        case "unsupported": return .idle
-        default: return .error
-        }
     }
 
     private func run() async {
@@ -182,11 +195,6 @@ private struct CheckRow: View {
     }
 
     private var kind: StatusKind {
-        switch check.status {
-        case "pass": return .connected
-        case "warning", "not_tested": return .pending
-        case "unsupported": return .idle
-        default: return .error
-        }
+        DoctorView.statusKind(check.status)
     }
 }

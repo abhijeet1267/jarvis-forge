@@ -12,7 +12,9 @@ struct ClipboardView: View {
     @State private var items: [Item] = []
     @State private var query = ""
     @State private var error: String?
-    @State private var busy = false
+    /// A plain fact worth saying that is not a failure ("every entry is pinned"),
+    /// kept apart from `error` so it is not painted as one.
+    @State private var notice: String?
 
     private let api = APIClient.shared
 
@@ -87,9 +89,25 @@ struct ClipboardView: View {
                         .onSubmit { Task { await loadItems() } }
                     Button("Search") { Task { await loadItems() } }
                     Spacer()
-                    Button("Clear history") { Task { await clear() } }
-                        .disabled(items.isEmpty)
+                    // The route keeps pinned entries (`keep_pinned=true`), so the
+                    // label says that rather than promising a full wipe it does
+                    // not perform. Enabled by what the backend reports, not by
+                    // the filtered list: a search that matches nothing must not
+                    // hide that there is history to clear.
+                    Button("Clear unpinned") { Task { await clear() } }
+                        .disabled(status.map { $0.entries - $0.pinned <= 0 } ?? true)
+                        .help("Removes every unpinned entry; pinned entries are kept.")
                 }
+            }
+            if let notice {
+                Text(notice).font(V.Font.caption).foregroundStyle(V.textSecondary)
+            }
+            // A paused history is still a history: the entries stay readable
+            // and simply stop growing. Say that beside the list so "Paused —
+            // 12 stored" and a visible list do not read as a contradiction.
+            if status?.paused == true, !items.isEmpty {
+                Text("Capture is paused — these entries stay readable until you resume or clear them.")
+                    .font(V.Font.caption).foregroundStyle(V.textSecondary)
             }
         }
         .padding(V.Space.gutter)
@@ -103,7 +121,9 @@ struct ClipboardView: View {
         } else if status?.enabled != true {
             emptyState
         } else if items.isEmpty {
-            Text("Nothing captured yet. Copy something and it will appear here.")
+            Text(status?.paused == true
+                 ? "Nothing is stored yet, and capture is paused so nothing new will be recorded until you resume."
+                 : "Nothing captured yet. Copy something and it will appear here.")
                 .font(V.Font.caption).foregroundStyle(V.textSecondary)
                 .padding(V.Space.gutter)
         } else {
@@ -126,8 +146,8 @@ struct ClipboardView: View {
             Text("History is off").font(V.Font.cardTitle)
             Text("Turning this on records text you copy so you can find it later. "
                  + "It stays on this Mac, is capped at \(status?.cap ?? 500) entries, "
-                 + "and obvious credentials are skipped. You can pause or clear it "
-                 + "at any time.")
+                 + "and obvious credentials are skipped. You can pause it, or remove "
+                 + "unpinned entries, at any time.")
                 .font(V.Font.caption).foregroundStyle(V.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -191,6 +211,10 @@ struct ClipboardView: View {
             status = try await api.get("/clipboard/status", as: Status.self)
             syncObserver(with: status)
             if status?.enabled == true { await loadItems() } else { items = [] }
+            // A successful read supersedes whatever a previous action reported.
+            // Without this, one failed capture-era request left "Server returned
+            // 409…" over a screen that had since loaded fine.
+            error = nil
         } catch let failure { error = failure.localizedDescription }
     }
 
@@ -202,16 +226,23 @@ struct ClipboardView: View {
                 path += "?query=\(escaped)"
             }
             items = try await api.get(path, as: [Item].self)
+            // Any completed read supersedes a standing hint; `clear()` sets its
+            // own notice after this call, so this cannot erase it.
+            notice = nil
+            error = nil
         } catch let failure { error = failure.localizedDescription }
     }
 
     private func setEnabled(_ on: Bool) async {
-        busy = true
-        defer { busy = false }
         do {
             status = try await api.post("/clipboard/enable?enabled=\(on)", as: Status.self)
             syncObserver(with: status)
-            await loadItems()
+            // The items route answers 409 while history is off (by design), so
+            // asking it right after turning the switch off would paint that
+            // deliberate refusal as a red error over a screen the person just
+            // configured correctly.
+            if status?.enabled == true { await loadItems() } else { items = [] }
+            error = nil
         } catch let failure { error = failure.localizedDescription }
     }
 
@@ -219,29 +250,45 @@ struct ClipboardView: View {
         do {
             status = try await api.post("/clipboard/pause?paused=\(paused)", as: Status.self)
             syncObserver(with: status)
+            // A paused history is not growing, but it is still readable. Reload
+            // so an entry captured just before the pause is shown, and the
+            // summary's stored count matches the list below it instead of
+            // leaving a stale one from before the pause.
+            if status?.enabled == true { await loadItems() } else { items = [] }
         } catch let failure { error = failure.localizedDescription }
     }
 
     private func pin(_ item: Item, _ pinned: Bool) async {
         do {
-            _ = try await api.post("/clipboard/\(item.entry_id)/pin?pinned=\(pinned)",
-                                   as: Status.self)
+            status = try await api.post("/clipboard/\(item.entry_id)/pin?pinned=\(pinned)",
+                                        as: Status.self)
             await loadItems()
         } catch let failure { error = failure.localizedDescription }
     }
 
     private func delete(_ item: Item) async {
         do {
-            _ = try await api.delete("/clipboard/\(item.entry_id)", as: Status.self)
+            status = try await api.delete("/clipboard/\(item.entry_id)", as: Status.self)
             await loadItems()
         } catch let failure { error = failure.localizedDescription }
     }
 
     private func clear() async {
         do {
-            _ = try await api.post("/clipboard/clear?keep_pinned=true",
-                                   as: Status.self)
+            // Clear answers `{"removed": n, **status}`, not a bare status: it is
+            // decoded as the open-ended value here rather than pretended to be
+            // one. What could not be read is reported as unknown, not as zero.
+            struct Cleared: Decodable { let removed: Int? }
+            let cleared = try await api.post("/clipboard/clear?keep_pinned=true",
+                                             as: Cleared.self)
+            status = try await api.get("/clipboard/status", as: Status.self)
             await loadItems()
+            if let removed = cleared.removed, removed == 0 {
+                notice = "Nothing was removed — every stored entry is pinned. Unpin one to clear it."
+            } else {
+                notice = nil
+            }
+            error = nil
         } catch let failure { error = failure.localizedDescription }
     }
 
@@ -252,7 +299,13 @@ struct ClipboardView: View {
     private func copy(_ item: Item) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.content, forType: .string)
-        ClipboardObserver.shared.syncBaseline()
+        // The baseline belongs to the main run loop; hop only when this is not
+        // already the main thread (the observer's own contract).
+        if Thread.isMainThread {
+            ClipboardObserver.shared.syncBaseline()
+        } else {
+            DispatchQueue.main.async { ClipboardObserver.shared.syncBaseline() }
+        }
     }
 }
 

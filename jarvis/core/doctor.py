@@ -26,6 +26,7 @@ here; its outcome-verification fail-open behaviour is not.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import shutil
@@ -33,6 +34,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 #: Statuses, most severe first, for ordering a report.
 STATUS_ORDER = ("fail", "permission_required", "blocked_external", "warning",
@@ -310,20 +312,90 @@ def check_voice(settings: Any) -> List[Check]:
 # Providers
 # ---------------------------------------------------------------------------
 
+def credential_state(provider_id: str, api_key: str, base_url: str) -> str:
+    """One of NO_KEY_REQUIRED / KEY_MISSING / KEY_CONFIGURED.
+
+    A missing credential is only a problem when the endpoint would refuse an
+    unauthenticated request. Two pieces of real evidence decide that, both
+    already used by the call path:
+
+    * the adapter's ``REQUIRES_KEY`` (``gateway.providers``) -- a keyless
+      connector such as a local gateway declares ``False``;
+    * the base URL's host -- loopback (or unspecified/bind-all) is this machine,
+      where an OpenAI-compatible server (LM Studio, llama.cpp) conventionally
+      runs with no key at all. A remote host is somebody else's server and
+      requires one.
+
+    ``provider_id`` is only consulted for its adapter flag; an unknown name is
+    treated as key-requiring, the same safe default ``config`` uses.
+    """
+    if api_key:
+        return "KEY_CONFIGURED"
+    if not _provider_requires_key(provider_id):
+        return "NO_KEY_REQUIRED"
+    if _host_is_local(base_url):
+        return "NO_KEY_REQUIRED"
+    return "KEY_MISSING"
+
+def _provider_requires_key(provider_id: str) -> bool:
+    try:
+        from ..gateway.providers import PROVIDERS
+    except Exception:  # noqa: BLE001
+        return True
+    cls = PROVIDERS.get(str(provider_id or "").strip().lower())
+    if cls is None:
+        return True
+    return bool(getattr(cls, "REQUIRES_KEY", True))
+
+def _host_is_local(base_url: str) -> bool:
+    """Whether the endpoint names this machine.
+
+    An empty URL is not evidence of anything (it means "not resolved here"), so
+    it is reported as not local rather than guessed into the keyless branch.
+    """
+    try:
+        host = (urlparse(str(base_url or "")).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback or host == "0.0.0.0"
+    except ValueError:
+        return False
+
 def check_providers(settings: Any) -> List[Check]:
     """What is configured, and explicitly not whether it can currently answer.
 
     Configuration is cheap and local; calling a provider costs money and needs
     the network, so that stays a deliberate separate action. Reporting
     "configured" as "working" is the confusion this check exists to avoid.
+
+    Credentials are read through ``gateway.selection.effective_key`` -- the same
+    resolver the adapter and the chat gate use -- not just ``llm_api_key``, or a
+    key saved in the AI Settings screen reads as missing here while the
+    assistant is answering with it.
     """
     checks: List[Check] = []
     provider_id = str(getattr(settings, "ai_provider", "") or "")
     api_key = ""
-    try:
-        api_key = str(getattr(settings, "llm_api_key", "") or "")
-    except Exception:  # noqa: BLE001
-        api_key = ""
+    if settings is not None:
+        try:
+            from ..gateway.selection import effective_key
+            api_key = str(effective_key(settings, provider_id) or "")
+        except Exception:  # noqa: BLE001
+            # The Keychain can be unavailable; the env/llm.env value still counts.
+            api_key = str(getattr(settings, "llm_api_key", "") or "")
+    base_url = ""
+    if settings is not None:
+        try:
+            from ..gateway.selection import effective_base_url
+            base_url = str(effective_base_url(settings, provider_id) or "")
+        except Exception:  # noqa: BLE001
+            base_url = str(getattr(settings, "llm_base_url", "") or "")
+
     if not provider_id:
         checks.append(Check(
             "models.provider", "models", "AI provider", "not_tested",
@@ -331,20 +403,42 @@ def check_providers(settings: Any) -> List[Check]:
             action="Configure one in Settings → AI Providers for conversational "
                    "answers. Deterministic commands work without one.",
         ))
+        return checks
+
+    state = credential_state(provider_id, api_key, base_url)
+    checks.append(Check(
+        "models.provider", "models", "AI provider", "pass",
+        f"configured: {provider_id}",
+        evidence={"provider": provider_id,
+                  # Never the value itself: the classification, and whether an
+                  # endpoint is on this machine.
+                  "credential_state": state,
+                  "has_credentials": state == "KEY_CONFIGURED",
+                  "local_endpoint": _host_is_local(base_url)},
+    ))
+
+    if state == "KEY_MISSING":
+        checks.append(Check(
+            "models.credentials", "models", "Provider credentials", "warning",
+            f"{provider_id} is configured for a remote endpoint without a credential",
+            action="Set the provider key in Settings → AI Providers. A local "
+                   "endpoint on 127.0.0.1 does not need one.",
+            evidence={"credential_state": state},
+        ))
+    elif state == "NO_KEY_REQUIRED":
+        # A state, not a fault: this endpoint legitimately authenticates nobody.
+        checks.append(Check(
+            "models.credentials", "models", "Provider credentials", "pass",
+            f"{provider_id} needs no credential"
+            + (" (local endpoint)" if _host_is_local(base_url) else ""),
+            evidence={"credential_state": state},
+        ))
     else:
         checks.append(Check(
-            "models.provider", "models", "AI provider", "pass",
-            f"configured: {provider_id}",
-            evidence={"provider": provider_id,
-                      # Never the value itself.
-                      "has_credentials": bool(api_key)},
+            "models.credentials", "models", "Provider credentials", "pass",
+            "a credential is configured",
+            evidence={"credential_state": state},
         ))
-        if not api_key:
-            checks.append(Check(
-                "models.credentials", "models", "Provider credentials", "warning",
-                f"{provider_id} is configured without a local credential",
-                action="Set the provider key if this provider requires one.",
-            ))
     return checks
 
 # ---------------------------------------------------------------------------
