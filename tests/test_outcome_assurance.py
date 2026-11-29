@@ -298,3 +298,35 @@ class TestFailureIsNeverReportedAsSuccess:
             return
         assert status != "verified", (
             f"a crashing observer reported {status}; degraded paths must never verify")
+
+
+class TestDesktopElementReturnsAVerdict:
+    """The `desktop_element` observer used to return raw tuples while every
+    other observer returned `Observation`, so `verifier_from_spec` called
+    `.to_verification()` on a tuple and got
+    `'tuple' object has no attribute 'to_verification'`.
+
+    The consequence was silent, not loud: every `desktop_element` condition
+    reported UNKNOWN forever. Fail-closed, so no false VERIFIED — but a
+    condition the person declared was never actually checked, while the mission
+    looked like it had one. Found by the independent reviewer, 2026-11-30.
+    """
+
+    def test_the_observer_returns_an_observation_not_a_tuple(self):
+        from jarvis.core.outcome_assurance import observe_desktop_element, Observation
+
+        obs = observe_desktop_element("TextEdit", "definitely-not-present-xyz")
+        assert isinstance(obs, Observation), (
+            f"desktop_element returned {type(obs).__name__}; the caller expects "
+            "an Observation and will report UNKNOWN on anything else")
+        assert obs.status in ("verified", "failed", "unknown")
+
+    def test_a_missing_element_is_a_verdict_not_an_observer_error(self):
+        from jarvis.core.outcome_assurance import verifier_from_spec
+
+        result = verifier_from_spec(
+            '{"kind": "desktop_element", "application": "TextEdit",'
+            ' "keyword": "definitely-not-present-xyz"}', "c1")(None)
+        assert result.status is not None
+        assert "to_verification" not in result.observation, (
+            "the observer's contract regressed; the caller got a non-Observation")

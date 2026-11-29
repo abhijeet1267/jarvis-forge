@@ -574,7 +574,7 @@ def observe_desktop_text(application: str, keyword: str, expected: str, *,
 
 def observe_desktop_element(application: str, keyword: str, *, role: str = "",
                             absent: bool = False,
-                            timeout: float = DEFAULT_TIMEOUT_S) -> Tuple[bytes, bytes]:
+                            timeout: float = DEFAULT_TIMEOUT_S) -> Observation:
     """Observe whether an Accessibility element is present (and enabled).
 
     This is the honest half of a desktop action: the action reports only that
@@ -591,17 +591,22 @@ def observe_desktop_element(application: str, keyword: str, *, role: str = "",
         # require a desktop on import, only when a desktop condition runs.
         found = executor.read_element(application, keyword, role=role)
     except Exception as exc:  # noqa: BLE001 - a broken observer is a failed check
-        return (b"", f"observer error: {type(exc).__name__}: {exc}".encode())
+        return Observation(_UNKNOWN, f"observer error: {type(exc).__name__}: {exc}")
     element = found.get("element") if isinstance(found, dict) else None
     present = bool(element)
+    # Absence is a real observation about the world, not a failure of the check:
+    # a "the dialog went away" condition is satisfied by it.
     if absent:
-        return (b"present" if present else b"absent",
-                b"absent" if not present else b"present")
+        return (Observation(_VERIFIED, f"{keyword!r} is absent")
+                if not present
+                else Observation(_FAILED, f"{keyword!r} is still present"))
     if not present:
-        return (b"absent", f"{keyword!r} not found in {application}".encode())
+        return Observation(_FAILED, f"{keyword!r} not found in {application}")
     enabled = bool(element.get("enabled", True)) if isinstance(element, dict) else True
-    return (b"present-enabled" if enabled else b"present-disabled",
-            f"{keyword!r} in {application}".encode())
+    return Observation(
+        _VERIFIED,
+        f"{keyword!r} is present in {application}"
+        + ("" if enabled else " but disabled"))
 
 def verifier_from_spec(spec: str, condition_id: str):
     """A ``Verifier`` for the mission runner, backed by an assurance observer.
