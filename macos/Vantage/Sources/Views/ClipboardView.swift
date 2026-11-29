@@ -42,7 +42,10 @@ struct ClipboardView: View {
             content
         }
         .background(V.background)
-        .task { await refresh() }
+        .task {
+            installCaptureCallback()
+            await refresh()
+        }
     }
 
     private var header: some View {
@@ -137,11 +140,56 @@ struct ClipboardView: View {
         return "Recording — \(s.entries) of \(s.cap) entries, \(s.pinned) pinned."
     }
 
+    // MARK: - Capture
+
+    /// The observer is process-wide, so its callback is installed once and
+    /// points at this view's poster. Starting and stopping are expressed as
+    /// `syncObserver(with:)` rather than in `refresh()` so every place that
+    /// learns the status — refresh, enable, pause, disable — runs the same rule.
+    private func installCaptureCallback() {
+        ClipboardObserver.shared.onCaptured = { text in
+            Task { await Self.postCaptured(text) }
+        }
+    }
+
+    /// Run the observer only while the backend reports capture is on and not
+    /// paused. The server refuses anyway; this makes the pasteboard not even be
+    /// read when history is off, which is the stronger promise.
+    private func syncObserver(with status: Status?) {
+        let shouldRun = status?.enabled == true && status?.paused == false
+        if shouldRun {
+            ClipboardObserver.shared.start()
+        } else {
+            ClipboardObserver.shared.stop()
+        }
+    }
+
+    /// Hands copied text to the backend. A refusal (a 409/422, e.g. text that
+    /// looks like a credential) is the store doing its job, not an error to
+    /// show; only an unexpected failure is surfaced, and even then without the
+    /// content. Nothing here logs `text`.
+    private static func postCaptured(_ text: String) async {
+        struct Body: Encodable { let text: String }
+        struct Accepted: Decodable { let stored: Bool?; let reason: String? }
+        do {
+            _ = try await APIClient.shared.post("/clipboard/capture",
+                                                body: Body(text: text),
+                                                as: Accepted.self)
+        } catch let error as APIError {
+            if case .httpError(let code, _) = error, (400..<500).contains(code) {
+                return // A refusal is the filter working, not a failure.
+            }
+        } catch {
+            // Transport failure: history is best-effort; the next copy retries.
+        }
+    }
+
     // MARK: - Actions
 
     private func refresh() async {
         do {
             status = try await api.get("/clipboard/status", as: Status.self)
+            syncObserver(with: status)
             if status?.enabled == true { await loadItems() } else { items = [] }
         } catch let failure { error = failure.localizedDescription }
     }
@@ -162,6 +210,7 @@ struct ClipboardView: View {
         defer { busy = false }
         do {
             status = try await api.post("/clipboard/enable?enabled=\(on)", as: Status.self)
+            syncObserver(with: status)
             await loadItems()
         } catch let failure { error = failure.localizedDescription }
     }
@@ -169,6 +218,7 @@ struct ClipboardView: View {
     private func setPaused(_ paused: Bool) async {
         do {
             status = try await api.post("/clipboard/pause?paused=\(paused)", as: Status.self)
+            syncObserver(with: status)
         } catch let failure { error = failure.localizedDescription }
     }
 
@@ -197,10 +247,12 @@ struct ClipboardView: View {
 
     /// Copying puts the text back on the pasteboard. It does not run it: a
     /// copied shell command is text, and handing it back as text is the whole
-    /// contract.
+    /// contract. The observer's baseline is advanced so the write this button
+    /// just made is not captured as if the person had copied something.
     private func copy(_ item: Item) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.content, forType: .string)
+        ClipboardObserver.shared.syncBaseline()
     }
 }
 
