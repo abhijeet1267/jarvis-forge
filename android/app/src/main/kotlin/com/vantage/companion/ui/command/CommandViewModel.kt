@@ -117,12 +117,12 @@ class CommandViewModel(
                     verified = response.hasVerifiedEffect,
                     confirmationRequired = response.confirmationRequired,
                     taskId = response.requestId,
-                    missionId = response.missionId,
+                    missionId = missionOf(response),
                 )
                 _history.value = _history.value + entry
                 // The mission a command became, so the screen can offer its
                 // receipt. Null for an ordinary answer that never became one.
-                _lastMissionId.value = response.missionId
+                _lastMissionId.value = missionOf(response)
                 // Speak only a real assistant answer. The controller's policy
                 // rejects OFF, unavailable, blocked and confirmation-required
                 // replies, and dedupes on request id so a retry of the same
@@ -181,6 +181,20 @@ class CommandViewModel(
         deliver(last.text)
         if (draft.isNotBlank()) _input.value = draft
     }
+
+    /**
+     * The mission id, or null when the command did not become one.
+     *
+     * The wire contract is `mission_id: str = ""` -- blank means "this was an
+     * ordinary answer". A blank string is still non-null, so passing it straight
+     * through made the transcript offer "View mission" for a reply that had no
+     * mission: measured 2026-11-29, an unrecognised command (`intent: unknown`,
+     * `mission_id: ''`) produced a dead button whose tap requested
+     * `/missions/` and took a 307. Normalising here keeps every reader of the
+     * entry honest without changing what the backend sends.
+     */
+    private fun missionOf(response: CommandResponse): String? =
+        response.missionId?.takeIf { it.isNotBlank() }
 
     fun clearError() {
         _error.value = null

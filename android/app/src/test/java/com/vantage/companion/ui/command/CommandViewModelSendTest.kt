@@ -187,4 +187,51 @@ class CommandViewModelSendTest {
         assertEquals(1, server.requestCount)
         assertTrue(vm.history.value.any { it.role == CommandRole.ASSISTANT })
     }
+
+    /**
+     * A blank `mission_id` is not a mission.
+     *
+     * Measured 2026-11-29 on the emulator against a real backend: an
+     * unrecognised command came back `intent: unknown`, `mission_id: ""`, and
+     * the transcript offered "View mission" anyway. Tapping it requested
+     * `/missions/` and took a 307 -- a dead control on a reply that was never a
+     * mission. The backend's own contract is `mission_id: str = ""`, so the
+     * blank is correct wire data; the client must not read it as an id.
+     */
+    @Test
+    fun `a blank mission id does not offer a receipt`() = runBlocking {
+        server.enqueue(MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"reply":"I did not understand that.","intent":"unknown","mission_id":"","actions":[]}"""))
+        val vm = viewModel()
+
+        vm.updateInput("createascratchinTextEditcontainingANDROIDCONNECTEDMISSION")
+        vm.send()
+        settle(vm)
+
+        val last = vm.history.value.last()
+        assertEquals(CommandRole.ASSISTANT, last.role)
+        assertEquals("a reply with no mission must not carry an id", null, last.missionId)
+        assertEquals("no receipt is openable for an ordinary answer", null,
+                     vm.lastMissionId.value)
+    }
+
+    @Test
+    fun `a real mission id is still carried through`() = runBlocking {
+        server.enqueue(MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"reply":"Working on it.","intent":"mission","mission_id":"MIS-abc123","actions":[]}"""))
+        val vm = viewModel()
+
+        vm.updateInput("create a scratch note in TextEdit containing ANDROID CONNECTED")
+        vm.send()
+        settle(vm)
+
+        // The guard must not have swallowed the real case: a mission that does
+        // exist still gets its receipt.
+        assertEquals("MIS-abc123", vm.history.value.last().missionId)
+        assertEquals("MIS-abc123", vm.lastMissionId.value)
+    }
 }
