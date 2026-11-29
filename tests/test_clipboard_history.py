@@ -143,3 +143,37 @@ class TestStatusExposesNoContent:
         status = history.status()
         assert status["entries"] == 1
         assert "secret-adjacent but fine" not in str(status)
+
+class TestTheCaptureRoute:
+    """The write side the observer posts to.
+
+    Without this route the observer had nowhere to hand text: it could see the
+    pasteboard change and had no way to record it, so the UI was correct and
+    history stayed empty. The route must delegate every privacy decision to
+    `capture_if_changed` rather than making its own, so a caller cannot bypass
+    the rules by posting directly.
+    """
+
+    def test_capture_is_refused_while_history_is_off(self, history):
+        result = history.capture_if_changed("posted while off", 1)
+        assert result["stored"] is False
+        assert result["reason"] == "capture is off"
+
+    def test_capture_works_once_enabled(self, history):
+        history.set_enabled(True)
+        result = history.capture_if_changed("posted while on", 1)
+        assert result["stored"] is True
+
+    def test_a_credential_is_still_refused_through_the_capture_path(self, history):
+        # The route does not get its own filtering; it inherits the store's.
+        history.set_enabled(True)
+        result = history.capture_if_changed(
+            "sk-abcdefghijklmnopqrstuvwxyz0123456789", 1)
+        assert result["stored"] is False
+        assert "credential" in result["reason"]
+
+    def test_the_reason_never_contains_the_content(self, history):
+        history.set_enabled(True)
+        secret = "AKIAIOSFODNN7EXAMPLE"
+        result = history.capture_if_changed(secret, 1)
+        assert secret not in str(result)

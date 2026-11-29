@@ -133,5 +133,18 @@ class DeviceCollectBody(BaseModel):
     #: reported; absent means the device has not said, which is not zero.
     report: Dict[str, Any] = {}
 
+class ClipboardCaptureBody(BaseModel):
+    """Text the Mac's pasteboard observer wants recorded.
+
+    `change_count` is optional: the observer has it, but the server also keeps
+    its own seen-counter, so a caller that omits it still cannot cause the same
+    text to be stored twice -- deduplication is `capture_if_changed`'s job.
+    """
+
+    text: str = ""
+    #: The pasteboard changeCount the observer saw, when it supplies one.
+    change_count: Optional[int] = None
+
 __all__ = ["CommandBody", "MemoryBody", "BootstrapBody", "VoiceTextBody",
+           "ClipboardCaptureBody",
            "DeviceMessageBody", "DeviceCollectBody"]

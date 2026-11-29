@@ -1014,6 +1014,7 @@ def get_voice():
 from .schemas import (  # noqa: E402  (re-export; see jarvis/api/schemas.py)
     BootstrapBody,
     CommandBody,
+    ClipboardCaptureBody,
     DeviceCollectBody,
     DeviceMessageBody,
     MemoryBody,
@@ -1109,6 +1110,33 @@ async def companion_status(_: None = Protected) -> Dict[str, Any]:
         "detail": status.detail,
     }
 
+
+@app.post("/clipboard/capture")
+async def clipboard_capture(body: ClipboardCaptureBody,
+                            _: None = Protected) -> Dict[str, Any]:
+    """Record text the Mac's pasteboard observer saw.
+
+    This is the write side of automatic capture. The observer lives in the app
+    (it can see `NSPasteboard.changeCount`); this route is how the app hands the
+    text over. Everything that decides whether to keep it -- opt-in, pause,
+    duplicate, size, credential filtering -- stays in `capture_if_changed`, so a
+    caller cannot bypass the privacy rules by posting here.
+
+    A refusal is answered with `stored: false` and a reason, NOT an error: the
+    observer should not have to distinguish "not interesting" from "broken".
+    """
+    from ..core.clipboard_history import get_clipboard_history
+
+    text = str(body.text or "")
+    # The observer's counter is advisory. The store also deduplicates on
+    # content, so a caller that omits it cannot double-store the same text.
+    change_count = int(body.change_count) if body.change_count is not None else 0
+    history = get_clipboard_history()
+    result = history.capture_if_changed(text, change_count)
+    # The reason is a short classification ("looks like a credential"), never
+    # the content itself.
+    return {"stored": bool(result.get("stored")), "reason": result.get("reason", ""),
+            **history.status()}
 
 @app.get("/clipboard/status")
 async def clipboard_status(_: None = Protected) -> Dict[str, Any]:
