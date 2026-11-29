@@ -9544,3 +9544,51 @@ Lesson for the next session: after changing gateway code, kill the process
 that **holds the gateway port**, and confirm the port is free before
 restarting. A start timestamp is not evidence that the running code is
 current.
+
+## 83. V32.1: bounded correction, and what the audit changed about the plan (2026-11-29)
+
+### Observed-failure correction (new)
+
+`ModelPlanner.propose` gave up on an unusable answer: it logged the problem and
+replied "I did not understand" without asking the model to fix it. Both
+malformed JSON and a well-formed object naming a tool that does not exist
+ended the turn the same way.
+
+Now: one bounded correction. The specific problem is stated, the model gets one
+more attempt, and a second failure stops. Not bounded for tidiness — repeated
+re-asking burns latency and tokens on a model that cannot correct itself.
+Deliberately **not** an escalation to another model, because a malformed answer
+is not evidence that a stronger model would treat policy differently; treating
+it that way would let an invalid response become a route change.
+
+A **policy refusal is not corrected**. Proposing a tool outside the proposable
+risk tiers is the system working, and re-asking would push the model to have
+another go at something already declined.
+
+### Independent review of the dry-run boundary
+
+AST-audited every preview path for calls that would mean it acts
+(`execute`/`run`/`apply`/write/unlink/send…):
+
+| Path | Executing calls |
+|---|---|
+| `jarvis/core/shadow.py` | **none** |
+| `files_routes.preview_file_changes` | only `@router.post` (a decorator) |
+| `missions_routes.shadow_mission` | `shadow.run(...)`, which is the simulator itself — it reads file contents into memory and writes nothing |
+| `missions_routes.preview_steer` | only `@router.post` |
+
+So the preview boundary holds. It is also already reachable from the native app
+(`ShadowMissionView` → `POST /missions/{id}/shadow`), and its honest accounting
+is correct: `not_simulated` steps are excluded from the "previewed" count and
+named explicitly.
+
+### Three P0 areas already existed — recorded so they are not rebuilt
+
+Verified this round rather than assumed: the shadow dry-run (15 tests pass, no
+write paths), the workflow recorder, and file undo. All implemented and wired.
+
+### Still open
+
+Working-tree clean, production untouched on `8e8108a`. Not yet done:
+clipboard workspace, native Doctor acceptance in a running candidate, native
+voice acceptance, and the V32 candidate build.
