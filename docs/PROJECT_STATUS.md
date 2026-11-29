@@ -9456,3 +9456,39 @@ R8 renames Kotlin symbols, so the DEX check looks at wire strings —
 
 Not installed over production: `/Applications/Vantage.app` is still `20a577c`.
 Installing this candidate is an owner decision naming the digest above.
+
+## 81. V31 candidate installed over production (2026-11-29)
+
+Owner approved the exact candidate by name (`Vantage-0.2.0.dmg`, sha256
+`5a77c154…`), and the install was transactional — every step verified before
+the next ran.
+
+1. Re-hashed the DMG before touching anything: `5a77c154…` — matched the
+   approved digest.
+2. Backed up the live `20a577c` bundle to
+   `build/artifacts/backups/Vantage.app-20261129T123021Z-20a577c`
+   (274 MB, signature verified).
+3. Quit through the app's own quit command; `8765` and `8766` confirmed free
+   **before** the bundle moved.
+4. Moved the old bundle aside, installed with `ditto` into an **empty**
+   destination — the step whose absence corrupted the install on the previous
+   rollback attempt.
+5. Verified installed identity before launching: stamp `8e8108a`/`clean`,
+   `codesign --verify --strict` ok, executable
+   `0ad979e7d27d8ecfcc8f0af74bb5d0525ad65158c0fd92a4b3b52b09e39ed332` — the
+   same hash the DMG verification produced.
+6. Launched and proved it serves: dashboard 200, `/health` 401, gateway 401,
+   `stale: false`.
+7. Proved the V31 features actually RUN, not merely exist in the bundle:
+   `_resolve_spoken_decision`, `queued_messages`, `DeviceOutbox`,
+   `desktop_resize_window` all present; the new `device_messages`,
+   `device_reports` and `device_drops` tables migrated into the live profile;
+   and `GET /devices` answers with 11 rows every one of which carries
+   `queued_messages`.
+8. Profile intact: 156 missions, `integrity_check: ok`.
+
+**Rollback:** `build/artifacts/backups/Vantage.app-20261129T123021Z-20a577c`
+is the verified previous build. Restore with
+`scripts/rollback_vantage.sh <that path>` — which moves the bundle aside and
+installs into an empty destination, rather than the `ditto`-over-live-bundle
+command that corrupted the last attempt.
