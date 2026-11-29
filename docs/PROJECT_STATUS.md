@@ -9323,3 +9323,37 @@ into the lock screen. Recorded as required behaviour, not a defect.
 `/Applications/Vantage.app` still dated 2026-11-28 15:55 (the candidate was
 never installed over it); `/dashboard` 200; the production gateway on 8766
 answers 401 without a token.
+
+## 78. V30 candidate installed over production (2026-11-29)
+
+Owner approved the exact candidate by name (`Vantage-0.2.0.dmg`, sha256
+`7f774826…`), and the install was transactional.
+
+**Sequence, all verified:**
+
+1. Re-hashed the DMG before touching anything: `7f774826…` — matched the
+   approved digest exactly.
+2. Backed up the live bundle to
+   `build/artifacts/backups/Vantage.app-20261129T082837Z-d407c0b`
+   (273 MB, `ditto`, `codesign --verify --strict` ok, stamp `d407c0b`).
+3. Quit the running app through its own quit command; `8765` and `8766`
+   both released.
+4. Mounted the DMG, **moved** the old bundle aside (not deleted), installed
+   with `ditto`.
+5. Verified the installed artifact: `com.jarvisforge.vantage`, `0.2.0`,
+   stamp `20a577c`/`clean`, executable `258139f0…e660ff`, signature valid.
+6. Launched and proved it serves: dashboard 200, `/health` 401, gateway 401;
+   `/health/identity` reports `stale: false` ("the running process is newer
+   than every source file").
+7. Confirmed the fixes are inside the packaged source: the lease-roster
+   denial in both `jarvis/api/app.py` and `jarvis/companion/gateway.py`, and
+   the target-bound verifier in `jarvis/core/outcome_assurance.py`.
+8. Confirmed the user profile survived: `~/.jarvis-forge` 19 MB,
+   **156 missions** still present.
+
+**Rollback:** `build/artifacts/backups/Vantage.app-20261129T082837Z-d407c0b`
+is the verified previous build. To restore, quit the app and `ditto` it back
+over `/Applications/Vantage.app`.
+
+The `/Applications` folder also carries older `.backup-*` / `.prev*` bundles
+from earlier rounds; they were left untouched.
