@@ -371,10 +371,21 @@ def _is_phone_denied(path: str) -> bool:
     if path in PHONE_DENIED:
         return True
     if path.startswith("/missions/"):
+        tail = path.rstrip("/")
+        # A cross-mission roster inside the mission namespace. `PHONE_DENIED`
+        # above cannot express it: that set is matched exactly, so it only ever
+        # denied `/leases/active`, while the route the Safety Center actually
+        # serves is `/missions/leases/active` -- and `"/missions/"` is a prefix
+        # rule, so the prefix won and a companion could read every active
+        # approval lease. Measured 2026-11-29: `_path_allowed("phone",
+        # "/missions/leases/active")` returned True here and in the gateway,
+        # while `/missions/leases/{id}/revoke` was refused -- the read was open
+        # and the revocation was not, which is the wrong half to leave open.
+        if tail.endswith("/leases/active"):
+            return True
         # Read-back is `GET /missions/{id}` (and its receipt/proof/continuation),
         # none of which end in a write verb. Matched on the suffix rather than
         # the whole path because the id sits in the middle of it.
-        tail = path.rstrip("/")
         return any(tail.endswith(suffix) for suffix in PHONE_DENIED_MISSION_SUFFIXES)
     return False
 

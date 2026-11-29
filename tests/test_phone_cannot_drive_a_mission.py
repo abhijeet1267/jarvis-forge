@@ -28,6 +28,11 @@ MISSION_WRITES = (
     "/missions/MIS-abc/shadow",
     "/missions/MIS-abc/steps/S2/decide",
     "/missions/MIS-abc/leases/LEASE-1/revoke",
+    # A cross-mission roster is a read, so no verb in the list above names it.
+    # It was open at BOTH layers until 2026-11-29: `PHONE_DENIED` holds the
+    # exact string `/leases/active`, but the route lives under the mission
+    # prefix as `/missions/leases/active`, and the prefix rule matched first.
+    "/missions/leases/active",
 )
 
 #: What a companion legitimately needs: its own mission's state and result.
@@ -92,3 +97,53 @@ def test_the_two_layers_agree_on_every_path_they_are_asked_about():
 
     for path in MISSION_WRITES + MISSION_READS:
         assert (not _phone_allowed(path)) or _path_allowed("phone", path), path
+
+
+def test_no_mission_route_reaches_a_phone_unless_it_is_a_known_read():
+    """Derived from the router, so a route added later cannot slip through.
+
+    The case that motivated this: `/missions/leases/active` existed, returned
+    every active approval lease, and neither layer denied it -- while the
+    revocation beside it was denied. Enumerating the router instead of a
+    hand-written list is what makes the next such route fail this test rather
+    than ship.
+    """
+    import pathlib
+    import re
+
+    from jarvis.api.app import _path_allowed
+
+    src = pathlib.Path("jarvis/api/missions_routes.py").read_text(encoding="utf-8")
+    prefix = "/missions"
+    routes = set(re.findall(r'@router\.(get|post|patch|put|delete)\("([^"]+)"', src))
+    assert routes, "the router regex found no routes; this test would prove nothing"
+
+    # GET read-back of one mission is the only thing a companion may do. The
+    # parameter names differ per route, so both sides are normalized to `*`.
+    #
+    # `/interrupted` is the one roster still open, and it is not of the same
+    # kind as `/leases/active`: it lists only missions already stuck, as resume
+    # prompts for the person who owns them, and it carries no cross-mission
+    # credential. Recorded here as a decision rather than left to look like the
+    # leak above -- narrowing it is a product choice about the phone's resume
+    # UI, not a security fix.
+    known_reads = {
+        "/*", "/*/receipt", "/*/proof", "/*/continuation",
+        "/continuation",   # the interrupted-mission roster: a resume prompt
+        "/interrupted",    # see the comment above: deliberate, revisit separately
+    }
+    leaked = []
+    for method, raw in sorted(routes):
+        if method != "get":
+            continue
+        shape = re.sub(r"\{[^}]+\}", "*", raw)
+        if shape in known_reads:
+            continue
+        concrete = re.sub(r"\{[^}]+\}", "X", prefix + raw)
+        if _path_allowed("phone", concrete):
+            leaked.append(f"GET {prefix}{raw}")
+
+    assert leaked == [], (
+        "these GET routes are reachable from a phone but are not one-mission "
+        "read-back, so a companion can read across missions:\n  "
+        + "\n  ".join(leaked))

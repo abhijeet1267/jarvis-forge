@@ -88,8 +88,15 @@ PHONE_DENIED_MISSION_SUFFIXES: tuple = (
 
 
 def _mission_write(path: str) -> bool:
-    """Whether ``path`` asks a mission to change state."""
+    """Whether ``path`` asks a mission to change state, or lists them all."""
     tail = path.rstrip("/")
+    # The cross-mission lease roster is a read, so the verb list below cannot
+    # express it -- and leaving it out meant a paired phone could read every
+    # active approval lease while `/missions/leases/{id}/revoke` was refused.
+    # Measured 2026-11-29: `_phone_allowed("/missions/leases/active")` was True
+    # here and in the backend. Denied by name so both layers agree.
+    if tail.endswith("/leases/active"):
+        return True
     return any(tail.endswith(suffix) for suffix in PHONE_DENIED_MISSION_SUFFIXES)
 
 # ---------------------------------------------------------------------------
