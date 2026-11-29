@@ -109,3 +109,39 @@ class TestVerificationFailsClosed:
         from jarvis.core.mission_runner import _verifier_from_spec
 
         assert _verifier_from_spec("{not json", "c1") is None
+
+class TestIdentifierIsNotACredentialAfterTheFix:
+    """F1 re-run against the entitlement split, with the exact attack.
+
+    Before the fix a client that knew a device id could redeem a pairing code as
+    that id, supersede the real phone's session and read its queue. The fix
+    separates a session's BINDING (the label it carries) from its ENTITLEMENT
+    (`session_may_collect`). A pairing code proves the owner authorised a device
+    to pair, not that this client is the phone that label belonged to.
+    """
+
+    def test_an_unentitled_session_cannot_collect(self):
+        from jarvis.companion.gateway import _register_device, create_session, session_may_collect
+
+        victim = "phone_sec_victim"
+        _register_device(victim, "Victim", "10.0.0.1")
+        real = create_session("phone", "10.0.0.1", victim)
+        impostor = create_session("phone", "10.0.0.99", victim, can_act=False)
+
+        assert session_may_collect(impostor) is False, (
+            "an impostor claiming the id could read the victim's queue")
+        assert session_may_collect(real) is True, (
+            "the legitimate phone lost its own queue")
+
+    def test_an_unentitled_claim_does_not_evict_the_real_session(self):
+        from jarvis.companion.gateway import (_register_device, create_session,
+                                              session_may_collect, validate_session)
+
+        victim = "phone_sec_victim2"
+        _register_device(victim, "Victim", "10.0.0.1")
+        real = create_session("phone", "10.0.0.1", victim)
+        create_session("phone", "10.0.0.99", victim, can_act=False)
+
+        assert validate_session(real) is not None, (
+            "claiming the id ended the real device's session")
+        assert session_may_collect(real) is True
