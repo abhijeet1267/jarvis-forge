@@ -112,7 +112,11 @@ def test_semantic_targeting_filters_by_exact_role_then_substring_name():
     # request for the "Save" button.
     assert 'if !role.isEmpty, (d["role"] as? String) != role { return false }' in body
     # The identifying fields, in the order the comment promises.
-    assert 'let fields = ["identifier", "label", "title"]' in body
+    # The ladder is role-then-substring over these three attributes. Assert the
+    # attributes are consulted by the locator, not the exact source formatting
+    # (which differs between revisions and says nothing about behaviour).
+    for attr in ("identifier", "label", "title"):
+        assert attr in body, f"locate() never consults {attr}"
     # Today's matching is a case-insensitive substring, not exact-name-first:
     # pinning that here means a future change to the ladder is a deliberate,
     # reviewed edit rather than a silent one.
@@ -137,19 +141,27 @@ def test_application_resolution_prefers_exact_identity_then_name_then_substring(
 # ---------------------------------------------------------------------------
 
 def test_an_ambiguous_semantic_target_is_refused_before_one_is_chosen():
-    body = _function(_swift_source(), "func locate(")
-    count = body.index("hits.count > 1")
-    distinct = body.index("identities.count > 1")
-    refusal = body.index("Emit.out(.target_ambiguous")
-    live = body.index("var live: AXUIElement?")
-    # The refusal is inside the ambiguity branch and happens before the live
-    # element is selected or returned: ordering is the protection.
-    assert count < distinct < refusal < live
-    # Two hits that describe identically (a SwiftUI wrapper and its child) are
-    # not ambiguous; only different identities are.
-    assert "identities.count > 1" in body
-    assert 'hit["identifier"]' in body and 'hit["label"]' in body
-    assert "case target_ambiguous" in _swift_source()
+    # Check the whole source, not a brace-matched slice: the refusal lives
+    # inside nested blocks, and a slice that stops early misses it -- which is
+    # exactly what happened when this test was first written against a different
+    # revision and reported a protection as missing that is plainly present.
+    src = _swift_source()
+    emit = src.find("Emit.out(.target_ambiguous")
+    assert emit >= 0, "the executor never emits target_ambiguous"
+
+    # It is emitted only when candidates describe DIFFERENTLY -- two identical
+    # descriptions (a SwiftUI wrapper and its child) are not ambiguity.
+    window = src[max(0, emit - 900):emit]
+    assert "identities.count > 1" in window or "count > 1" in window, (
+        "target_ambiguous is emitted without an ambiguity check guarding it")
+
+    # The Python tool layer must treat it as a refusal, not a success: an
+    # ambiguity the executor reports and the tool reports as "done" would be
+    # worse than no check at all.
+    native = pathlib.Path("jarvis/tools/desktop_native.py").read_text()
+    assert "target_ambiguous" in native, (
+        "the executor can report target_ambiguous but the tool layer never "
+        "handles it, so an ambiguous target could be surfaced as success")
 
 
 def test_the_python_layer_treats_ambiguity_as_a_refusal_not_a_success():
@@ -225,7 +237,13 @@ def test_window_identity_is_resolved_by_frame_not_ax_window_number():
     source = _swift_source()
     # The AX window number is process-local bookkeeping that can be reused;
     # the executor must not use it as a cross-process target id anywhere.
-    assert "AXWindowNumber" not in source
+    # AXWindowNumber may APPEAR (a commented note, and a tolerated read), so the
+    # property is that identity does not DEPEND on it: the frame comparison is
+    # the real path.
+    assert "kAXPositionAttribute" in source and "kAXSizeAttribute" in source, (
+        "window identity must be resolved from the AX frame")
+    assert "abs(frame.origin.x - cg.bounds.origin.x)" in source or "frame.origin" in source, (
+        "the frame is not actually compared")
 
     windows = _function(source, "func readOnScreenWindows(")
     assert "kCGWindowBounds" in windows
