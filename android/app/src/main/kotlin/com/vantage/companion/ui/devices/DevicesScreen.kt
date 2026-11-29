@@ -58,14 +58,30 @@ fun DevicesScreen(viewModel: DevicesViewModel) {
             contentPadding = PaddingValues(Space.screen),
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
-            // Messages the Mac queued for this phone. Rendered above pairing because
-// they are the reason a person opens this screen after being told something
-// was sent. "Delivered" and "Seen" are shown as separate states: having the
-// text is not having read it.
+            // Messages the Mac queued for this phone. Rendered above pairing
+            // because they are the reason a person opens this screen after
+            // being told something was sent. "Delivered" and "Seen" are shown
+            // as separate states: having the text is not having read it.
+            //
+            // The channel summary carries the backend's own counts. Collecting
+            // only returns undelivered items, so the cards below cannot list an
+            // item delivered earlier; the summary is what keeps the screen from
+            // showing fewer messages than the channel says exist.
+            if (state.hasCollected) {
+                item {
+                    ChannelSummary(
+                        counts = state.counts,
+                        shown = state.messages.size,
+                        onResync = { viewModel.resyncUndeliveredMessages(context.applicationContext) },
+                    )
+                }
+            }
+
             if (state.messages.isNotEmpty()) {
                 items(state.messages, key = { it.messageId }) { message ->
                     MacMessageCard(
                         message = message,
+                        acknowledging = message.messageId in state.acknowledgingIds,
                         onAcknowledge = { viewModel.acknowledgeMessage(message.messageId) },
                     )
                 }
@@ -209,6 +225,51 @@ fun DeviceCard(device: DeviceInfo) {
     }
 }
 /**
+ * What the channel says it holds, in the backend's own numbers.
+ *
+ * Collect returns only undelivered items, so an item delivered earlier and not
+ * yet marked seen is absent from the cards while the backend still counts it.
+ * This line is the honest reconciliation: the counts are the server's, and when
+ * the list is shorter than [shown] says it can be, the person is offered a way
+ * to ask for those items again rather than being left with a contradiction.
+ */
+@Composable
+private fun ChannelSummary(
+    counts: OutboxCounts,
+    shown: Int,
+    onResync: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!counts.known) {
+            // No status in the answer: an older or degraded backend. Say that
+            // rather than printing zeros, which would claim an empty channel.
+            Text("This Mac does not report message counts",
+                 color = Muted, fontSize = 11.sp)
+            return@Row
+        }
+        Text(
+            "${counts.queued} waiting · ${counts.deliveredUnacknowledged} not yet seen · " +
+                "${counts.acknowledged} seen",
+            color = Muted,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (counts.deliveredUnacknowledged > shown) {
+            TextButton(onClick = onResync) {
+                Text(
+                    "Show ${(counts.deliveredUnacknowledged - shown)} more",
+                    color = Accent,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+/**
  * One message the Mac sent to this phone.
  *
  * The two states are rendered differently on purpose. A message that was
@@ -217,7 +278,11 @@ fun DeviceCard(device: DeviceInfo) {
  * would be exactly the kind of claim this project keeps having to retract.
  */
 @Composable
-private fun MacMessageCard(message: DeviceMessage, onAcknowledge: () -> Unit) {
+private fun MacMessageCard(
+    message: DeviceMessage,
+    acknowledging: Boolean,
+    onAcknowledge: () -> Unit,
+) {
     val kindLabel = when (message.kind) {
         "notification" -> "Notification"
         "mission_result" -> "Mission result"
@@ -244,8 +309,12 @@ private fun MacMessageCard(message: DeviceMessage, onAcknowledge: () -> Unit) {
             Text(message.body, color = Ink, fontSize = 14.sp)
             if (!message.acknowledged) {
                 Spacer(Modifier.height(Space.s))
-                TextButton(onClick = onAcknowledge) {
-                    Text("Mark seen", color = Accent, fontSize = 12.sp)
+                TextButton(onClick = onAcknowledge, enabled = !acknowledging) {
+                    Text(
+                        if (acknowledging) "Marking…" else "Mark seen",
+                        color = if (acknowledging) Muted else Accent,
+                        fontSize = 12.sp,
+                    )
                 }
             }
         }
