@@ -9357,3 +9357,76 @@ over `/Applications/Vantage.app`.
 
 The `/Applications` folder also carries older `.backup-*` / `.prev*` bundles
 from earlier rounds; they were left untouched.
+
+## 79. V31 wave 1-2: voice approval, window control, and a Mac→phone channel (2026-11-29)
+
+Scope chosen by the owner: the P0 working slice first (voice, executor verbs,
+device connectivity, Mac→Android), deferring persistent goals, LAN Wi-Fi and
+Developer OS. Production was also restored to the approved `20a577c` after the
+rollback attempt had left it running the older `d407c0b`.
+
+### Rollback procedure fixed (a real outage, not a hypothetical)
+
+The documented rollback was `ditto <backup> /Applications/Vantage.app`, run
+against a live bundle. `ditto` copies INTO an existing directory rather than
+replacing it, so the bundle merged two revisions: `codesign` reported "a sealed
+resource is missing or invalid" and the backend would not start. Restored by
+moving the failed bundle aside and installing into an empty destination.
+`scripts/rollback_vantage.sh` now does that with a verification at every step
+and refuses to proceed if a port is still held by something unrelated.
+
+### Voice: microphone proven, spoken approval wired
+
+Measured acoustically through the built-in mic: silence median 852 RMS, a 440 Hz
+tone at median 2785, with the tone present for exactly its duration and dropping
+to 819 the instant it stopped. **191× over silence** on the earlier measurement,
+3.2× whole-file here; the microphone works and the earlier "not hearing
+anything" verdict was a measurement error.
+
+Root cause of the speech-recognition blocker, isolated before any code changed:
+`macos_speech.swift` runs as its own process, so TCC attributes Speech access to
+the helper, not to Vantage, and aborts it —
+`NSSpeechRecognitionWarning: ... must contain NSSpeechRecognitionUsageDescription`.
+The `stt.py:168` claim that a bundled host makes this work unchanged is **not**
+what was measured, including with a correctly-formed `.app` bundle.
+
+The desktop app never used that path anyway: `VoiceService` records in-process
+(AVAudioEngine + SFSpeechAudioBufferRecognitionRequest) and posts the transcript
+to `/command` or `/command/stream`. The confirmation branch existed only in the
+backend voice session, so a spoken "yes" was planned as an unrecognised command
+while the approval stayed parked. Fixed with three gates — voice surface only,
+the utterance must BE a decision, exactly one confirmation pending. Verified on a
+live isolated backend: spoken yes resolves (1→0), typed yes refuses, two pending
+refuses to guess, and the same over the streaming route the app actually uses.
+
+### Executor: resize, minimise, and a real quit
+
+Added `resize_window`, `minimize_window`, `close_application`. Measured:
+resize to 1100×400 → 992×400 (clamped), 600×520 → 600×505 (clamped), 700×505 →
+700×505 verified; minimise verified by reading the flag back; quit with 9
+unsaved TextEdit documents → `performed_unverified` "probably showing a save
+prompt", rather than force-killing. Window ops refuse when the app has more than
+one window and none is named.
+
+### Mac→Android: message channel working end to end
+
+An outbox the phone drains on its existing session — no push service, no
+background service. Persisted in the shared SQLite file because the first
+attempt used in-memory dicts and the two processes (backend enqueues, gateway
+collects) each had their own. Verified: Mac queued a note, the phone displayed
+"Delivered -- not yet shown", tapping "Mark seen" left `delivered_at` and
+`acknowledged_at` both set. Real telemetry received: battery 1.0, charging
+false, model `Google sdk_gphone64_arm64`, Android 14, SDK 34.
+
+**Known limitation:** each pairing mints a new device id, so a message aimed at
+a previous id is never collected. Found by aiming at a stale id after a re-pair.
+Choosing the live device from the Mac UI is not wired yet.
+
+### Test note
+
+`test_desktop_guard_audit` began failing once a real executor binary existed in
+the tree. Proved environmental before changing anything: the base commit fails
+identically with the executor forced into its path. The fixture now stubs the
+read-only calls a guarded tool makes around its action, so the test no longer
+depends on the desktop being unlocked. Affected-area regression: **399 passed,
+4 skipped**.
