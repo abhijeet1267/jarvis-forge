@@ -9621,3 +9621,48 @@ The audit's judgement held — rebuilding them would have been a regression.
 Not done: native Doctor/Clipboard acceptance in a running app, native voice
 through the app's TCC identity, a clipboard capture daemon (the store and API
 are complete; nothing polls the pasteboard yet), and physical USB.
+
+## 85. V32.2: real parallel execution, and the hole it found (2026-11-29)
+
+Six workers dispatched in ONE message before any implementation code was
+written. Ledger at `build/artifacts/v322/AGENT_LEDGER.md`.
+
+| Worker | Role | Runtime | Calls | Result |
+|---|---|---|---|---|
+| a2ab245c024320475 | Security review | 5.2s | **0** | **FAILED** |
+| a146441c236bb5cb2 | Release/migration | 449s | 34 | COMPLETE `a6829cf` |
+| a0d3701ab5516f82a | Model escalation | 558s | 40 | COMPLETE |
+| ab1d8ed84ff46fa82 | Pasteboard observer | 1257s | 82 | COMPLETE `70daab8` |
+| ae3bca02d787ac897 | Preview + undo | 2166s | 143 | COMPLETE `e1c17e9` |
+| a1b2da3f81a261e86 | Device identity | 8191s | 160 | COMPLETE `244bdd5` |
+
+### The critical finding, and it was real
+
+A client that knew a device id could redeem a pairing code as that id,
+supersede the real phone's session, and **read its queued private messages**,
+because `collect` resolves the device from the session. Reproduced before any
+fix: `collect` returned `['PRIVATE NOTE FOR X']` and the legitimate session was
+dead.
+
+The worker split a session's BINDING (the label it carries) from its
+ENTITLEMENT (`session_may_collect`). Re-verified after: impostor cannot
+collect, the legitimate phone still can, its session survives.
+
+The cost of that rule is that a phone which lost its data cannot recover its
+queue alone. Closed by wiring the owner's side: `POST /devices/{id}/re-trust`
+plus a control in the device detail, granting ONE next pairing. Verified:
+impostor cannot bind -> owner grants -> wiped phone binds -> **the grant is
+single-use** -> it collects the stranded note.
+
+### Concurrency lessons, recorded honestly
+
+* Workers share one git index. Agent B's staged files were swept into the
+  lead's commit; Agent C had to commit on top of a moved HEAD. Content verified
+  intact, but attribution is muddled. **Next time: `isolation: "worktree"`.**
+* One worker failed outright (zero tool calls, invented paths, asked
+  permission). Logged FAILED; the security review is the lead's, and is
+  therefore NOT independent.
+* The worker that could not finish its own task (clipboard observer, no
+  `/clipboard/capture` route) built to the natural contract and said so instead
+  of editing outside its ownership. That is the right behaviour and it cost one
+  lead commit to close.
