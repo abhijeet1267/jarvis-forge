@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.vantage.companion.data.api.ApiException
 import com.vantage.companion.data.api.VantageApiClient
 import com.vantage.companion.data.local.SessionStore
+import com.vantage.companion.data.local.DeviceIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,8 @@ sealed interface SetupUiState {
 class SetupViewModel(
     private val api: VantageApiClient,
     private val store: SessionStore,
+    /** Used only to derive a stable device id; never held beyond that. */
+    private val appContext: android.content.Context? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<SetupUiState>(SetupUiState.Idle)
@@ -149,9 +152,18 @@ class SetupViewModel(
                 // the id has to exist by then. It used to be generated after,
                 // which meant the backend registered the phone and never learned
                 // its name.
+                //
+                // The id is derived from the platform's own stable identifier
+                // rather than minted at random. A random id made every reinstall
+                // a brand new device, so a message the Mac had queued for the
+                // previous identity was stranded -- measured: one emulator
+                // produced three different ids across three pairings. The id is
+                // a routing label, not a credential; the session token is still
+                // what proves who is calling.
                 if (store.deviceId.value.isBlank()) {
-                    val deviceId = "phone_${UUID.randomUUID().toString().take(8)}"
-                    val deviceName = Build.MODEL ?: "Android"
+                    val stable = appContext?.let { DeviceIdentity.stableId(it) }
+                    val deviceId = stable ?: "phone_${UUID.randomUUID().toString().take(8)}"
+                    val deviceName = DeviceIdentity.defaultName()
                     store.saveDeviceIdentity(deviceId, deviceName)
                 }
 
@@ -223,9 +235,10 @@ class SetupViewModel(
     class Factory(
         private val api: VantageApiClient,
         private val store: SessionStore,
+        private val appContext: android.content.Context? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            SetupViewModel(api, store) as T
+            SetupViewModel(api, store, appContext) as T
     }
 }

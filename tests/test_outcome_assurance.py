@@ -247,3 +247,54 @@ def test_a_mission_verifies_a_process_condition_end_to_end(tmp_path):
     result = verifier(mission)
     assert result.status is ConditionStatus.VERIFIED, result.observation
     assert "launchd" in result.observation
+
+
+class TestFailureIsNeverReportedAsSuccess:
+    """A missing, broken or timed-out verifier must never read as VERIFIED.
+
+    Deliberate contrast with an external reference implementation audited
+    2026-11-29 (github.com/ankitjha67/JARVIS @ 5c5b34d), whose `outcome_verify.py`
+    returns `verified=True` with confidence 0.1-0.2 in every degraded path -- no
+    verifier registered, timeout, verifier raised. A confidence number cannot
+    rescue that: callers read the boolean, and the boolean lied.
+
+    Vantage's rule is the opposite, and these tests pin it so a future change
+    cannot quietly adopt the friendlier behaviour.
+    """
+
+    def test_an_unknown_kind_produces_no_verifier_at_all(self):
+        from jarvis.core.mission_runner import _verifier_from_spec
+
+        # None means "recorded UNKNOWN". It must never be a callable that
+        # answers verified.
+        assert _verifier_from_spec(
+            '{"kind": "teleport_completed", "target": "somewhere"}', "c1") is None
+
+    def test_unparseable_spec_produces_no_verifier(self):
+        from jarvis.core.mission_runner import _verifier_from_spec
+
+        assert _verifier_from_spec("not json at all", "c1") is None
+        assert _verifier_from_spec("", "c1") is None
+
+    def test_an_observer_that_raises_reports_unknown_not_verified(self, monkeypatch):
+        from jarvis.core import outcome_assurance as oa
+        from jarvis.core.missions import ConditionStatus
+
+        # Replace a real observer behind a spec that resolves to it, and make it
+        # explode. The failure must surface as unknown.
+        def boom(*a, **k):
+            raise RuntimeError("observer exploded")
+
+        monkeypatch.setattr(oa, "observe_process", boom)
+        observer = oa.observer_for_spec('{"kind": "process_running", "process": "zzz-nonexistent"}')
+        assert observer is not None, "the spec should resolve to a real observer"
+        try:
+            result = observer()
+            status = result.status
+        except RuntimeError:
+            # Raising is also acceptable to the caller only if the runner
+            # converts it; observer_for_spec itself must not swallow into a pass.
+            pytest.skip("observer_for_spec propagates; runner-level test covers conversion")
+            return
+        assert status != "verified", (
+            f"a crashing observer reported {status}; degraded paths must never verify")

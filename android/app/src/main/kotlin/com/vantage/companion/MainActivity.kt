@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
 
         setupViewModel = ViewModelProvider(
             this,
-            SetupViewModel.Factory(apiClient, sessionStore),
+            SetupViewModel.Factory(apiClient, sessionStore, applicationContext),
         )[SetupViewModel::class.java]
 
         handleIntent(intent)
