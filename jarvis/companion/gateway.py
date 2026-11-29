@@ -142,11 +142,36 @@ _pairing_codes: Dict[str, Tuple[float, str]] = {}
 # re-trusted its next pairing on the Mac -- gets `can_act = True`.
 _sessions: Dict[str, Tuple[float, str, str, str, bool]] = {}
 
-#: device_id -> monotonic deadline until which the next pairing of that id may
-#: bind to it. Set only by `POST /companion/re-trust`, which is loopback-only:
-#: the owner, on the Mac, saying "the next client to pair as this id is the
-#: same phone". One-shot; consumed by the pairing it authorizes.
-_retrust_windows: Dict[str, float] = {}
+#: device_id -> (monotonic deadline, pairing_code, surface). Set only by
+#: `POST /companion/re-trust`, which is loopback-only: the owner, on the Mac,
+#: saying "the phone pairing with THIS code is my phone". One-shot; consumed by
+#: the pairing it authorizes.
+#:
+#: The grant is bound to the *pairing code* it was issued for, not to the
+#: device id and a clock. A grant keyed on (device id, time) is raceable: any
+#: client that knows the id and presents any valid code inside the window
+#: consumes it, so the owner ends up authorizing "the next thing that asks"
+#: rather than the pairing they meant. The code is the credential the owner
+#: hands to the intended phone, so binding to it makes the grant usable only
+#: by a redeem presenting that code.
+#:
+#: An empty ``pairing_code`` means the grant was issued while no code was live
+#: (the Mac lets the owner click "Allow next pairing" whether or not a code is
+#: on screen). At the next mint for its surface it binds to that code, which
+#: only the Mac itself can trigger (`issue_pairing_code` is reachable only
+#: through loopback). Empty is matched only by a caller that passes no code at
+#: all -- never by a redeem, which always passes the code it consumed -- so an
+#: empty grant cannot be spent through the routes; it is the in-process
+#: contract that predates code binding (see `may_bind_device`).
+#:
+#: What remains racy is the code itself: it is a bearer credential, so whoever
+#: redeems that exact code before the owner's phone does -- and claims the
+#: device id -- is treated as the intended phone. Learning it requires seeing
+#: the Mac's screen (the code is never sent anywhere but the phone and is
+#: replaced by each new mint). The gateway cannot tell two handsets presenting
+#: the same code apart; binding to the code is the tightest the existing
+#: code mechanism allows.
+_retrust_windows: Dict[str, Tuple[float, str, str]] = {}
 
 SESSION_CAP = 500
 BOOTSTRAP_CAP = 20
@@ -184,13 +209,13 @@ def _capped_cleanup(store: Dict, cap: int) -> None:
             del store[k]
 
 
-def _capped_deadline_cleanup(store: Dict[str, float], cap: int = 500) -> None:
-    """Drop expired deadlines from a ``device_id -> deadline`` map, then trim."""
+def _capped_deadline_cleanup(store: Dict[str, Tuple[float, ...]], cap: int = 500) -> None:
+    """Drop expired entries from a ``key -> (deadline, ...)`` map, then trim."""
     now = time.monotonic()
-    for key in [k for k, deadline in store.items() if now > deadline]:
+    for key in [k for k, value in store.items() if now > value[0]]:
         del store[key]
     if len(store) > cap:
-        for key in sorted(store, key=store.get)[:len(store) - cap]:
+        for key in sorted(store, key=lambda k: store[k][0])[:len(store) - cap]:
             del store[key]
 
 
@@ -201,6 +226,7 @@ def issue_pairing_code(surface: str = "phone") -> str:
     code for the same surface.
     """
     _capped_cleanup(_pairing_codes, BOOTSTRAP_CAP)
+    _capped_deadline_cleanup(_retrust_windows)
     # Enforce the documented "one live code per surface" rule: a freshly
     # generated code invalidates any un-redeemed code for the same surface,
     # so an old QR screenshot can no longer pair a device.
@@ -210,6 +236,16 @@ def issue_pairing_code(surface: str = "phone") -> str:
     code = secrets.token_hex(PAIRING_CODE_BYTES // 2)
     expires = time.monotonic() + PAIRING_CODE_TTL
     _pairing_codes[code] = (expires, surface)
+    # A re-trust granted while no code was live binds to THIS code: the owner
+    # allowed the next pairing, and the Mac is the only peer that can mint one
+    # (see `_retrust_windows`). A grant that named a code which was then
+    # superseded cannot redeem the new one, so an old grant never reaches it.
+    for device_id, (deadline, granted_code, granted_surface) in list(
+            _retrust_windows.items()):
+        if not granted_code and granted_surface == surface:
+            _retrust_windows[device_id] = (deadline, code, surface)
+            log.info("companion re-trust bound to a newly issued pairing code",
+                     extra_fields={"device_id": device_id})
     log.info("companion pairing code issued", extra_fields={
         "surface": surface, "ttl": PAIRING_CODE_TTL,
     })
@@ -217,7 +253,15 @@ def issue_pairing_code(surface: str = "phone") -> str:
 
 
 def consume_pairing_code(code: str) -> Optional[str]:
-    """Validate and consume a pairing code. Returns the surface or None."""
+    """Validate and consume a pairing code. Returns the surface or None.
+
+    A re-trust grant naming this code is deliberately left in place: the
+    redeem route consumes the code before it asks `may_bind_device`, so
+    deleting the grant here would destroy it before the pairing it authorizes
+    could spend it. Once the code is gone the grant can no longer be spent by
+    anything (no redeem can present that code again), and it is dropped by
+    `may_bind_device` if this redeem binds, or by its deadline otherwise.
+    """
     _capped_cleanup(_pairing_codes, BOOTSTRAP_CAP)
     entry = _pairing_codes.pop(code, None)
     if entry is None:
@@ -302,7 +346,7 @@ def _auth_state_fresh(device_id: str) -> Tuple[bool, Optional[str]]:
     return True, str(row[0]["auth_state"] or "")
 
 
-def may_bind_device(device_id: str) -> bool:
+def may_bind_device(device_id: str, pairing_code: str = "") -> bool:
     """Whether a redeem that *claims* ``device_id`` may take over that identity.
 
     A device id is derived from the handset (ANDROID_ID) and travels in a
@@ -314,9 +358,19 @@ def may_bind_device(device_id: str) -> bool:
     So: a brand-new id (no registry row, or a row that was never paired) binds
     with full entitlement -- there is no prior identity to steal, and no queue
     can exist for it. An id that is already paired or trusted binds only when
-    the owner has, on the Mac, explicitly re-trusted its *next* pairing
-    (`POST /companion/re-trust`, loopback-only). A revoked id never binds here;
-    the pairing route refuses it outright with `RevokedDeviceRefusal`.
+    the owner has, on the Mac, explicitly re-trusted the pairing named by
+    ``pairing_code`` (`POST /companion/re-trust`, loopback-only). The grant is
+    bound to that code, so a redeem presenting any OTHER code cannot consume it.
+    A revoked id never binds here; the pairing route refuses it outright with
+    `RevokedDeviceRefusal`.
+
+    ``pairing_code=""`` never matches a grant bound to a code, and a code never
+    matches an unnamed grant: the match is exact. The redeem route always
+    passes the code it just consumed, so a route-level grant -- which is bound
+    to a code when the Mac mints it (see `_retrust_windows`) -- is spendable
+    only by that pairing. The unnamed-grant/empty-code match exists for
+    in-process callers that predate code binding; it is not reachable through
+    the routes, because no route calls this without a code.
 
     Otherwise the redeem still gets a session -- the ordinary reconnect after a
     gateway restart must keep working, and refusing outright would break it --
@@ -331,10 +385,17 @@ def may_bind_device(device_id: str) -> bool:
     disclosing is not.
     """
     if not device_id:
-        return True
+        # No device to steal: a redeem that names no id binds to nothing, and
+        # an unnamed in-process grant (keyed under "") must not be spendable by
+        # the empty-string key. See `_retrust_windows`.
+        return True if pairing_code else False
     _capped_deadline_cleanup(_retrust_windows)
-    if device_id in _retrust_windows:
-        # One-shot: the owner authorized exactly one pairing, and this is it.
+    grant = _retrust_windows.get(device_id)
+    # Exact match on the pairing code. An unnamed grant ("" from an in-process
+    # caller) is not spendable by a redeem that presents a code; a code-bound
+    # grant is not spendable by a caller that presents none.
+    if grant is not None and grant[1] == (pairing_code or ""):
+        # One-shot: the owner authorized exactly this pairing, and this is it.
         del _retrust_windows[device_id]
         log.info("companion device re-trusted by its owner",
                  extra_fields={"device_id": device_id})
@@ -350,19 +411,28 @@ def may_bind_device(device_id: str) -> bool:
     return state is None or state not in ("paired", "trusted", "revoked")
 
 
-def grant_re_trust(device_id: str, ttl: float = RETRUST_TTL_SECONDS) -> float:
-    """Let the next pairing claiming ``device_id`` bind to it. Returns seconds.
+def grant_re_trust(device_id: str, ttl: float = RETRUST_TTL_SECONDS,
+                   pairing_code: str = "", surface: str = "phone") -> float:
+    """Let the pairing presenting ``pairing_code`` bind to ``device_id``.
 
     The owner's explicit act, made on the Mac (the route is loopback-only):
-    "this next client pairing as my phone is my phone." It authorizes one
-    redeem, not a standing ability, so possession of the id alone still buys
-    nothing after it is consumed or the window closes.
+    "the phone pairing with this code is my phone." It authorizes one redeem --
+    of *that* code -- not a standing ability and not "whatever asks next", so
+    possession of the id alone still buys nothing after it is consumed or the
+    window closes. A grant that named a code the owner's phone never redeemed
+    expires with the window and is never spendable by another code.
+
+    ``pairing_code=""`` defers the binding to the next code minted for
+    ``surface``; see `_retrust_windows`. Callers that want the tightest grant
+    should pass the code the owner is about to hand to the phone.
     """
     _capped_deadline_cleanup(_retrust_windows)
     deadline = time.monotonic() + max(1.0, float(ttl))
-    _retrust_windows[device_id] = deadline
+    _retrust_windows[device_id] = (deadline, str(pairing_code or ""), surface)
     log.info("companion re-trust granted",
-             extra_fields={"device_id": device_id, "ttl": int(deadline - time.monotonic())})
+             extra_fields={"device_id": device_id,
+                           "ttl": int(deadline - time.monotonic()),
+                           "code_bound": bool(pairing_code)})
     return max(0.0, deadline - time.monotonic())
 
 
@@ -783,10 +853,23 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
     # device's trust and queue (see `may_bind_device`). The ordinary recovery
     # path -- one phone reconnecting after a gateway restart -- is the same
     # code path as an impostor knowing the id, and the gateway cannot tell them
-    # apart. So the owner, on the Mac, says "the next pairing as this id is my
-    # phone"; that authorizes exactly one redeem, and nothing more. Loopback
-    # only, for the same reason code issuance is: it is the owner's own act,
-    # and a remote peer must never be able to grant it to itself.
+    # apart. So the owner, on the Mac, says "the pairing with THIS code is my
+    # phone"; that authorizes exactly one redeem, of exactly that code, and
+    # nothing more. Loopback only, for the same reason code issuance is: it is
+    # the owner's own act, and a remote peer must never be able to grant it to
+    # itself.
+    #
+    # Binding to the code is what makes the grant name a pairing rather than a
+    # moment. A grant keyed on the id and a clock could be spent by any client
+    # that knows the id and presents any valid code inside the window. The
+    # code is the credential the owner actually hands to the intended phone.
+    #
+    # The body may name ``pairing_code``. The Mac's current flow does not send
+    # it (it clicks "Allow next pairing" while a code is on screen, and the
+    # gateway does not expose that code back to the Mac for a second call), so
+    # an unnamed grant binds to the next code minted for the surface -- which
+    # only the Mac can trigger. Pass the code when you can: it is the tighter
+    # binding, because it survives a second code being minted afterwards.
     @app.post("/companion/re-trust")
     async def re_trust(request: Request):
         peer = request.client.host if request.client else ""
@@ -799,10 +882,12 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
             body = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Expected JSON body")
-        device_id = (str(body.get("device_id") or "").strip()
-                     if isinstance(body, dict) else "")
+        if not isinstance(body, dict):
+            body = {}
+        device_id = str(body.get("device_id") or "").strip()
         if not device_id:
             raise HTTPException(status_code=400, detail="Missing 'device_id' field")
+        pairing_code = str(body.get("pairing_code") or "").strip()
         try:
             from ..registry.devices import get_device_registry
 
@@ -823,14 +908,28 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
                 status_code=409,
                 detail=(f"device {device_id!r} is revoked; re-trust does not "
                         "restore a revocation."))
-        seconds = grant_re_trust(device_id)
+        if pairing_code:
+            _capped_cleanup(_pairing_codes, BOOTSTRAP_CAP)
+            live = _pairing_codes.get(pairing_code)
+            if live is None or time.monotonic() > live[0]:
+                # A grant naming a code that cannot be redeemed would be a
+                # grant nobody can spend -- and, worse, could be mistaken for
+                # "allow the next pairing". Refused rather than silently
+                # widened to the next code.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"pairing code {pairing_code[:6]}... is not live; "
+                            "issue a code and authorise that one, or omit "
+                            "'pairing_code' to bind to the next code issued."))
+        seconds = grant_re_trust(device_id, pairing_code=pairing_code)
         return {
             "device_id": device_id,
             "re_trusted": True,
             "expires_in_seconds": int(seconds),
-            "note": ("The next pairing claiming this device id may act as it and "
-                     "drain its queue. One pairing only; the window closes when "
-                     "it is used or after the stated seconds."),
+            "code_bound": bool(pairing_code),
+            "note": ("The pairing presenting this code may act as this device "
+                     "and drain its queue. One pairing only; the window closes "
+                     "when it is used or after the stated seconds."),
         }
 
     # -- Public: redeem pairing code for session token (Android calls this)
@@ -867,9 +966,14 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # reconnect must not break) but no entitlement, so `collect` and the
         # device assertion refuse it and it cannot read that queue.
         #
+        # The code just consumed is what the owner's re-trust named, so it is
+        # passed in: a grant issued for one pairing must not be spendable by a
+        # redeem presenting a different code (measured 2026-11-30: the grant
+        # was keyed on the id and a clock, so any valid code spent it).
+        #
         # Order matters: `may_bind_device` consults the registry, so it must run
         # before `_register_device` turns (or keeps) the id "paired".
-        may_act = may_bind_device(device_id) if device_id else True
+        may_act = may_bind_device(device_id, code) if device_id else True
 
         # A revocation written by the backend after this process started lives
         # in the shared table, not in this process's registry cache, so
