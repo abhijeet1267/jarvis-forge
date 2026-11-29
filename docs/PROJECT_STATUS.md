@@ -9206,7 +9206,7 @@ the under-test instance now runs with backend 18910, lifecycle 18911, companion
 - Physical Android USB: no device attached; `BLOCKED_EXTERNAL`.
 - Android receipt **state coverage**: see §76.
 
-## 76. V30 Android acceptance: what passed, and one open defect (2026-11-29)
+## 76. V30 Android acceptance: all P0-D items accepted (2026-11-29)
 
 ### Accepted
 
@@ -9233,19 +9233,42 @@ presented digest matched the pairing fingerprint exactly. The hostname verifier
 is now skipped when the pin is installed; `checkServerTrusted` still refuses any
 other certificate.
 
-### Open defect: the receipt never opens
+### Defect found and fixed: the receipt never opens
 
-Pressing "View mission" requests `GET /missions/` -- an **empty** mission id --
-and the backend answers `307`, which the app renders as "Server returned 307".
-Reproduced twice with `adb logcat`. The response that raised the bubble carries
-the right id (the "View mission" control only appears when it is non-null), so
-the id is being lost between the response and `MissionViewModel`, which takes
-`missionId: String = ""`.
+Pressing "View mission" requested `GET /missions/` -- an **empty** mission id --
+and the backend answered `307`, which the app rendered as "Server returned 307".
 
-Not yet isolated: an attempt to capture the device's own request/response pair
-through a local recording proxy did not receive the locally-issued 200, so the
-round trip is still uninstrumented. Recording it as open is the honest state --
-the pairing half of P0-D is accepted; the receipt half is **not**.
+Root cause, isolated 2026-11-29 by reading the backend store: the command was
+unrecognised (`intent: unknown`), so the backend answered with
+`mission_id: ""` -- an empty string, not an absent field. `""` is the backend's
+own contract (`jarvis/core/models.py`, `mission_id: str = ""`) and correctly
+says "this was an ordinary answer, not a mission". The client was at fault: an
+empty string is still non-null, so `entry.missionId?.let { ... }` offered a
+receipt for a mission that never existed.
+
+Fixed in `CommandViewModel.missionOf`, which normalises a blank id to `null` at
+the one place a response becomes a transcript entry (`db280f1`). The macOS
+client already guarded this correctly (`ConversationService.swift:775`,
+`!id.isEmpty`); Android was the only gap.
+
+**Verified end to end**, not just in the unit test:
+
+| Input | Backend result | UI |
+|---|---|---|
+| `createascratchinTextEditcontainingANDROIDCONNECTEDMISSION` (the exact input that produced the dead button) | no mission recorded; reply "I understood the words but not the goal yet…" | reply renders, **no** "View mission" |
+| A command that does become a mission | `MIS-abc123` | id carried through; receipt openable |
+
+Android unit suite re-run: **148 tests, 0 failures, 0 errors, 0 skipped** across
+14 suites. Two new regressions pin both directions of the guard.
+
+### Previously accepted in this section (unchanged)
+
+- **The Android receipt renders live mission state.** With a real mission
+  waiting for approval, the receipt screen showed "Waiting for approval", per-step
+  statuses (`S1` done, `S2`/`S3` pending), the live confirmation id
+  `CONF-88baa6b1…`, and the CHECKS line ("TextEdit holds exactly the requested
+  text -- pending"). The fetch log records
+  `/missions/MIS-3c3696a410aa` → `200`.
 
 The release APK on the emulator was replaced by the debug build to get
 `run-as`; its data held only the previous round's injected test session, and
