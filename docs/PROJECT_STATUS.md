@@ -9273,3 +9273,53 @@ Android unit suite re-run: **148 tests, 0 failures, 0 errors, 0 skipped** across
 The release APK on the emulator was replaced by the debug build to get
 `run-as`; its data held only the previous round's injected test session, and
 the app was re-paired through the real form afterwards.
+
+## 77. V30 release candidate verified at exact identity (2026-11-29)
+
+Candidate at `build/artifacts/release-candidate/` (gitignored: `build/` is in
+`.gitignore` because the binaries are large; the digests and the README's
+verification record are the durable evidence).
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `7f7748269e079408c9e592706b22469d3a99c6528badac2e9e354395010bdbb1` |
+| `Vantage-companion-0.2.0-release.apk` | `ec070424e0204473e7b184225976df2fd6986b1b8879acb0ab25ce32ba2bc139` |
+
+### A stale bundle was caught and rejected
+
+The first DMG was packaged with `--from-app macos/Vantage/Vantage.app`, which
+held a bundle stamped `6c84551 (dirty)` from 12:04 — while the freshly
+assembled bundle went to the repo root. Mounting it proved the mistake: the
+DMG's executable hashed differently from the verified bundle and its stamp
+predated the Swift fixes. Rebuilding the DMG from `Vantage.app` (the bundle that
+`assemble_app.sh` had just produced and signed) made both sides
+`258139f0499cd03430caf6b494b8ca3e2575ed39602c9cb70060f46714e660ff`. That is
+the exact-candidate rule doing its job: identical source is not identical bytes,
+so the artifact must be hashed, not assumed.
+
+### Verified against the mounted DMG
+
+`revision=20a577c`, `working_tree=clean`, `codesign --verify --strict` ok,
+`com.jarvisforge.vantage` / `0.2.0` / arm64, and
+`scripts/check_parked_confirmation_contract.py` reports **CONTRACT PRESENT**
+with the old detail-scanning confirmed absent.
+
+### P0-I/J accepted on the release APK, not the debug build
+
+After `pm clear` and re-pairing **through the release APK's own form** (non-root,
+certificate pinned by fingerprint): "Connected · 217 tools · 7 devices". A
+mission raised from it recorded
+`{"origin_device": "phone_28aaf18a", "origin_surface": "mobile"}` — origin from
+the credential. Its receipt reached a **terminal** state: `Failed`, the honest
+reason, `done`/`failed`/`pending` per step, the CHECKS line, and "This mission
+has finished; the screen has stopped asking for updates."
+
+That failure is the focus guard working. The screen was locked, `loginwindow`
+was frontmost, and the executor refused to send the shortcut rather than typing
+into the lock screen. Recorded as required behaviour, not a defect.
+
+### P0-N: production untouched
+
+`/Applications/Vantage.app` still dated 2026-11-28 15:55 (the candidate was
+never installed over it); `/dashboard` 200; the production gateway on 8766
+answers 401 without a token.
