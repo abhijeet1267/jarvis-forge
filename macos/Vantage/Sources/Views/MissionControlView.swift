@@ -75,12 +75,29 @@ struct MissionControlView: View {
                         ForEach(missions) { mission in
                             MissionRow(mission: mission,
                                        isSelected: selected?.mission_id == mission.mission_id)
+                                .contentShape(Rectangle())
                                 .onTapGesture {
                                     selected = mission
                                     // A receipt belongs to the mission it was
                                     // read for; keeping the last one visible
                                     // would attribute evidence to the wrong
                                     // mission. loadProof clears it as well.
+                                    Task { await loadProof(mission.mission_id) }
+                                    Task { await loadMissionArtifacts(mission.mission_id) }
+                                }
+                                // A bare `onTapGesture` publishes no AXPress,
+                                // so the row was mouse-only: VoiceOver could
+                                // not select a mission, and neither could any
+                                // other accessibility client -- including this
+                                // project's own desktop executor, which found
+                                // the row as inert text while a mission sat
+                                // waiting for approval. The panel that holds
+                                // Allow/Deny lives behind this selection, so
+                                // the row is the only way in.
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction {
+                                    selected = mission
                                     Task { await loadProof(mission.mission_id) }
                                     Task { await loadMissionArtifacts(mission.mission_id) }
                                 }
@@ -350,7 +367,19 @@ struct MissionControlView: View {
                                 Task { await decide(mission, step: step, approve: true) }
                             }
                             .buttonStyle(VPrimaryButtonStyle())
-                            .disabled(acting != nil)
+                            // An expired approval cannot authorize anything:
+                            // the runner refuses it and the mission goes BLOCKED.
+                            // Offering the button anyway is what made a person
+                            // press Allow and read "Ended blocked" -- the button
+                            // outlived the answer it submitted.
+                            .disabled(acting != nil || !approvalAnswerable(mission))
+
+                            if let note = mission.parked_approval?.expiredNote {
+                                Text(note)
+                                    .font(V.Font.caption)
+                                    .foregroundColor(V.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
                             Button("Deny") {
                                 Task { await decide(mission, step: step, approve: false) }
@@ -378,14 +407,28 @@ struct MissionControlView: View {
         do {
             var leaseID: String?
             if approve {
-                let scope = step.params?["path"].map { [$0.text] } ?? []
-                let lease: APIModels.MissionLease = try await api.post(
-                    "/missions/\(mission.mission_id)/leases",
-                    body: APIModels.MissionLeaseRequest(
-                        capability: "write_file", scope: scope, max_uses: 1,
-                        ttl_seconds: 300),
-                    as: APIModels.MissionLease.self)
-                leaseID = lease.lease_id
+                // A lease is *scoped, single-use authority for one named
+                // resource*, and only a step that writes one (`path`) can
+                // satisfy that. Minting `write_file` unconditionally meant every
+                // Allow on a desktop step created a lease that could never apply
+                // -- and the backend answered 409 "the lease does not
+                // authorize this step", so the approval never reached the
+                // mission. Measured 2026-11-29 through the native Allow button
+                // on S2 of a note mission (tool `desktop_shortcut`).
+                //
+                // `/steps/{id}/decide` is the confirmation itself and needs no
+                // lease for a step that has no file scope; the mission-level Run
+                // is the executor. So a lease is issued only where the step
+                // names the resource it would spend it on.
+                if let path = step.params?["path"]?.text, !path.isEmpty {
+                    let lease: APIModels.MissionLease = try await api.post(
+                        "/missions/\(mission.mission_id)/leases",
+                        body: APIModels.MissionLeaseRequest(
+                            capability: step.tool ?? "write_file", scope: [path],
+                            max_uses: 1, ttl_seconds: 300),
+                        as: APIModels.MissionLease.self)
+                    leaseID = lease.lease_id
+                }
             }
             let updated: APIModels.Mission = try await api.post(
                 "/missions/\(mission.mission_id)/steps/\(step.step_id)/decide",
@@ -427,20 +470,28 @@ struct MissionControlView: View {
         do {
             var approval: APIModels.MissionApproval?
             if approving {
-                let scope = mission.steps?.first?.params?["path"].map { [$0.text] } ?? []
-                let lease: APIModels.MissionLease = try await api.post(
-                    "/missions/\(mission.mission_id)/leases",
-                    body: APIModels.MissionLeaseRequest(
-                        capability: "write_file", scope: scope, max_uses: 8,
-                        ttl_seconds: 600),
-                    as: APIModels.MissionLease.self)
                 guard let confirmation = parkedConfirmation(mission) else {
                     runNote = "This mission is waiting on a confirmation this app "
                         + "cannot read, so it was not approved."
                     return
                 }
+                // Same rule as the per-step Allow: a lease is only meaningful
+                // for a step that names a file it writes. Creating one for a
+                // desktop step made the backend refuse the whole approval with
+                // "the lease does not authorize this step".
+                var leaseID: String?
+                if let path = mission.steps?.first?.params?["path"]?.text,
+                   !path.isEmpty {
+                    let lease: APIModels.MissionLease = try await api.post(
+                        "/missions/\(mission.mission_id)/leases",
+                        body: APIModels.MissionLeaseRequest(
+                            capability: "write_file", scope: [path],
+                            max_uses: 8, ttl_seconds: 600),
+                        as: APIModels.MissionLease.self)
+                    leaseID = lease.lease_id
+                }
                 approval = APIModels.MissionApproval(
-                    confirmation_id: confirmation, lease_id: lease.lease_id)
+                    confirmation_id: confirmation, lease_id: leaseID ?? "")
             }
 
             let updated: APIModels.Mission = try await api.post(
@@ -498,6 +549,17 @@ struct MissionControlView: View {
     private func parkedConfirmation(_ mission: APIModels.Mission) -> String? {
         guard let id = mission.parked_confirmation, !id.isEmpty else { return nil }
         return id
+    }
+
+    /// Whether the parked approval is still worth offering.
+    ///
+    /// A backend that predates `parked_approval` reports nothing, and an old
+    /// server's card is still the only way to answer it -- so an absent field
+    /// keeps the button enabled and the send is left to the runner's own
+    /// refusal. Only a server that explicitly says "not answerable" disables it.
+    private func approvalAnswerable(_ mission: APIModels.Mission) -> Bool {
+        guard let approval = mission.parked_approval else { return true }
+        return approval.isAnswerable
     }
 
     /// The plan as the backend holds it: what has run, what has not, and what

@@ -1409,7 +1409,7 @@ extension APIModels {
             if let value = try? single.decode(String.self) { self = .string(value); return }
             // An array or object in a tool param is rare but legal; keep it as
             // text rather than failing the whole mission list over it.
-            self = .string(String(describing: try single.decode(JSONValue.self)))
+            self = .string(try single.decode(JSONValue.self).text)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -1436,14 +1436,59 @@ extension APIModels {
     }
 
     /// Any JSON value, used only to keep an unexpected shape as text.
+    ///
+    /// The fallback above promises to keep an array or object "as text rather
+    /// than failing the whole mission list", but it only ever decoded a
+    /// `String`, so the very shapes it was written for threw instead. Measured
+    /// 2026-11-29: Mission Control showed "Unexpected response format:
+    /// /missions: missions.Index 0.steps.Index 1." with one live mission whose
+    /// S2 carried `"modifiers": ["cmd"] -- a shortcut's required list of
+    /// modifier keys. One legal step param blinded the entire screen, and the
+    /// approval it was waiting on could not be reached from the Mac at all.
     indirect enum JSONValue: Codable {
         case value(String)
+        case array([JSONValue])
+        case object([String: JSONValue])
+        case number(Double)
+        case bool(Bool)
+        case null
+
         init(from decoder: Decoder) throws {
-            self = .value(String(describing: try decoder.singleValueContainer().decode(String.self)))
+            let single = try decoder.singleValueContainer()
+            if single.decodeNil() { self = .null; return }
+            if let b = try? single.decode(Bool.self) { self = .bool(b); return }
+            if let n = try? single.decode(Double.self) { self = .number(n); return }
+            if let s = try? single.decode(String.self) { self = .value(s); return }
+            if let a = try? single.decode([JSONValue].self) { self = .array(a); return }
+            if let o = try? single.decode([String: JSONValue].self) { self = .object(o); return }
+            self = .value("<undecodable>")
         }
+
         func encode(to encoder: Encoder) throws {
             var single = encoder.singleValueContainer()
-            if case .value(let text) = self { try single.encode(text) }
+            switch self {
+            case .value(let text): try single.encode(text)
+            case .array(let items): try single.encode(items)
+            case .object(let map): try single.encode(map)
+            case .number(let n): try single.encode(n)
+            case .bool(let b): try single.encode(b)
+            case .null: try single.encodeNil()
+            }
+        }
+
+        /// Compact JSON-ish text for a row that just needs to show the value.
+        var text: String {
+            switch self {
+            case .value(let text): return text
+            case .number(let n):
+                return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
+            case .bool(let b): return b ? "true" : "false"
+            case .null: return ""
+            case .array(let items): return "[" + items.map(\.text).joined(separator: ", ") + "]"
+            case .object(let map):
+                return "{" + map.sorted { $0.key < $1.key }
+                    .map { "\($0.key): \($0.value.text)" }.joined(separator: ", ") + "}"
+            }
         }
     }
 
@@ -1958,9 +2003,49 @@ extension APIModels {
         /// decodes; empty means "nothing to approve".
         let parked_confirmation: String?
 
+        /// Whether the parked approval can still be answered, and for how long.
+        ///
+        /// A confirmation expires after `confirm_timeout` (300 s by default).
+        /// Without this the app offered Allow for a card that was already
+        /// dead, and pressing it ran the mission with a spent id -- which the
+        /// runner correctly refused by moving the mission to BLOCKED. The
+        /// button was the problem, not the rule.
+        let parked_approval: ParkedApproval?
+
         var id: String { mission_id }
 
         var revision: Int { plan_revision ?? 0 }
+    }
+
+    /// The backend's own verdict on the parked confirmation.
+    struct ParkedApproval: Codable {
+        let confirmation_id: String?
+        let state: String?
+        let expires_in_seconds: Int?
+        let can_approve: Bool?
+
+        /// True only when the backend says the id is pending and unexpired.
+        var isAnswerable: Bool { can_approve == true }
+
+        /// A person-facing sentence for a card that can no longer be answered.
+        var expiredNote: String? {
+            guard !isAnswerable else { return nil }
+            switch (state ?? "").lowercased() {
+            case "expired":
+                return "This approval expired before it was answered, so it can "
+                    + "no longer authorize the step. The mission is parked; run it "
+                    + "again to be asked afresh."
+            case "approved", "denied":
+                return "This approval was already answered, so it cannot be "
+                    + "submitted again."
+            case "":
+                return "The backend is not reporting this approval, so this app "
+                    + "will not offer to submit it."
+            default:
+                return "This approval is no longer pending (\(state ?? "unknown")), "
+                    + "so it cannot authorize the step."
+            }
+        }
     }
 
     struct MissionCondition: Codable, Identifiable {
@@ -2945,6 +3030,10 @@ extension APIModels {
 
     struct MissionApproval: Codable {
         let confirmation_id: String
+        /// Empty when the step it authorizes names no file resource, so no
+        /// lease could apply. The backend's `/run` does not attach a lease
+        /// service today, so an empty value is the honest answer rather than a
+        /// lease minted to satisfy a shape.
         let lease_id: String
     }
 

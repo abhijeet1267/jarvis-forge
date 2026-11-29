@@ -822,8 +822,70 @@ def _audit():
 
 def _dump(mission) -> Dict[str, Any]:
     payload = mission.to_dict()
-    payload["parked_confirmation"] = _parked_confirmation(mission)
+    confirmation = _parked_confirmation(mission)
+    payload["parked_confirmation"] = confirmation
+    payload["parked_approval"] = _parked_approval(confirmation)
     return payload
+
+
+def _parked_approval(confirmation_id: str) -> Dict[str, Any]:
+    """Whether the parked confirmation can still be answered, and for how long.
+
+    A confirmation is issued for ``confirm_timeout`` seconds (300 by default)
+    and the engine's sweeper moves it to ``expired`` after that, so an answer
+    nobody gave stops being an authorization. The client had no way to know
+    that: it rendered Allow and Deny for a dead card, and pressing Allow ran
+    the mission with a spent id, which the runner correctly refused by moving
+    the mission to BLOCKED with "the approval ... has expired".
+
+    Measured 2026-11-29 on a real app: a mission left parked while the
+    implementer read the code was approved through the native Allow button and
+    ended "Ended blocked; outcome: unknown" -- the button had been live for an
+    approval that was already dead. The rule is right; showing the button
+    anyway is not.
+
+    Returns ``{"confirmation_id", "state", "expires_in_seconds",
+    "can_approve"}``. An unknown id reports an empty state and is not
+    approvable, which is the safe reading: an approval the backend cannot
+    corroborate is not one a client should offer.
+    """
+    result: Dict[str, Any] = {"confirmation_id": confirmation_id,
+                              "state": "", "expires_in_seconds": 0,
+                              "can_approve": False}
+    if not confirmation_id:
+        return result
+    try:
+        from .app import get_core
+
+        core = get_core()
+        record = core.policy.get_confirmation(confirmation_id)
+    except Exception:                                   # noqa: BLE001 - never break a dump
+        return result
+    if not record:
+        return result
+
+    state = str(record.get("state") or "").lower()
+    result["state"] = state
+    expires_in = 0
+    if state == "pending":
+        try:
+            from datetime import datetime, timezone
+
+            created = record.get("created_at")
+            if isinstance(created, datetime):
+                moment = created
+            else:
+                moment = datetime.fromisoformat(str(created))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            budget = int(core.settings.confirm_timeout)
+            expires_in = max(0, budget - int(
+                (datetime.now(timezone.utc) - moment).total_seconds()))
+            result["expires_in_seconds"] = expires_in
+        except Exception:                               # noqa: BLE001
+            expires_in = 0
+    result["can_approve"] = state == "pending" and expires_in > 0
+    return result
 
 
 def _parked_confirmation(mission) -> str:
