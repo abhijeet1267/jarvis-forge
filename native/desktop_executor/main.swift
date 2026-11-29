@@ -56,11 +56,41 @@ enum Status: String {
 
 struct Emit {
     static func json(_ body: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
+        // JSON has no representation for infinity or NaN, and
+        // `JSONSerialization` does not return nil for one -- it raises
+        // `NSInvalidArgumentException`, which `try?` cannot catch, so the
+        // process died mid-read instead of reporting a failed read.
+        //
+        // Measured 2026-11-29: after cmd+k opened the app's search palette, a
+        // numeric element reported `CGFloat.infinity` for its centre, and
+        // `inspect` aborted with 'Invalid number value (infinite) in JSON
+        // write' before printing anything. A read that meets one odd element
+        // should report the rest of the tree, not crash.
+        let safe = sanitised(body)
+        guard let data = try? JSONSerialization.data(withJSONObject: safe, options: [.sortedKeys]) else {
             print("{\"status\":\"failed\",\"reason\":\"could not serialise result\"}")
             return
         }
         print(String(data: data, encoding: .utf8) ?? "{}")
+    }
+
+    /// Replace non-finite numbers with a string, so one bad element cannot
+    /// take the whole read with it. The value stays visible as "infinity"
+    /// rather than silently becoming 0, which would look like a real position.
+    static func sanitised(_ value: Any) -> Any {
+        switch value {
+        case let d as Double:
+            return d.isFinite ? d : (d.isNaN ? "nan" : (d > 0 ? "infinity" : "-infinity"))
+        case let f as CGFloat:
+            let d = Double(f)
+            return d.isFinite ? d : (d.isNaN ? "nan" : (d > 0 ? "infinity" : "-infinity"))
+        case let dict as [String: Any]:
+            return dict.mapValues(sanitised)
+        case let arr as [Any]:
+            return arr.map(sanitised)
+        default:
+            return value
+        }
     }
 
     static func out(_ status: Status, _ reason: String, _ extra: [String: Any] = [:]) -> Never {
