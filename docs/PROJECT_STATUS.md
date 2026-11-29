@@ -9492,3 +9492,55 @@ is the verified previous build. Restore with
 `scripts/rollback_vantage.sh <that path>` — which moves the bundle aside and
 installs into an empty destination, rather than the `ditto`-over-live-bundle
 command that corrupted the last attempt.
+
+## 82. V32.1 wave 1: two device-authority holes closed (2026-11-29)
+
+Three commits from `a4203ef`: `969e776` (revocation survives re-pairing),
+`ad43934` (one live session per identity), and this record.
+
+### Hole 1 — revocation was advisory
+
+`_register_device` set `auth_state = "paired"` unconditionally. Measured:
+register → revoke → register produced `"revoked"` then `"paired"` for the
+same device id. A phone whose owner had just revoked it could restore its own
+trust by wiping its data and pairing again.
+
+A revoked device is now refused at redeem, the session minted moments earlier
+is revoked so the refusal leaves nothing usable, and the refusal names the
+device and where trust is restored. Pairing a new device and re-pairing an
+already-paired one both still work.
+
+### Hole 2 — one identity, many sessions
+
+`create_session` bound a token to whatever `device_id` the caller sent with no
+check. Two clients could hold valid sessions for one id, and `collect`
+resolves the device *from the session* — so both could read that device's
+queued messages, using an id the caller chooses. A re-pair now supersedes the
+previous session: the ordinary case is one phone reconnecting after a gateway
+restart, and the old credential is stale by definition.
+
+The trade is explicit: someone who knows an id can force that device to
+reconnect, but cannot read its messages. A denial of service on a guessable
+label is a far smaller problem than disclosure.
+
+### Proven end to end, not just in unit tests
+
+Against a live backend and the emulator: queued a note → phone collected it →
+`delivered: true, acknowledged: false` (states kept distinct). Then queued a
+second note, revoked the device, and the phone never received it
+(`delivered: false`, absent from the screen). Direct redeem of a revoked
+device now returns `403` and `auth_state` stays `revoked`.
+
+### A process-staleness trap worth recording
+
+The first live attempt showed the revoked device pairing successfully and
+ending `paired`, despite the fix being present in the file and the gateway
+having started *after* the edit. The cause was a gateway process from the
+earlier test run still holding the port; `run.py` did not reload it. After a
+genuine stop — killing the listener on the gateway port, not only the backend
+— the same test refused correctly.
+
+Lesson for the next session: after changing gateway code, kill the process
+that **holds the gateway port**, and confirm the port is free before
+restarting. A start timestamp is not evidence that the running code is
+current.
