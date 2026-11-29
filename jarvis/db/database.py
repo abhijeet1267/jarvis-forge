@@ -41,6 +41,32 @@ CREATE TABLE IF NOT EXISTS devices (
     updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS device_messages (
+    message_id      TEXT PRIMARY KEY,
+    device_id       TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    body_sha256     TEXT NOT NULL,   -- dedupe key: the same note is not sent twice
+    created_at      REAL NOT NULL,
+    delivered_at    REAL,            -- set when the device collected it
+    acknowledged_at REAL,            -- set when the device said it showed it
+    receipt         TEXT DEFAULT '{}',  -- what the device reported, verbatim
+    FOREIGN KEY (device_id) REFERENCES devices(device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_device_messages_pending
+    ON device_messages (device_id, delivered_at);
+
+CREATE TABLE IF NOT EXISTS device_reports (
+    device_id   TEXT PRIMARY KEY,
+    report      TEXT NOT NULL DEFAULT '{}',  -- what the device said about itself
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_drops (
+    device_id TEXT PRIMARY KEY,
+    dropped   INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     session_id   TEXT PRIMARY KEY,
     user_id      TEXT NOT NULL DEFAULT 'user',

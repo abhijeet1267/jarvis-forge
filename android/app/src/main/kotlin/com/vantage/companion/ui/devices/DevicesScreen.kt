@@ -10,17 +10,27 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vantage.companion.data.api.DeviceInfo
+import com.vantage.companion.data.api.DeviceMessage
 import com.vantage.companion.ui.components.*
 import com.vantage.companion.ui.theme.*
 
 @Composable
 fun DevicesScreen(viewModel: DevicesViewModel) {
     val state by viewModel.state.collectAsState()
+
+    // Opening this screen is the trigger for collecting Mac-to-phone messages.
+    // There is no background service: the queue is drained while the screen is
+    // up, and not otherwise.
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        viewModel.collectMessages(context.applicationContext)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (state.error != null) {
@@ -48,6 +58,19 @@ fun DevicesScreen(viewModel: DevicesViewModel) {
             contentPadding = PaddingValues(Space.screen),
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
+            // Messages the Mac queued for this phone. Rendered above pairing because
+// they are the reason a person opens this screen after being told something
+// was sent. "Delivered" and "Seen" are shown as separate states: having the
+// text is not having read it.
+            if (state.messages.isNotEmpty()) {
+                items(state.messages, key = { it.messageId }) { message ->
+                    MacMessageCard(
+                        message = message,
+                        onAcknowledge = { viewModel.acknowledgeMessage(message.messageId) },
+                    )
+                }
+            }
+
             // Pairing request: the one action this screen performs.
             item {
                 Button(
@@ -181,6 +204,49 @@ fun DeviceCard(device: DeviceInfo) {
                     color = Muted,
                     fontSize = 10.sp,
                 )
+            }
+        }
+    }
+}
+/**
+ * One message the Mac sent to this phone.
+ *
+ * The two states are rendered differently on purpose. A message that was
+ * collected but not displayed reads "Delivered -- not yet shown"; only after the
+ * person taps Mark seen does it read "Seen". Presenting collection as reading
+ * would be exactly the kind of claim this project keeps having to retract.
+ */
+@Composable
+private fun MacMessageCard(message: DeviceMessage, onAcknowledge: () -> Unit) {
+    val kindLabel = when (message.kind) {
+        "notification" -> "Notification"
+        "mission_result" -> "Mission result"
+        else -> "Note"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(Space.s),
+    ) {
+        Column(Modifier.padding(Space.m)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(kindLabel, color = Accent, fontSize = 12.sp,
+                     fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (message.acknowledged) "Seen"
+                    else "Delivered -- not yet shown",
+                    color = if (message.acknowledged) Ok else Muted,
+                    fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.height(Space.xs))
+            Text(message.body, color = Ink, fontSize = 14.sp)
+            if (!message.acknowledged) {
+                Spacer(Modifier.height(Space.s))
+                TextButton(onClick = onAcknowledge) {
+                    Text("Mark seen", color = Accent, fontSize = 12.sp)
+                }
             }
         }
     }

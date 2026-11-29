@@ -66,6 +66,12 @@ PHONE_ALLOWED: frozenset = frozenset({
     "/health/identity",
     "/confirmations",
     "/emergency_stop",
+    # The phone's side of the Mac-to-phone channel: drain its own queue and
+    # acknowledge what it showed. Scoped by the session's own device id, so it
+    # cannot reach another device's messages. There is no enqueue route here --
+    # queuing is a Mac-surface act.
+    "/companion/collect",
+    "/companion/acknowledge",
     # Google reads only -- see the note on the backend's PHONE_ALLOWED. The
     # phone could already reach this data through /command, which is on this
     # list, so a structured read route widens nothing. The connection lifecycle

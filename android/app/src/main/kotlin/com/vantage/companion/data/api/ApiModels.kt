@@ -239,6 +239,49 @@ data class DeviceInfo(
     val isPaired: Boolean get() = authState == "paired"
 }
 
+/** One message the Mac queued for this phone.
+ *
+ *  `delivered` and `acknowledged` are separate on purpose. Having the bytes is
+ *  not having shown them, so the screen must not present "delivered" as "read".
+ */
+@Serializable
+data class DeviceMessage(
+    @SerialName("message_id") val messageId: String,
+    val kind: String = "note",
+    val body: String = "",
+    @SerialName("created_at") val createdAt: Double? = null,
+    val delivered: Boolean = false,
+    val acknowledged: Boolean = false,
+)
+
+/** The answer to a collect: what arrived, and the channel's own state. */
+@Serializable
+data class DeviceCollectResponse(
+    val ok: Boolean = false,
+    val state: String? = null,
+    val items: List<DeviceMessage> = emptyList(),
+    val status: JsonObject? = null,
+)
+
+/** What this phone reports about itself while collecting. */
+@Serializable
+data class DeviceCollectRequest(
+    val limit: Int = 20,
+    val report: Map<String, String> = emptyMap(),
+)
+
+/** The phone says it displayed one message.
+ *
+ *  `shown` is a real boolean: the backend reads it as one, and a string "true"
+ *  would decode to its default. Acking without showing is a distinct state, so
+ *  the type has to carry that distinction.
+ */
+@Serializable
+data class DeviceAckRequest(
+    @SerialName("message_id") val messageId: String,
+    val shown: Boolean = true,
+)
+
 // ── Pairing ──
 
 @Serializable

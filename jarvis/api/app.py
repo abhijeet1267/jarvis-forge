@@ -317,6 +317,12 @@ PHONE_ALLOWED = frozenset({
     "/devices",
     "/devices/pair/request",
     "/emergency_stop",
+    # The Mac-to-phone channel. A phone collects only its own queue: the device
+    # id comes from the credential, never the body, so these cannot read another
+    # device's messages. `/devices/message` is deliberately NOT here -- that is
+    # the Mac queueing a message, which is a master-surface act.
+    "/companion/collect",
+    "/companion/acknowledge",
     "/tools",
     "/voice/status",
     "/voice/transcribe",
@@ -1008,6 +1014,8 @@ def get_voice():
 from .schemas import (  # noqa: E402  (re-export; see jarvis/api/schemas.py)
     BootstrapBody,
     CommandBody,
+    DeviceCollectBody,
+    DeviceMessageBody,
     MemoryBody,
     VoiceTextBody,
 )
@@ -1651,6 +1659,73 @@ async def confirm(
 async def confirmations(_: None = Protected) -> List[Dict[str, Any]]:
     return get_core().policy.pending()
 
+
+@app.post("/devices/message")
+async def device_message(body: DeviceMessageBody,
+                         _: None = Protected) -> Dict[str, Any]:
+    """Queue a message for one paired phone.
+
+    This is the Mac side of the channel. The phone collects it with
+    `POST /companion/collect` on the session it already holds. Nothing here
+    reaches the device -- the answer says `accepted`, which is all that is
+    true at this point.
+    """
+    from ..companion.outbox import get_device_outbox
+
+    item = get_device_outbox().enqueue(body.device_id, body.kind, body.body)
+    return {"ok": True, "state": "accepted", "message": item.to_dict()}
+
+@app.post("/companion/collect")
+async def companion_collect(body: DeviceCollectBody,
+                            _: None = Protected,
+                            request: Request = None) -> Dict[str, Any]:  # type: ignore[assignment]
+    """The phone drains its own queue and reports its state.
+
+    The device id comes from the credential, never from the body: a phone that
+    could name another device here would read that device's messages. `report`
+    is stored as reported and passed back verbatim, so an absent battery reads
+    as "not reported" rather than zero.
+    """
+    from ..companion.outbox import get_device_outbox
+
+    device_id = _validated_device_id(request) or ""
+    if not device_id:
+        raise HTTPException(
+            status_code=400,
+            detail="this call needs a device-scoped session; no device id was presented")
+    outbox = get_device_outbox()
+    items = outbox.collect(device_id, limit=max(1, min(body.limit, 50)),
+                           report=body.report)
+    return {
+        "ok": True,
+        # Collected, not displayed: the phone acknowledges separately.
+        "state": "delivered",
+        "items": [i.as_payload() for i in items],
+        "status": outbox.status(device_id),
+    }
+
+@app.post("/companion/acknowledge")
+async def companion_acknowledge(body: Dict[str, Any], _: None = Protected,
+                                request: Request = None) -> Dict[str, Any]:  # type: ignore[assignment]
+    """The phone says it displayed one message. Only this means it was seen."""
+    from ..companion.outbox import get_device_outbox
+
+    device_id = _validated_device_id(request) or ""
+    if not device_id:
+        raise HTTPException(
+            status_code=400,
+            detail="this call needs a device-scoped session; no device id was presented")
+    message_id = str(body.get("message_id") or "")
+    if not message_id:
+        raise HTTPException(status_code=422, detail="message_id is required")
+    outbox = get_device_outbox()
+    item = outbox.acknowledge(device_id, message_id,
+                              shown=bool(body.get("shown", True)))
+    if item is None:
+        raise HTTPException(status_code=404,
+                            detail="no message with that id is queued for this device")
+    return {"ok": True, "message": item.to_dict(),
+            "status": outbox.status(device_id)}
 
 @app.get("/devices")
 async def devices(_: None = Protected) -> List[Dict[str, Any]]:

@@ -99,4 +99,39 @@ class VoiceTextBody(BaseModel):
         return value.strip()
 
 
-__all__ = ["CommandBody", "MemoryBody", "BootstrapBody", "VoiceTextBody"]
+class DeviceMessageBody(BaseModel):
+    """A message the Mac sends to one paired phone."""
+
+    device_id: str
+    kind: str = "note"
+    body: str
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, value: str) -> str:
+        if value not in ("note", "notification", "mission_result"):
+            raise ValueError(
+                "kind must be note, notification or mission_result")
+        return value
+
+    @field_validator("body")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("body must not be empty")
+        # Matched to the phone's own limit so a body that would be truncated in
+        # transit is refused here, where the sender learns why.
+        if len(value) > 2000:
+            raise ValueError("body must be 2000 characters or fewer")
+        return value.strip()
+
+class DeviceCollectBody(BaseModel):
+    """What the phone reports while collecting its own queue."""
+
+    limit: int = 20
+    #: Free-form device facts (battery, charging, model). Passed through as
+    #: reported; absent means the device has not said, which is not zero.
+    report: Dict[str, Any] = {}
+
+__all__ = ["CommandBody", "MemoryBody", "BootstrapBody", "VoiceTextBody",
+           "DeviceMessageBody", "DeviceCollectBody"]

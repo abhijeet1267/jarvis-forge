@@ -410,6 +410,22 @@ class VantageApiClient(
 
     suspend fun fetchDevices(): List<DeviceInfo> = get("/devices")
 
+    /** Drain this phone's own queue of Mac-to-phone messages.
+     *
+     *  The device id comes from the session credential, never from the request,
+     *  so this cannot reach another device's messages. `report` carries what
+     *  the phone knows about itself (battery, charging); the backend stores it
+     *  verbatim and an absent key stays absent rather than becoming zero.
+     */
+    suspend fun collectDeviceMessages(report: Map<String, String> = emptyMap()):
+        DeviceCollectResponse =
+        post("/companion/collect", DeviceCollectRequest(limit = 20, report = report))
+
+    /** Tell the Mac this message was actually displayed. */
+    suspend fun acknowledgeDeviceMessage(messageId: String):
+        DeviceCollectResponse =
+        post("/companion/acknowledge", DeviceAckRequest(messageId = messageId))
+
     suspend fun requestPairing(deviceId: String, deviceName: String): PairingResponse =
         post("/devices/pair/request", PairingRequest(deviceId, deviceName))
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 data class DevicesUiState(
     val isLoading: Boolean = true,
@@ -17,6 +18,13 @@ data class DevicesUiState(
     val isPairing: Boolean = false,
     val pairingResult: String? = null,
     val error: String? = null,
+    /** Messages the Mac queued for this phone, newest collect. */
+    val messages: List<DeviceMessage> = emptyList(),
+    /** True once a collect has run, so "nothing queued" is distinct from
+     *  "not asked yet". */
+    val hasCollected: Boolean = false,
+    /** What the last collect said the channel holds. */
+    val outboxStatus: JsonObject? = null,
 )
 
 class DevicesViewModel(
@@ -79,6 +87,52 @@ class DevicesViewModel(
 
     fun clearError() {
         _state.value = _state.value.copy(error = null)
+    }
+
+    /**
+     * Drain this phone's queue of messages the Mac sent.
+     *
+     * The device id is the session's, not the body's, so this reads only this
+     * phone's own items. It is called from `refresh()` too, so merely opening
+     * the Devices screen is enough for a queued message to arrive -- there is no
+     * background service, and the call happens only while the screen is up.
+     */
+    fun collectMessages(context: android.content.Context? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = context?.let { DeviceTelemetry.report(it) } ?: emptyMap()
+                val response = api.collectDeviceMessages(report)
+                _state.value = _state.value.copy(
+                    messages = response.items,
+                    outboxStatus = response.status,
+                    hasCollected = true,
+                )
+            } catch (e: Exception) {
+                // A failed collect must not blank a screen that is otherwise
+                // fine: keep what is known and say the channel did not answer.
+                _state.value = _state.value.copy(
+                    hasCollected = true,
+                    error = e.message ?: "Could not check for messages",
+                )
+            }
+        }
+    }
+
+    /** Say that a message was actually displayed. */
+    fun acknowledgeMessage(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val response = api.acknowledgeDeviceMessage(messageId)
+                _state.value = _state.value.copy(
+                    messages = _state.value.messages.filterNot { it.messageId == messageId },
+                    outboxStatus = response.status,
+                )
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    error = e.message ?: "Could not acknowledge that message",
+                )
+            }
+        }
     }
 
     class Factory(
