@@ -9205,3 +9205,48 @@ the under-test instance now runs with backend 18910, lifecycle 18911, companion
 - Human-microphone speech recognition: needs the signed app's TCC identity.
 - Physical Android USB: no device attached; `BLOCKED_EXTERNAL`.
 - Android receipt **state coverage**: see §76.
+
+## 76. V30 Android acceptance: what passed, and one open defect (2026-11-29)
+
+### Accepted
+
+- **Non-root pairing works.** Replacing the installed release APK with the
+  debug build gave `run-as` access; a pairing code, certificate fingerprint and
+  gateway address typed into the app's own form completed, and the app showed
+  "Connected -- 217 tools -- 6 devices". No `adb root`, no preference seeding,
+  no direct writes to app storage. The gateway log records `companion device
+  registered` and `companion session created`.
+- **The Android app raises real missions.** A command typed in the app returned
+  `200` from `POST /command`, and the backend recorded it with
+  `origin_surface: mobile` -- the origin is set from the credential, not the
+  body.
+- **`Modifier.testTag` reaches UIAutomator** once the app root opts in with
+  `testTagsAsResourceId`; the pairing fields and Connect now have stable ids
+  (`pairing.host`, `pairing.fingerprint`, `pairing.code`, `pairing.connect`).
+
+### Defect found and fixed
+
+A correct pin also had to pass OkHttp's default hostname check, which compared
+the certificate's SANs (`127.0.0.1`, `localhost`) against the typed address
+(`10.0.2.2`). Pairing failed with `SSLPeerUnverifiedException` even though the
+presented digest matched the pairing fingerprint exactly. The hostname verifier
+is now skipped when the pin is installed; `checkServerTrusted` still refuses any
+other certificate.
+
+### Open defect: the receipt never opens
+
+Pressing "View mission" requests `GET /missions/` -- an **empty** mission id --
+and the backend answers `307`, which the app renders as "Server returned 307".
+Reproduced twice with `adb logcat`. The response that raised the bubble carries
+the right id (the "View mission" control only appears when it is non-null), so
+the id is being lost between the response and `MissionViewModel`, which takes
+`missionId: String = ""`.
+
+Not yet isolated: an attempt to capture the device's own request/response pair
+through a local recording proxy did not receive the locally-issued 200, so the
+round trip is still uninstrumented. Recording it as open is the honest state --
+the pairing half of P0-D is accepted; the receipt half is **not**.
+
+The release APK on the emulator was replaced by the debug build to get
+`run-as`; its data held only the previous round's injected test session, and
+the app was re-paired through the real form afterwards.
