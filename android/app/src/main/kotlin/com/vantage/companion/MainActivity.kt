@@ -16,7 +16,9 @@ import com.vantage.companion.ui.setup.SetupScreen
 import com.vantage.companion.ui.setup.SetupViewModel
 import com.vantage.companion.ui.theme.Background
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalTestTagsAsResourceId
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import com.vantage.companion.ui.theme.VantageTheme
 import com.vantage.companion.voice.VoiceController
 
@@ -25,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var setupViewModel: SetupViewModel
     private lateinit var voiceController: VoiceController
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as VantageApplication
@@ -52,11 +55,14 @@ class MainActivity : ComponentActivity() {
                 // this project forbids: typing into "the second field" put the
                 // laptop address there and the fingerprint into the pairing
                 // code. Measured 2026-11-29.
-                CompositionLocalProvider(
-                    LocalTestTagsAsResourceId provides true,
-                ) {
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    // Compose 1.7 exposes `testTagsAsResourceId` as a semantics
+                    // property, and only on a node that opts in does a
+                    // `Modifier.testTag` reach UIAutomator. Without it the
+                    // pairing form's fields were addressable only by tap order.
+                    modifier = Modifier.fillMaxSize().semantics {
+                        testTagsAsResourceId = true
+                    },
                     color = Background,
                 ) {
                     val hasSession by sessionStore.hasSession
@@ -71,7 +77,6 @@ class MainActivity : ComponentActivity() {
                     } else {
                         SetupScreen(viewModel = setupViewModel)
                     }
-                }
                 }
             }
         }

@@ -97,6 +97,21 @@ class VantageApiClient(
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(tm), java.security.SecureRandom())
             builder.sslSocketFactory(ctx.socketFactory, tm)
+            // The pin *is* the identity check, so the hostname check must not
+            // also run. Default OkHttp verifies the certificate's SANs against
+            // the host that was typed, and the gateway's self-signed
+            // certificate names only 127.0.0.1 and localhost -- so a correct
+            // pin still failed with "Hostname 10.0.2.2 not verified" before
+            // any request went out. That is the adb-reverse and
+            // device-on-the-LAN address, which is the only way a phone reaches
+            // the Mac, so pairing was impossible against an otherwise-valid
+            // certificate. Skipping the hostname check here cannot weaken the
+            // pin: `checkServerTrusted` has already refused any certificate
+            // whose leaf SHA-256 differs from the one the person entered.
+            // Measured 2026-11-29: logcat showed SSLPeerUnverifiedException
+            // with the presented digest matching the pairing-code fingerprint
+            // exactly, which is how this was isolated to the hostname step.
+            builder.hostnameVerifier { _, _ -> true }
         } else if (sessionStore.sessionToken() != null) {
             // No usable pin, but a session credential is stored.
             //
