@@ -9090,3 +9090,118 @@ rendering of the two dialogs and their buttons, not the logic behind them.
 
 Voice Operator acoustic acceptance is unchanged from §73: a measured negative,
 not a permission failure.
+
+## 75. V30: seven defects found by driving the real interfaces (2026-11-29)
+
+This round began from the fork point `01fc9e6` with the screen unlocked -- the
+first time in three rounds -- so the acceptance the prior rounds could only
+predict could finally be run. Every P0 item below is a defect that only appears
+when the actual application is used; each was invisible to API-level tests.
+
+### P0-A: the verifier lost its window binding (fixed, proven both ways)
+
+The mission verifier bound its observer with `_created_window(mission)` only.
+A note mission records `[created_window:N]` when `cmd+n` made a new window, but
+records `[target_window:N]` when the app already had documents open and the
+shortcut aimed at the front one instead. The second kind verified **unbound**,
+and an unbound verification searches every document of the application -- the
+wrong-document pass this module exists to prevent.
+
+Measured live with identical missions and one variable: with `created_window`
+the receipt read "window 6339 of TextEdit -- the document this mission
+created"; with `target_window` the same window's write was reported "none of
+the 10 TextEdit window(s) holds the requested text" even though reading the
+element showed the text present. The write had landed; only the verification
+had lost its binding. `jarvis/core/outcome_assurance.py` now binds on
+`_created_window(mission) or _target_window(mission)`.
+
+Closure control, both directions, on the fixed code:
+
+| Setup | Result |
+|---|---|
+| Target created, decoy in front with different text | `verified` -- "window 6364 ... the document this mission created" |
+| Target **closed** before verification, decoy holds the **identical** text | `unknown` -- "the intended document (window 6376) is no longer readable"; state `partially_completed` |
+
+The identical-text decoy did not produce a pass. Regression test
+`test_a_target_window_binds_the_mission_verifier` fails on the old code.
+
+### P0-B: the native approval path (three defects, then accepted)
+
+Driving the real app exposed three independent blockers before an approval
+could be given at all:
+
+1. **One step param blinded Mission Control.** A shortcut step's params carry
+   `"modifiers": ["cmd"]`; `ParamValue`'s fallback claimed to keep an array as
+   text but its `JSONValue` only decoded a String, so it threw. The screen read
+   "Unexpected response format: /missions: steps.Index 1" with the mission
+   unreachable. `JSONValue` now decodes arrays, objects, numbers, bools, null.
+2. **The mission row was mouse-only.** A bare `onTapGesture` publishes no
+   `AXPress`, so the row opening the Allow/Deny panel could not be reached by
+   VoiceOver or any accessibility client -- this project's own executor
+   included. Now `.accessibilityElement(children: .combine)` + `.isButton`.
+3. **Allow could not work for a non-file step.** `decide()` minted a
+   `write_file` lease unconditionally; a lease names one resource, so for
+   `desktop_shortcut` the backend answered 409 "the lease does not authorize
+   this step". A lease is issued only where the step names a `path`.
+
+Then: an expired approval was still offered. A confirmation lives
+`confirm_timeout` seconds (300); pressing Allow on a dead one ran the mission
+and ended BLOCKED. The backend now reports `parked_approval`
+(`{state, expires_in_seconds, can_approve}`) and the app disables Allow with a
+sentence saying why. Measured: 300 s left -> `can_approve: true`; aged past the
+window -> `expires_in_seconds: 0`, `can_approve: false`.
+
+**Accepted through the native UI.** A note mission's first approval ran S2 and
+parked on S3 with a *fresh* confirmation (`CONF-6e5e…`); the second approval ran
+the write; the receipt read "window 6892 of TextEdit -- the document this
+mission created -- holds exactly the requested text", mission `completed`,
+verdict `verified`. The denial path was tested separately: S2 marked "denied by
+the operator", mission `blocked`, S3 left `pending`, `parked_approval` cleared.
+Denying never ran the action.
+
+### P0-E: a paired phone could read every approval lease (fixed)
+
+`PHONE_DENIED` holds the exact string `/leases/active`, but the route is
+`/missions/leases/active`, and `PHONE_ALLOWED_PREFIXES` contains `"/missions/"`.
+The prefix rule ran first, so the exact-path denial was never consulted:
+`_path_allowed("phone", "/missions/leases/active")` was True in the backend and
+`_phone_allowed` was True in the gateway, while `/missions/leases/{id}/revoke`
+beside it was refused -- the read open, the control closed. Denied by suffix at
+both layers; a new test derives the whole GET route space from the router so
+the next cross-mission read fails there rather than shipping.
+
+### P0-C: the microphone works; the earlier measurement did not (corrected)
+
+The previous round's "measured negative" came from a whole-file `astats`
+average, which averages a short tone into a mostly-silent recording on a
+non-zero hardware floor. Re-measured with 250 ms windows over one capture while
+a 440 Hz tone played:
+
+    t=0.25s rms=735  (silence)   t=1.25s rms=1872  (tone)   t=3.75s rms=858
+
+and energy at 440 Hz was 1182 against 4.3 in silence -- 191x, at the frequency
+actually played. The input is fine. **Speech recognition remains blocked**, and
+that is a separate fact: `macos_speech` refuses a process it cannot attribute to
+the signed app, so it needs Vantage.app; the other backends are not installed.
+
+### Also fixed
+
+`Emit.json` in the desktop executor used `try?` around `JSONSerialization`,
+which raises (not returns nil) on infinity; `inspect` aborted mid-print when the
+search palette had a mid-animation element. Non-finite numbers now serialise as
+strings.
+
+### Process incident, disclosed
+
+While testing the native UI, the under-test copy of the app was launched
+without `JARVIS_COMPANION_PORT`, so its backend took port **8766** and displaced
+production's gateway; a managed restart had also taken production's app down.
+Production was restored (`/Applications/Vantage.app`, backend 8765 healthy) and
+the under-test instance now runs with backend 18910, lifecycle 18911, companion
+18912 and its own support directory. No user data was touched.
+
+### What remains blocked
+
+- Human-microphone speech recognition: needs the signed app's TCC identity.
+- Physical Android USB: no device attached; `BLOCKED_EXTERNAL`.
+- Android receipt **state coverage**: see §76.

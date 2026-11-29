@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -103,7 +104,7 @@ fun SetupScreen(viewModel: SetupViewModel) {
                     singleLine = true,
                     enabled = !isBusy(state),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("pairing.host"),
                     colors = fieldColors(),
                 )
                 Spacer(Modifier.height(Space.m))
@@ -117,7 +118,7 @@ fun SetupScreen(viewModel: SetupViewModel) {
                     singleLine = true,
                     enabled = !isBusy(state),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("pairing.fingerprint"),
                     colors = fieldColors(),
                 )
                 Spacer(Modifier.height(Space.m))
@@ -131,10 +132,10 @@ fun SetupScreen(viewModel: SetupViewModel) {
                     singleLine = true,
                     enabled = !isBusy(state),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth().testTag("pairing.code"),
                     leadingIcon = {
                         Icon(Icons.Filled.Key, contentDescription = null, tint = Muted)
                     },
-                    modifier = Modifier.fillMaxWidth(),
                     colors = fieldColors(),
                 )
             }
@@ -146,7 +147,8 @@ fun SetupScreen(viewModel: SetupViewModel) {
                         code.isNotBlank() && !isBusy(state),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(50.dp)
+                    .testTag("pairing.connect"),
                 shape = RoundedCornerShape(Radius.control),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Accent,

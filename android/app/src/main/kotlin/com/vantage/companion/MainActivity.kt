@@ -15,6 +15,8 @@ import com.vantage.companion.ui.navigation.AppNavigation
 import com.vantage.companion.ui.setup.SetupScreen
 import com.vantage.companion.ui.setup.SetupViewModel
 import com.vantage.companion.ui.theme.Background
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalTestTagsAsResourceId
 import com.vantage.companion.ui.theme.VantageTheme
 import com.vantage.companion.voice.VoiceController
 
@@ -42,6 +44,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VantageTheme {
+                // Compose keys its accessibility tree by semantics, so a
+                // `Modifier.testTag` is invisible to UIAutomator -- and to any
+                // external driver -- unless the root opts in here. Without it
+                // the pairing form's three fields were distinguishable only by
+                // tap order, which is exactly the coordinate-driven interaction
+                // this project forbids: typing into "the second field" put the
+                // laptop address there and the fingerprint into the pairing
+                // code. Measured 2026-11-29.
+                CompositionLocalProvider(
+                    LocalTestTagsAsResourceId provides true,
+                ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Background,
@@ -58,6 +71,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         SetupScreen(viewModel = setupViewModel)
                     }
+                }
                 }
             }
         }
