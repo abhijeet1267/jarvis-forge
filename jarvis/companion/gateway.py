@@ -193,8 +193,33 @@ def consume_pairing_code(code: str) -> Optional[str]:
 
 def create_session(surface: str, client: str = "unknown",
                    device_id: str = "") -> str:
-    """Issue a gateway session token, bound to the device that redeemed it."""
+    """Issue a gateway session token, bound to the device that redeemed it.
+
+    A device id may hold only ONE live session at a time. Two sessions for the
+    same id meant two clients could both collect that device's queued messages,
+    because `collect` resolves the device from the session -- measured
+    2026-11-29: two sessions created for one id, both live, both able to read
+    its outbox. The id is a label a caller supplies, so it cannot be the thing
+    that grants access to another client's queue.
+
+    A re-pair therefore SUPERSEDES the previous session rather than sitting
+    beside it: the ordinary case is one phone reconnecting after a gateway
+    restart, and the previous credential is stale by definition. The trade is
+    deliberate -- someone who knows a device's id can force that device to
+    reconnect, but cannot read its messages. A denial of service on an
+    already-guessable label is a far smaller problem than disclosure.
+    """
     _capped_cleanup(_sessions, SESSION_CAP)
+    if device_id:
+        superseded = 0
+        for existing_token, entry in list(_sessions.items()):
+            if entry[3] == device_id:
+                del _sessions[existing_token]
+                superseded += 1
+        if superseded:
+            log.info("companion session superseded by a new pairing",
+                     extra_fields={"device_id": device_id,
+                                   "superseded": superseded})
     token = new_id("CMP")
     expires = time.monotonic() + SESSION_TTL_SECONDS
     _sessions[token] = (expires, surface, client, device_id)

@@ -72,3 +72,36 @@ class TestOrdinaryPairingStillWorks:
         device = reg.get(dev)
         assert device.metadata.get("device_name") == "New Name"
         assert device.last_seen is not None
+
+class TestOneLiveSessionPerIdentity:
+    """A device id may hold one session, so it cannot unlock another's queue.
+
+    Before the fix a second client could pair claiming an id that already had a
+    live session, and both sessions stayed valid. `collect` resolves the device
+    from the session, so both could read that device's queued messages -- and a
+    device id is a value the caller chooses, not a credential.
+    """
+
+    def test_pairing_again_supersedes_the_previous_session(self, reg):
+        from jarvis.companion.gateway import (create_session, validate_session)
+
+        dev = "phone_one_session"
+        _register_device(dev, "Phone", "127.0.0.1")
+        first = create_session("phone", "10.0.0.1", dev)
+        assert validate_session(first) is not None
+
+        second = create_session("phone", "10.0.0.99", dev)
+        assert validate_session(second) is not None
+        assert validate_session(first) is None, (
+            "the superseded credential still worked")
+
+    def test_an_unrelated_device_keeps_its_session(self, reg):
+        from jarvis.companion.gateway import create_session, validate_session
+
+        a, b = "phone_keep_a", "phone_keep_b"
+        _register_device(a, "A", "127.0.0.1")
+        _register_device(b, "B", "127.0.0.2")
+        ta = create_session("phone", "10.0.0.1", a)
+        create_session("phone", "10.0.0.2", b)
+        assert validate_session(ta) is not None, (
+            "pairing a different device ended an unrelated session")
