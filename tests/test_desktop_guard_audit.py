@@ -107,6 +107,15 @@ def stub(monkeypatch):
 
     Matches the style of `tests/test_desktop_native.py`: a call log plus a
     factory that installs one method returning a canned result.
+
+    The two read-only calls a guarded tool makes *around* the action are stubbed
+    as well -- `windows()` (what is frontmost, and which windows exist) and
+    `focus_application()`. Without that these tests reached the real binary and
+    depended on the machine's own state: measured 2026-11-29, `desktop_shortcut`
+    read `frontmost_application: loginwindow` from the live executor while the
+    screen was locked, refused to press, and the test failed for a reason that
+    had nothing to do with the guard it exists to check. A test about which
+    arguments reach the executor must not require an unlocked desktop.
     """
     calls: list = []
 
@@ -116,6 +125,13 @@ def stub(monkeypatch):
             return dict(result)
         return _stub
 
+    from jarvis.desktop import executor as _ex
+    monkeypatch.setattr(_ex, "windows",
+                        lambda application="", **kw: {"windows": [],
+                                                      "frontmost_application": ""})
+    monkeypatch.setattr(_ex, "focus_application",
+                        lambda application="", window="", **kw: {"status": "verified",
+                                                                "reason": ""})
     return calls, make, monkeypatch
 
 
