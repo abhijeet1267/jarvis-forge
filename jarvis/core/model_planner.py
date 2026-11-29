@@ -165,12 +165,29 @@ class ModelPlanner:
     # -- public API ---------------------------------------------------------
 
     async def propose(self, text: str, *, complete_json, history=None,
-                      timeout: float = 30.0) -> Plan:
+                      timeout: float = 30.0, escalate=None) -> Plan:
         """Ask the model for a proposal and turn it into a validated plan.
 
         ``complete_json`` is the router's JSON completion call. It is passed in
         rather than reached for, so this module has no dependency on the
         gateway and can be exercised with a stub.
+
+        ``escalate`` is an optional async callable
+        ``escalate(reason: str) -> Optional[complete_json-like callable]``. It
+        is asked for a different completion callable **at most once**, and only
+        after the first answer was unusable *and* the one bounded correction was
+        also unusable. This module does not decide who the stronger model is and
+        never reads provider configuration -- the caller owns that policy,
+        because that is where the privacy rules about sending a sentence to
+        another provider belong. If ``escalate`` is ``None`` or returns
+        ``None``, the failure is reported exactly as before escalation existed.
+
+        An escalated model is given no authority the first one lacked: its
+        answer goes through the same :meth:`_usable` check and the same
+        downstream gates (unknown tool, refused risk tier, parameter
+        validation, permission engine). Escalating around a *denial* is not
+        possible -- a policy refusal is a usable answer, so it never reaches
+        this path.
 
         Returns a ``Plan`` in one of three shapes:
 
@@ -193,8 +210,104 @@ class ModelPlanner:
         if not catalogue:
             return self._no_action("I have no tools to plan with yet.", reply_kind="capability_missing")
 
+        prompt = _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue
+
         raw = await complete_json(
-            _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue,
+            prompt,
+            text,
+            task_type="planning",
+            timeout=timeout,
+        )
+        if raw is None:
+            return await self._escalate_or(
+                text, escalate, "model unavailable", prompt, timeout,
+                fallback=self._no_action(
+                    "I could not reach the model to work out what to do.",
+                    reply_kind="model_unavailable",
+                ),
+            )
+
+        payload, problem = self._usable(raw)
+
+        # ONE bounded correction, then AT MOST ONE escalation, then stop.
+        #
+        # Before the correction, an unusable answer ended the turn: the person
+        # asked for something, the model produced malformed JSON or a proposal
+        # with no usable tool, and Vantage replied "I did not understand"
+        # without ever asking the model to fix it. One retry that states the
+        # specific problem is cheap and usually sufficient.
+        #
+        # Deliberately NOT more than one correction: repeated re-asking burns
+        # latency and tokens, and a model that cannot correct itself once will
+        # not on the fourth attempt.
+        #
+        # The correction never skips the gates: the retry produces a proposal
+        # that goes through the same validation and the same permission engine
+        # as the first, and a policy refusal is never retried (see `_usable`).
+        if problem is not None and self._corrects:
+            log.info("model proposal unusable, asking once for a correction",
+                     extra_fields={"reason": problem})
+            corrected = await complete_json(
+                prompt,
+                text + "\n\nYour previous answer could not be used: " + problem
+                     + "\nReply with ONE JSON object only, using a tool name and "
+                       "parameters from the list above.",
+                task_type="planning",
+                timeout=timeout,
+            )
+            if corrected is None:
+                return await self._escalate_or(
+                    text, escalate, "model unavailable", prompt, timeout,
+                    fallback=self._no_action(
+                        "I could not make a usable plan for that.",
+                        reply_kind="not_understood",
+                    ),
+                )
+            payload, problem = self._usable(corrected)
+            # The correction also failed. Only now is a different model worth
+            # asking: a *malformed* answer is the one failure a stronger model
+            # can plausibly fix. A policy refusal never reaches this branch --
+            # `_usable` treats a declined tier as a usable answer, so declining
+            # is never re-asked and never escalated. That distinction is the
+            # whole safety property: escalation must not be a route around a
+            # denial, and it is not reachable from one.
+            if problem is not None:
+                log.info("model proposal rejected", extra_fields={"reason": problem})
+                return await self._escalate_or(
+                    text, escalate, problem, prompt, timeout,
+                    fallback=self._no_action(problem, reply_kind="not_understood"),
+                )
+
+        if problem is not None:
+            log.info("model proposal rejected", extra_fields={"reason": problem})
+            return self._no_action(problem, reply_kind="not_understood")
+
+        return self._plan_from_payload(text, payload)
+
+    async def _escalate_or(self, text: str, escalate, reason: str, prompt: str,
+                           timeout: float, *, fallback: Plan) -> Plan:
+        """Ask the caller for another model and give its answer ONE attempt.
+
+        Called only from a terminal failure branch, so ``escalate`` is invoked
+        at most once per turn. It receives the concrete reason the turn is
+        failing (never a denial -- a denial is not a failure, see `propose`).
+        If it is absent or returns ``None`` (no stronger model configured, or
+        none reachable), ``fallback`` is returned unchanged -- that is exactly
+        the behaviour before escalation existed.
+
+        The escalated answer is validated by :meth:`_usable` and dispatched by
+        :meth:`_plan_from_payload`, the same code as the first answer, so it
+        gets no authority the first model lacked. There is no second escalated
+        attempt.
+        """
+        if escalate is None:
+            return fallback
+        stronger = await escalate(reason)
+        if stronger is None:
+            return fallback
+        log.info("escalating to another model", extra_fields={"reason": reason})
+        raw = await stronger(
+            prompt,
             text,
             task_type="planning",
             timeout=timeout,
@@ -204,49 +317,15 @@ class ModelPlanner:
                 "I could not reach the model to work out what to do.",
                 reply_kind="model_unavailable",
             )
-
         payload, problem = self._usable(raw)
-
-        # ONE bounded correction, then stop.
-        #
-        # Before this, an unusable answer ended the turn: the person asked for
-        # something, the model produced malformed JSON or a proposal with no
-        # usable tool, and Vantage replied "I did not understand" without ever
-        # asking the model to fix it. One retry that states the specific problem
-        # is cheap and usually sufficient.
-        #
-        # Deliberately NOT more than one: repeated re-asking burns latency and
-        # tokens, and a model that cannot correct itself once will not on the
-        # fourth attempt. Deliberately NOT an escalation to another model: a
-        # malformed answer is not evidence that a stronger model would respect
-        # policy differently, and letting an invalid response become a route
-        # change is exactly the bypass this must not create.
-        #
-        # The correction never skips the gates: the retry produces a proposal
-        # that goes through the same validation and the same permission engine
-        # as the first, and a policy refusal is never retried (see `_usable`).
-        if problem is not None and self._corrects:
-            log.info("model proposal unusable, asking once for a correction",
-                     extra_fields={"reason": problem})
-            corrected = await complete_json(
-                _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue,
-                text + "\n\nYour previous answer could not be used: " + problem
-                     + "\nReply with ONE JSON object only, using a tool name and "
-                       "parameters from the list above.",
-                task_type="planning",
-                timeout=timeout,
-            )
-            if corrected is None:
-                return self._no_action(
-                    "I could not make a usable plan for that.",
-                    reply_kind="not_understood",
-                )
-            payload, problem = self._usable(corrected)
-
         if problem is not None:
-            log.info("model proposal rejected", extra_fields={"reason": problem})
+            log.info("escalated model also unusable",
+                     extra_fields={"reason": problem})
             return self._no_action(problem, reply_kind="not_understood")
+        return self._plan_from_payload(text, payload)
 
+    def _plan_from_payload(self, text: str, payload: Dict[str, Any]) -> Plan:
+        """Turn a validated payload into one of the three plan shapes."""
         kind = str(payload.get("kind") or "").strip().lower()
 
         if kind == "answer":
