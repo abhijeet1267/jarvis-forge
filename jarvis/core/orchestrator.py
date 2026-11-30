@@ -2663,6 +2663,15 @@ class JarvisCore:
                 return response
 
             # resolve() may have expired the request rather than honouring it.
+            # This is checked BEFORE the claim guard: an expired confirmation
+            # and one another resolver claimed are different facts, and
+            # reporting "answered elsewhere" for an expired one hides why the
+            # approval was refused.
+            #
+            # The re-read below replaces `resolved` with a fresh row, which
+            # carries no `claimed` flag -- so the flag is kept here, from the
+            # record resolve() returned, before it is overwritten.
+            claimed = bool(resolved.get("claimed", False)) if resolved else False
             resolved = self.policy.get_confirmation(confirmation_id)
             if resolved and resolved["state"] == "expired":
                 response.reply = (
@@ -2695,6 +2704,44 @@ class JarvisCore:
                     confirmation=True,
                     session_id=session_id,
                     request_id=response.request_id,
+                )
+                return response
+
+            # `state` alone cannot distinguish "I settled this" from "another
+            # resolver settled it and I am looking at their approved record".
+            # Cross-process that distinction is the whole safety property: two
+            # processes resolving one confirmation both read `approved`, and
+            # acting on that runs the action twice. Only the caller that won
+            # the row may proceed. Measured 2026-11-30 while fixing this.
+            #
+            # `claimed` is False for every refusal the engine can make -- it
+            # refused a self-approval, it expired the request, the record was
+            # already settled, another resolver won the row -- so this one
+            # guard covers all of them. Each of those cases already has its own
+            # message above or below; this is the last line that makes "the
+            # engine said no" mean "nothing was executed", which it did not:
+            # the code checked only `pending` and `expired`, so a record the
+            # engine had denied fell straight through to `agent.execute`.
+            if approve and not claimed:
+                log.warning(
+                    "refused to execute an approval the engine did not grant",
+                    extra_fields={"confirmation_id": confirmation_id,
+                                  "state": resolved.get("state") if resolved else None},
+                )
+                response.reply = (
+                    "That approval was refused, so I did not run it. "
+                    "Nothing was changed.")
+                response.needs_confirmation = False
+                response.decision = PolicyDecision.BLOCK
+                self.audit.record(
+                    intent=record["tool"],
+                    tool=record["tool"],
+                    result="denied",
+                    risk="denied_by_engine",
+                    confirmation=True,
+                    session_id=session_id,
+                    request_id=response.request_id,
+                    detail={"reason": "the policy engine did not grant this confirmation"},
                 )
                 return response
 

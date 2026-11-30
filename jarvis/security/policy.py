@@ -559,10 +559,37 @@ class PermissionEngine:
             log.info("confirmations expired", extra_fields={"count": len(expired)})
         return len(expired)
 
-    def resolve(self, confirmation_id: str, approve: bool, 
-                approver_session: str = "", approver_surface: str = "") -> Optional[Dict[str, Any]]:
+    def resolve(self, confirmation_id: str, approve: bool,
+                approver_session: str = "",
+                approver_surface: str = "",
+                ) -> Optional[Dict[str, Any]]:
+        """Resolve one confirmation, and report whether THIS call settled it.
+
+        The returned record is the confirmation as it stands now, which for a
+        caller that lost the claim is the **winner's** record -- state
+        ``approved``. That is not enough to act on: measured 2026-11-30, two
+        processes resolving one confirmation both received ``STATE=approved``,
+        and only one of them had won the row. A caller that only looks at
+        ``state`` cannot tell "I settled this" from "someone else did, and I
+        am looking at their result", so it executes anyway and the action runs
+        twice.
+
+        So the record carries one extra key, ``claimed``:
+          * ``True``  -- this call performed the transition; the caller may act.
+          * ``False`` -- the claim was lost (or the confirmation was already
+            settled, or it expired); the caller must NOT act.
+
+        ``state`` is unchanged, so every existing reader keeps working; the
+        callers that can execute a side effect are the ones that must consult
+        ``claimed`` before doing so.
+        """
         record = self.get_confirmation(confirmation_id)
         if record is None or record["state"] != ConfirmationState.PENDING.value:
+            # Already settled, or expired, or unknown: this call settled
+            # nothing. The record is returned so the caller can say what
+            # happened, but `claimed` is False and it may not act.
+            if record is not None:
+                record["claimed"] = False
             return record
 
         # A confirmation minted by a mission step's gate belongs to that mission.
@@ -591,6 +618,7 @@ class PermissionEngine:
                 extra_fields={"confirmation_id": confirmation_id,
                               "mission_session": record.get("requested_by_session", "")},
             )
+            record["claimed"] = False
             return record
 
         # Refuse to honour an approval that took too long to arrive.
@@ -600,30 +628,51 @@ class PermissionEngine:
                 (ConfirmationState.EXPIRED.value, utcnow().isoformat(), confirmation_id),
             )
             record["state"] = ConfirmationState.EXPIRED.value
+            record["claimed"] = False
             log.info("confirmation expired before approval", extra_fields={"id": confirmation_id})
             return record
         
-        # Self-approval boundary: a device cannot approve its own requests.
-        # The check needs a real session identity on both sides: an empty approver
-        # session (a direct laptop/CLI approval with no session token) has no "who" to
-        # compare, and comparing "" == "" would deny the ordinary confirmation lifecycle.
-        # The surface-aware rule (a phone may not approve itself, a dashboard may) is
-        # enforced in the orchestrator; this is the engine-level fallback for raw calls.
+        # Self-approval boundary: a DEVICE cannot approve its own requests.
+        #
+        # The rule is about a *narrow* surface, not about matching session ids.
+        # A dashboard request approved by the same dashboard session is the
+        # operator answering their own prompt -- the ordinary lifecycle -- and
+        # the orchestrator says so explicitly ("Dashboard approving dashboard
+        # request - allowed for same-session"). This engine-level fallback used
+        # to deny on `requested_session == approver_session` alone, so it
+        # cancelled every same-session dashboard approval as self-approval.
+        #
+        # That was not theoretical: measured 2026-11-30, the denial was written
+        # and then *ignored* -- the orchestrator only checked `pending` and
+        # `expired` after resolve(), so a DENIED record still fell through to
+        # execution. Two bugs cancelling out. Honouring the denial (below, in
+        # the orchestrator) without narrowing this guard turns the cancellation
+        # real, so both are fixed together.
+        #
+        # Narrow-surface is the discriminator: only a phone-like surface is
+        # refused its own request. The check needs a real session identity on
+        # both sides -- an empty approver session (a CLI approval carrying no
+        # session token) has no "who" to compare.
         requested_session = record.get("requested_by_session", "")
         if approver_session and requested_session == approver_session:
-            log.warning(
-                "self-approval rejected",
-                extra_fields={
-                    "confirmation_id": confirmation_id,
-                    "session": approver_session,
-                },
-            )
-            record["state"] = ConfirmationState.DENIED.value
-            self.db.execute(
-                "UPDATE confirmations SET state = ?, resolved_at = ? WHERE confirmation_id = ?",
-                (ConfirmationState.DENIED.value, utcnow().isoformat(), confirmation_id),
-            )
-            return record
+            from ..api.app import NARROW_SURFACES
+            raised_narrow = str(record.get("requested_surface") or "") in NARROW_SURFACES
+            approver_narrow = (approver_surface or "") in NARROW_SURFACES
+            if raised_narrow or approver_narrow:
+                log.warning(
+                    "self-approval rejected",
+                    extra_fields={
+                        "confirmation_id": confirmation_id,
+                        "session": approver_session,
+                    },
+                )
+                record["state"] = ConfirmationState.DENIED.value
+                record["claimed"] = False
+                self.db.execute(
+                    "UPDATE confirmations SET state = ?, resolved_at = ? WHERE confirmation_id = ?",
+                    (ConfirmationState.DENIED.value, utcnow().isoformat(), confirmation_id),
+                )
+                return record
         
         # Cross-surface check: phone requesting, dashboard approving - allowed
         # Phone approving phone request - blocked above
@@ -651,12 +700,19 @@ class PermissionEngine:
         if changed != 1:
             # Another caller won the claim between our read and our write.
             # Return the record as it is NOW, so the loser sees "already
-            # approved" rather than acting on a stale snapshot.
+            # approved" rather than acting on a stale snapshot -- and mark it
+            # UNCLAIMED, because the state it carries belongs to the winner,
+            # not to us. A loser that acts on `state == "approved"` executes
+            # the action a second time.
             log.info("confirmation claim lost to a concurrent resolver",
                      extra_fields={"confirmation_id": confirmation_id})
-            return self.get_confirmation(confirmation_id)
+            current = self.get_confirmation(confirmation_id)
+            if current is not None:
+                current["claimed"] = False
+            return current
 
         record["state"] = ConfirmationState.APPROVED.value if approve else ConfirmationState.DENIED.value
+        record["claimed"] = True
         log.info(
             "confirmation resolved",
             extra_fields={"confirmation_id": confirmation_id, "state": record["state"]},
