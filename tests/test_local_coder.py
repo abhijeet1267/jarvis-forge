@@ -1,0 +1,267 @@
+"""`LocalCoder` must make a *real* change, or honestly say it did not.
+
+Every test except the live one drives the coder through a fake ``http_read`` --
+no socket is opened. The fake impersonates an OpenAI-compatible server: GET
+``/models`` lists a model, POST ``/chat/completions`` returns whatever reply the
+test scripted. That lets us assert on what actually lands on disk.
+
+The honesty test is the important one: an unparseable model answer must leave the
+file byte-for-byte unchanged and return ``ok=False``. A coder that writes a
+guessed file on a parse failure is worse than one that refuses.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import jarvis.tools.local_coder as lc
+from jarvis.tools.local_coder import LocalCoder
+
+# ---------------------------------------------------------------------------
+# A fake OpenAI-compatible server, installed by replacing http_read.
+# ---------------------------------------------------------------------------
+
+class _FakeServer:
+    """Scripted replies for GET /models and POST /chat/completions."""
+
+    def __init__(self, models=("mist-8b",), reply="", *, post_error=None,
+                 models_error=None):
+        self.models = list(models)
+        self.reply = reply
+        self.post_error = post_error
+        self.models_error = models_error
+
+    def __call__(self, request, *, total, what="the server", gap=None):
+        method = request.get_method()
+        url = request.full_url
+        if method == "GET" and url.endswith("/models"):
+            if self.models_error is not None:
+                raise self.models_error
+            return json.dumps(
+                {"data": [{"id": m} for m in self.models]}
+            ).encode()
+        if method == "POST" and url.endswith("/chat/completions"):
+            if self.post_error is not None:
+                raise self.post_error
+            return json.dumps(
+                {"choices": [{"message": {"role": "assistant",
+                                          "content": self.reply}}]}
+            ).encode()
+        raise AssertionError(f"unexpected request {method} {url}")
+
+
+@pytest.fixture
+def install_fake(monkeypatch):
+    def _install(server: _FakeServer) -> _FakeServer:
+        monkeypatch.setattr(lc, "http_read", server)
+        return server
+    return _install
+
+
+# ---------------------------------------------------------------------------
+# A throwaway git repo with one tracked file.
+# ---------------------------------------------------------------------------
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args],
+                          capture_output=True, text=True)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "hello.py").write_text('def hello():\n    return "hi"\n', encoding="utf-8")
+    _git(root, "init")
+    _git(root, "add", "hello.py")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init")
+    return root
+
+
+def _coder() -> LocalCoder:
+    return LocalCoder(base_url="http://127.0.0.1:1234/v1")
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_full_file_replacement_actually_changes_disk(repo, install_fake):
+    """A valid === FILE === block must be written, and `changed` must list it."""
+    new_body = 'def hello():\n    """Say hi."""\n    return "hi"\n'
+    reply = (
+        "=== FILE: hello.py ===\n"
+        f"{new_body}"
+        "=== END FILE ===\n"
+    )
+    install_fake(_FakeServer(reply=reply))
+
+    result = _coder().plan_and_edit("add a docstring to hello.py", repo)
+
+    assert result["ok"] is True, result["error"]
+    assert result["changed"] == ["hello.py"]
+    # The load-bearing assertion: the file on disk really changed.
+    on_disk = (repo / "hello.py").read_text(encoding="utf-8")
+    assert on_disk == new_body
+    assert "Say hi" in on_disk
+    # And the evidence is a real git diff from the workspace.
+    assert "hello.py" in result["diff"]
+    assert "+    " in result["diff"]
+    assert result["model"] == "mist-8b"
+
+
+def test_unparseable_reply_leaves_file_unchanged(repo, install_fake):
+    """THE honesty test: junk from the model -> ok False, disk untouched."""
+    before = (repo / "hello.py").read_text(encoding="utf-8")
+    install_fake(_FakeServer(reply="Sure! I would add a docstring here. Done."))
+
+    result = _coder().plan_and_edit("add a docstring to hello.py", repo)
+
+    assert result["ok"] is False
+    assert result["changed"] == []
+    assert result["diff"] == ""
+    assert "could be applied" in result["error"] or "nothing could be applied" in result["error"]
+    # Not a single byte changed.
+    assert (repo / "hello.py").read_text(encoding="utf-8") == before
+
+
+def test_path_traversal_is_refused(repo, install_fake):
+    """A `../../etc/passwd` target must be refused and never written."""
+    outside = repo.parent / "passwd_probe"
+    reply = (
+        "=== FILE: ../../passwd_probe ===\n"
+        "pwned\n"
+        "=== END FILE ===\n"
+    )
+    install_fake(_FakeServer(reply=reply))
+
+    result = _coder().plan_and_edit("write a file", repo)
+
+    assert result["ok"] is False
+    assert "escapes the workspace" in result["error"] or "refused" in result["error"]
+    assert not outside.exists()
+    # The named-but-inside file is also untouched.
+    assert (repo / "hello.py").read_text(encoding="utf-8").startswith("def hello")
+
+
+def test_git_dir_is_refused(repo, install_fake):
+    """Any .git/ path is refused before a write happens."""
+    reply = (
+        "=== FILE: .git/config ===\n"
+        "[core]\n    evil = true\n"
+        "=== END FILE ===\n"
+    )
+    install_fake(_FakeServer(reply=reply))
+
+    result = _coder().plan_and_edit("tamper with git config", repo)
+
+    assert result["ok"] is False
+    assert ".git" in result["error"]
+    # The real git config was not overwritten with the model's text.
+    real = (repo / ".git" / "config").read_text(encoding="utf-8")
+    assert "evil" not in real
+
+
+def test_no_model_reachable_is_honest(repo, install_fake):
+    """When the server cannot be listed, ok is False with a real reason."""
+    install_fake(_FakeServer(models_error=ConnectionError("connection refused")))
+
+    result = _coder().plan_and_edit("add a docstring to hello.py", repo)
+
+    assert result["ok"] is False
+    assert result["diff"] == ""
+    assert result["changed"] == []
+    assert "no OpenAI-compatible coding server answered" in result["error"]
+    # File is untouched.
+    assert (repo / "hello.py").read_text(encoding="utf-8").startswith("def hello")
+
+
+def test_max_files_cap_is_enforced(repo, install_fake):
+    """A model that returns more files than max_files is refused, none written."""
+    reply = "".join(
+        f"=== FILE: f{i}.py ===\nprint({i})\n=== END FILE ===\n" for i in range(5)
+    )
+    install_fake(_FakeServer(reply=reply))
+
+    result = _coder().plan_and_edit("make five files", repo, max_files=2)
+
+    assert result["ok"] is False
+    assert "max_files" in result["error"]
+    for i in range(5):
+        assert not (repo / f"f{i}.py").exists()
+
+
+def test_unified_diff_is_applied(repo, install_fake):
+    """A ```diff fenced patch is applied through git apply."""
+    diff = (
+        "```diff\n"
+        "--- a/hello.py\n"
+        "+++ b/hello.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        " def hello():\n"
+        "+    '''Say hi.'''\n"
+        "     return \"hi\"\n"
+        "```\n"
+    )
+    install_fake(_FakeServer(reply=diff))
+
+    result = _coder().plan_and_edit("document hello(), answer with a diff please", repo)
+
+    assert result["ok"] is True, result["error"]
+    assert "hello.py" in result["changed"]
+    assert "Say hi" in (repo / "hello.py").read_text(encoding="utf-8")
+
+
+def test_available_prefers_coding_model(install_fake):
+    """Discovery picks a coding-named model over an embedding one, never hardcoded."""
+    install_fake(_FakeServer(
+        models=("text-embedding-3", "mist-8b", "deepseek-coder-v2")))
+    ok, detail = _coder().available()
+    assert ok is True
+    assert "deepseek-coder-v2" in detail
+
+
+# ---------------------------------------------------------------------------
+# LIVE: the one test that talks to the real local server (skipped when down).
+# ---------------------------------------------------------------------------
+
+def _live_server_up() -> bool:
+    ok, _ = LocalCoder().available()
+    return ok
+
+
+@pytest.mark.skipif(not _live_server_up(),
+                    reason="no OpenAI-compatible model server answering on 127.0.0.1")
+def test_live_edit(tmp_path):
+    """Real model, trivial task: a real diff, or an honest failure -- never a lie."""
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    root = tmp_path / "live"
+    root.mkdir()
+    (root / "hello.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+    _git(root, "init")
+    _git(root, "add", "hello.py")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init")
+
+    result = LocalCoder().plan_and_edit(
+        "add a docstring to hello.py describing what it does", root, timeout=180)
+
+    print("\nLIVE RESULT:", json.dumps(
+        {k: result[k] for k in ("ok", "model", "changed", "error")}, indent=2))
+    print("LIVE DIFF:\n", result["diff"])
+
+    assert result["model"], "a live run must name the model it used"
+    if result["ok"]:
+        assert result["changed"], "ok=True must name at least one changed file"
+        assert result["diff"], "ok=True must carry a real git diff"
+    else:
+        # Honest failure is acceptable -- but it must carry a reason and no change.
+        assert result["error"], "a failure must say why"
+        assert result["changed"] == []
