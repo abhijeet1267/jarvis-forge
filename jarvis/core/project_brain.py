@@ -267,13 +267,46 @@ class ProjectBrain:
         # between runs (dict/set order is not a contract).
         scored.sort(key=lambda h: (-h.score, h.chunk.path, h.chunk.start_line))
         top = scored[:limit]
+        # Say when a match is only on common words. "zzz-not-in-this-file-xyz"
+        # matches because the hyphens split it into zzz/not/in/this/file, and
+        # five of those are ordinary English in any source file. The chunks are
+        # real and the citations are accurate, but a caller reading "matched"
+        # as "found what you meant" would be misled -- and this search has no
+        # IDF to weight a rare term above a common one.
+        weak = [t for t in terms if self._is_common(t)]
+        note = f"{len(top)} of {len(scored)} matching chunks."
+        if weak and len(weak) == len(terms):
+            note += (" Every term matched is a common word, so this is a weak "
+                     "match: it may not be what you meant.")
         return Answer(
             question=question,
             answer_chunks=tuple(h.chunk.text for h in top),
             citations=tuple(h.chunk.citation for h in top),
             matched=True,
-            note=f"{len(top)} of {len(scored)} matching chunks.",
+            note=note,
         )
+
+    #: Terms too common to distinguish a chunk. Deliberately short: this is a
+    #: warning signal, not a stopword filter -- filtering them out would break
+    #: queries that legitimately consist of them ("import os").
+    _COMMON = frozenset({
+        "the", "and", "for", "are", "but", "not", "you", "all", "can", "her",
+        "was", "one", "our", "out", "day", "get", "has", "him", "his", "how",
+        "man", "new", "now", "old", "see", "two", "way", "who", "boy", "did",
+        "its", "let", "put", "say", "she", "too", "use", "that", "this", "with",
+        "from", "they", "will", "would", "there", "their", "what", "about",
+        "which", "when", "make", "like", "time", "just", "know", "take", "into",
+        "your", "some", "them", "than", "then", "only", "come", "over", "also",
+        "back", "after", "work", "first", "well", "even", "want", "because",
+        "any", "these", "give", "most", "def", "self", "return", "import",
+        "file", "line", "text", "true", "false", "none", "class", "value",
+        "zzz", "in", "is", "it", "of", "to", "on", "or", "as", "at", "be",
+        "by", "do", "if", "no", "so", "up", "we", "an", "my", "me",
+    })
+
+    @classmethod
+    def _is_common(cls, term: str) -> bool:
+        return term.lower() in cls._COMMON
 
     # -- indexing ---------------------------------------------------------
 
