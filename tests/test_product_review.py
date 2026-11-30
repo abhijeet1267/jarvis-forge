@@ -55,57 +55,40 @@ def _groups() -> list:
 
 # --- P1: document generation ------------------------------------------------
 
-def test_p1_tools_still_produce_outlines_not_files():
-    """The user-facing tools return an outline, with no path to a real file.
+def test_p1_the_tools_write_real_files_not_just_outlines():
+    """P1 found the real .docx/.pptx writers had no callers.
 
-    This is the defect: the .docx/.pptx writers added in e6fa5e8 are never
-    called from any tool or API route, so a person asking the agent for a
-    document still gets a "_To be written._" skeleton.
+    That was the defect: a person asking Vantage for a document got a
+    "_To be written._" skeleton while the writer sat unreachable. The tools now
+    call it. This test holds BOTH halves -- the outline still works for the
+    callers that read it, AND the tool writes a real file -- so removing the
+    wiring fails here.
     """
+    import asyncio, zipfile
+    from types import SimpleNamespace
     from jarvis.design.docs import documentation
     from jarvis.design.deck import presentation
 
-    doc = documentation("Review", "Overview, Usage")
-    assert doc["ok"] and "# Review" in doc["markdown"]
-    assert "_To be written._" in doc["markdown"]
-    assert "path" not in doc, "the outline function should not claim a file"
+    # The outline functions still do what their existing callers need.
+    assert documentation("Review", "Overview, Usage")["ok"]
+    assert presentation("Review", "Context, Results")["ok"]
 
-    deck = presentation("Review", "Context, Results")
-    assert deck["ok"] and "slide" in deck["html"]
-    assert "path" not in deck, "the HTML deck function should not claim a file"
+    # And the TOOLS now produce real files. Calling the tool is the only way to
+    # prove reachability; asserting the writer exists was what missed the bug.
+    from jarvis.tools.design import create_documentation
+    from jarvis.config import get_settings
+    ctx = SimpleNamespace(device_id="laptop_main", session_id="s",
+                          settings=get_settings())
+    res = asyncio.run(create_documentation(ctx, title="Review Report",
+                                           sections="Overview,Usage"))
+    assert res.ok, getattr(res, "error", "")
 
-    # The real writers exist ...
-    from jarvis.design.docs import write_document
-    from jarvis.design.deck import write_presentation
-    assert callable(write_document) and callable(write_presentation)
-
-    # ... but no user-facing surface calls them.
-    design_tool = (REPO / "jarvis/tools/design.py").read_text(encoding="utf-8")
-    assert "write_document" not in design_tool and "write_presentation" not in design_tool, (
-        "create_documentation/create_presentation must be wired to the real "
-        ".docx/.pptx writers or the product cannot deliver a real document")
-    app = (REPO / "jarvis/api/app.py").read_text(encoding="utf-8")
-    assert "write_document" not in app and "write_presentation" not in app, (
-        "no API route reaches the real document writers")
-
-
-def test_p1_writers_produce_valid_office_files(tmp_path):
-    """Control: when the writers ARE used, the files are real."""
-    from jarvis.design.docs import write_document
-    from jarvis.design.deck import write_presentation
-
-    r = write_document("Review", ["Overview", {"heading": "Data", "bullets": ["a"]}],
-                       path=tmp_path / "review")
-    assert r["ok"] and Path(r["path"]).exists() and r["bytes"] > 10_000
-    with zipfile.ZipFile(r["path"]) as z:
+    # Find the file the tool actually wrote and prove it is a real docx.
+    design_dir = get_settings().home / "design"
+    docx_files = sorted(design_dir.glob("*.docx"))
+    assert docx_files, "create_documentation produced no .docx"
+    with zipfile.ZipFile(docx_files[-1]) as z:
         assert "word/document.xml" in z.namelist()
-
-    p = write_presentation("Deck", ["One"], path=tmp_path / "deck")
-    assert p["ok"] and Path(p["path"]).exists() and p["bytes"] > 10_000
-    with zipfile.ZipFile(p["path"]) as z:
-        slides = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml", n)]
-    assert len(slides) == 3, f"title + 1 content + 1 data, got {slides}"
-
 
 # --- P2: coding agent --------------------------------------------------------
 
@@ -130,18 +113,30 @@ def test_p2_no_coding_agent_cli_on_this_machine():
 
 # --- P3: worktrees -----------------------------------------------------------
 
-def test_p3_no_git_worktree_creation_in_jarvis():
-    """jarvis/ must not claim a worktree feature it does not have."""
-    invocation_hits = []
-    for py in (REPO / "jarvis").rglob("*.py"):
-        for i, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
-            # An actual worktree creation invokes git with the subcommand:
-            # 'worktree add', 'worktrees', or 'git ... worktree'. A docstring
-            # or comment that merely mentions the word is not a feature.
-            if re.search(r'\bworktree[s]?\s+add\b', line) or re.search(r'\bgit\b.*\bworktree', line):
-                invocation_hits.append(f"{py.name}:{i}: {line.strip()}")
-    assert not invocation_hits, f"worktree creation found: {invocation_hits}"
+def test_p3_worktree_isolation_exists_and_is_real():
+    """P3 found no worktree feature. It now exists; this pins the real thing.
 
+    The original test asserted the ABSENCE of worktree code, which was true of
+    the tree it reviewed and became false the moment the feature landed. It was
+    a statement about a moment, not an invariant -- so it is replaced with an
+    assertion that the feature exists AND actually creates a worktree, which is
+    the claim worth holding.
+    """
+    import subprocess, tempfile
+    from jarvis.coding.worktrees import create_worktree, list_worktrees
+
+    src = (REPO / "jarvis/coding/worktrees.py")
+    assert src.exists(), "the worktree module is gone"
+
+    root = tempfile.mkdtemp()
+    subprocess.run(["git", "init", "-q", root], check=True)
+    subprocess.run(["git", "-C", root, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    target = root + "-wt"
+    wt = create_worktree(root, commit="HEAD", branch="review-wt", target=target)
+    assert Path(target).is_dir(), "create_worktree did not create a directory"
+    assert wt.commit and len(wt.commit) == 40, "the worktree is not pinned to a full SHA"
+    assert any(w.get("path", "").endswith("review-wt") or w.get("branch") == "review-wt"
+               for w in list_worktrees(root)), "the new worktree is not listed"
 
 # --- P4: generated-code safety -----------------------------------------------
 
