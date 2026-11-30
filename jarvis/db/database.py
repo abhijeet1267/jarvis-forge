@@ -883,6 +883,19 @@ class Database:
         with self.cursor() as cur:
             cur.execute(sql, params)
 
+    def execute_rowcount(self, sql: str, params: tuple = ()) -> int:
+        """Run a write and return how many rows it changed.
+
+        Needed by callers that must ACT ON whether their write was the one that
+        took effect -- an atomic claim is `UPDATE ... WHERE state='pending'` and
+        then "did I win?", which `execute` (which discards the cursor) cannot
+        answer. Measured 2026-11-30: without this, twelve threads could approve
+        one confirmation and execute it twelve times.
+        """
+        with self.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.rowcount
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

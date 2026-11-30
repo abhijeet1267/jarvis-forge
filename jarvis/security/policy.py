@@ -629,19 +629,32 @@ class PermissionEngine:
         # Phone approving phone request - blocked above
         # Dashboard approving dashboard request - allowed for same-session (Phase 58 rule)
         
-        # Update provenance tracking
-        self.db.execute(
+        # ATOMIC CLAIM: only the caller whose UPDATE actually moved the row
+        # may proceed. Without `AND state = 'pending'` two callers could both
+        # read `pending`, both update, and both execute -- measured 2026-11-30:
+        # twelve OS threads approving one confirmation ran it twelve times,
+        # 12/12 rounds. The rowcount is the arbitration: one wins, the rest get
+        # the already-decided record and act on nothing.
+        changed = self.db.execute_rowcount(
             """UPDATE confirmations 
                SET state = ?, resolved_at = ?, approved_by_session = ?, approved_surface = ?
-               WHERE confirmation_id = ?""",
+               WHERE confirmation_id = ? AND state = ?""",
             (
                 ConfirmationState.APPROVED.value if approve else ConfirmationState.DENIED.value,
                 utcnow().isoformat(),
                 approver_session if approver_session else record["session_id"],
                 approver_surface if approver_surface else "unknown",
                 confirmation_id,
+                ConfirmationState.PENDING.value,
             ),
         )
+        if changed != 1:
+            # Another caller won the claim between our read and our write.
+            # Return the record as it is NOW, so the loser sees "already
+            # approved" rather than acting on a stale snapshot.
+            log.info("confirmation claim lost to a concurrent resolver",
+                     extra_fields={"confirmation_id": confirmation_id})
+            return self.get_confirmation(confirmation_id)
 
         record["state"] = ConfirmationState.APPROVED.value if approve else ConfirmationState.DENIED.value
         log.info(
