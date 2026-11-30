@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -143,6 +144,23 @@ class JobRetry:
 #: to watch it in the jobs surface. A coding run can take minutes and touches
 #: files; a calendar read does not need a job row.
 _TRACKED_JOB_TOOLS = frozenset({"run_coding_agent"})
+
+#: Serialises the "read the confirmation, then act on it" window so two
+#: simultaneous approvals cannot both observe it ``pending`` and both execute.
+#:
+#: The window closes only when :meth:`PermissionEngine.resolve`'s read-check-
+#: ``UPDATE`` runs *without* another approval interleaving. On the single event
+#: loop it happens to close (``resolve_confirmation`` does not ``await`` until
+#: after the resolve), but that is a property of today's call shape, not a
+#: guard: any off-loop caller -- a sync route run in the threadpool, ``asyncio.
+#: to_thread``, a maintenance task or a second process sharing the database --
+#: reproduces the double run. Measured 2026-11-30 with 12 OS threads approving
+#: one ``run_coding_agent`` confirmation through this very method: 12/12 rounds
+#: executed the action 12 times. A per-process RLock restores the invariant for
+#: the process that owns the gateway; the SQLite-level atomic claim that would
+#: also cover a second process is tracked separately (it needs ``resolve`` to
+#: report whether *it* was the caller that moved the row).
+_CONFIRM_EXECUTION_LOCK = threading.RLock()
 
 
 class JarvisCore:
@@ -2589,236 +2607,257 @@ class JarvisCore:
                 )
                 return response
 
-        # Resolve with provenance tracking. The returned record is the request as
-        # it stands *after* the attempt: the engine declines to resolve one that
-        # is already answered, and one that belongs to a mission step (only the
-        # mission runner may un-park that, because only it also checks the parked
-        # confirmation, the plan revision and the step's lease). Ignoring the
-        # return value read "still pending" as "approved" and executed anyway --
-        # measured: a confirmation parked at plan_revision 0 ran the step's
-        # *original* params through POST /confirm after a steer had replaced
-        # them, which is exactly the approval the revision was meant to spend.
-        resolved = self.policy.resolve(confirmation_id, approve,
-                          approver_session=session_id, approver_surface=approver_surface)
+        # AN APPROVAL IS CLAIMED ONCE. Everything from here to the tail of this
+        # method -- the conditional resolve, the refusal gate, the tracked job
+        # and the execution itself -- sits inside one lock, so two simultaneous
+        # approvals of the same confirmation cannot both see it ``pending`` and
+        # both run the action. The window only closes because resolve()'s
+        # read-check-``UPDATE`` is not itself atomic: with the lock absent, OS
+        # threads (a sync route in the threadpool, a maintenance task) interleave
+        # between the read and the write and every one of them executes.
+        # Measured 2026-11-30: 12 threads -> 12 runs. See _CONFIRM_EXECUTION_LOCK.
+        with _CONFIRM_EXECUTION_LOCK:
+            # Re-read under the lock. The record read at the top of this method
+            # may be stale by the time another approval has run and returned, in
+            # which case its state is now "approved"/"denied" and this call must
+            # report that rather than act again.
+            current = self.policy.get_confirmation(confirmation_id)
+            if current is not None and current["state"] != "pending":
+                response.reply = f"That request was already {current['state']}."
+                response.needs_confirmation = False
+                response.decision = PolicyDecision.BLOCK
+                return response
 
-        if resolved is not None and resolved.get("state") == "pending":
-            log.warning(
-                "confirmation could not be resolved",
-                extra_fields={"confirmation_id": confirmation_id},
-            )
-            response.reply = (
-                "That approval does not apply here, so I did nothing. A step of a "
-                "mission is answered on the mission itself, not as a chat action.")
-            response.needs_confirmation = False
-            response.decision = PolicyDecision.BLOCK
-            self.audit.record(
-                intent=record["tool"],
+            # Resolve with provenance tracking. The returned record is the request as
+            # it stands *after* the attempt: the engine declines to resolve one that
+            # is already answered, and one that belongs to a mission step (only the
+            # mission runner may un-park that, because only it also checks the parked
+            # confirmation, the plan revision and the step's lease). Ignoring the
+            # return value read "still pending" as "approved" and executed anyway --
+            # measured: a confirmation parked at plan_revision 0 ran the step's
+            # *original* params through POST /confirm after a steer had replaced
+            # them, which is exactly the approval the revision was meant to spend.
+            resolved = self.policy.resolve(confirmation_id, approve,
+                              approver_session=session_id, approver_surface=approver_surface)
+
+            if resolved is not None and resolved.get("state") == "pending":
+                log.warning(
+                    "confirmation could not be resolved",
+                    extra_fields={"confirmation_id": confirmation_id},
+                )
+                response.reply = (
+                    "That approval does not apply here, so I did nothing. A step of a "
+                    "mission is answered on the mission itself, not as a chat action.")
+                response.needs_confirmation = False
+                response.decision = PolicyDecision.BLOCK
+                self.audit.record(
+                    intent=record["tool"],
+                    tool=record["tool"],
+                    result="denied",
+                    risk="denied_unresolvable_confirmation",
+                    confirmation=True,
+                    session_id=session_id,
+                    request_id=response.request_id,
+                    detail={"reason": "the confirmation stayed pending after resolve"},
+                )
+                return response
+
+            # resolve() may have expired the request rather than honouring it.
+            resolved = self.policy.get_confirmation(confirmation_id)
+            if resolved and resolved["state"] == "expired":
+                response.reply = (
+                    "That approval expired before it was answered, so I did nothing. "
+                    "Ask me again if you still want it."
+                )
+                response.needs_confirmation = False
+                response.decision = PolicyDecision.BLOCK
+                self._settle_step(confirmation_id, ActionStatus.BLOCKED, "approval expired", response)
+                self.audit.record(
+                    intent=record["tool"],
+                    tool=record["tool"],
+                    result="expired",
+                    risk="expired",
+                    confirmation=True,
+                    session_id=session_id,
+                    request_id=response.request_id,
+                )
+                return response
+
+            if not approve:
+                response.reply = "Understood - cancelled. Nothing was changed."
+                response.decision = PolicyDecision.BLOCK
+                self._settle_step(confirmation_id, ActionStatus.BLOCKED, "you declined", response)
+                self.audit.record(
+                    intent=record["tool"],
+                    tool=record["tool"],
+                    result="denied",
+                    risk="denied",
+                    confirmation=True,
+                    session_id=session_id,
+                    request_id=response.request_id,
+                )
+                return response
+
+            action = PlannedAction(
+                step_id=1,
                 tool=record["tool"],
-                result="denied",
-                risk="denied_unresolvable_confirmation",
-                confirmation=True,
+                params=record["params"],
+                device=record["device"],
+                reason="confirmed by user",
+            )
+
+            # The approval answers "do you want this?", not "is this still
+            # allowed?". Conditions can change while the prompt is unanswered, so
+            # re-run the refusal gates against what is true right now.
+            refusal = self.policy.pre_execute_check(action)
+            if refusal:
+                response.reply = (
+                    f"That is no longer allowed, so I did nothing: {refusal}"
+                )
+                response.decision = PolicyDecision.BLOCK
+                response.needs_confirmation = False
+                self._settle_step(confirmation_id, ActionStatus.BLOCKED, refusal, response)
+                self.audit.record(
+                    intent=record["tool"],
+                    tool=record["tool"],
+                    target=json.dumps(record["params"], default=str),
+                    risk="blocked",
+                    confirmation=True,
+                    result="blocked",
+                    device=action.device,
+                    session_id=session_id,
+                    request_id=response.request_id,
+                    detail={"reason": refusal, "stage": "pre_execute_check"},
+                )
+                self._log_message(session_id, "assistant", response.reply, "confirmation")
+                response.duration_ms = int((time.perf_counter() - started) * 1000)
+                return response
+
+            ctx = ToolContext(
+                device_id=action.device,
                 session_id=session_id,
-                request_id=response.request_id,
-                detail={"reason": "the confirmation stayed pending after resolve"},
+                settings=self.settings,
+                apps=self.apps,
+                devices=self.devices,
+                memory=self.memory,
+                graph=self.graph,
+                core=self,
+                # The approval record carries the mission this action is a step of
+                # (it is stored for exactly this kind of later lookup). Passing it on
+                # lets an artifact this action produced be recorded against the
+                # mission that asked for it.
+                mission_id=str(record.get("mission_id") or ""),
             )
-            return response
+            agent = find_agent(self.agents, action.tool)
+            if agent is None:
+                response.reply = f"No agent can handle {action.tool!r}."
+                self._settle_step(confirmation_id, ActionStatus.FAILED, "no agent owns this tool", response)
+                return response
 
-        # resolve() may have expired the request rather than honouring it.
-        resolved = self.policy.get_confirmation(confirmation_id)
-        if resolved and resolved["state"] == "expired":
-            response.reply = (
-                "That approval expired before it was answered, so I did nothing. "
-                "Ask me again if you still want it."
-            )
-            response.needs_confirmation = False
-            response.decision = PolicyDecision.BLOCK
-            self._settle_step(confirmation_id, ActionStatus.BLOCKED, "approval expired", response)
-            self.audit.record(
-                intent=record["tool"],
-                tool=record["tool"],
-                result="expired",
-                risk="expired",
-                confirmation=True,
-                session_id=session_id,
-                request_id=response.request_id,
-            )
-            return response
+            # AN APPROVED CODING ACTION MUST BE A TRACKED JOB.
+            #
+            # Measured 2026-11-30: the un-gated `/coding/tasks` path creates a
+            # `core.tasks` job before running, but THIS path ran the same tool with
+            # no job row at all. So a person who approved a coding task got real
+            # work done that never appeared anywhere they could watch, cancel or
+            # audit -- the two halves of one lifecycle disagreed about whether the
+            # work exists.
+            #
+            # The job is opened BEFORE execution, like the other path, so an
+            # interrupted run leaves a visible row rather than vanishing.
+            approved_job = ""
+            if str(getattr(action, "tool", "")) in _TRACKED_JOB_TOOLS:
+                try:
+                    approved_job = self.tasks.create(
+                        goal=str(action.params.get("prompt") or action.tool),
+                        steps=[f"Approved: {action.tool}"],
+                    ).job_id
+                    ctx.approved_job_id = approved_job
+                except Exception as exc:  # noqa: BLE001 - bookkeeping must not block an approval
+                    log.warning("could not open a tracked job for an approved action",
+                                extra_fields={"tool": action.tool, "error": str(exc)[:120]})
 
-        if not approve:
-            response.reply = "Understood - cancelled. Nothing was changed."
-            response.decision = PolicyDecision.BLOCK
-            self._settle_step(confirmation_id, ActionStatus.BLOCKED, "you declined", response)
-            self.audit.record(
-                intent=record["tool"],
-                tool=record["tool"],
-                result="denied",
-                risk="denied",
-                confirmation=True,
-                session_id=session_id,
-                request_id=response.request_id,
-            )
-            return response
+            result = await agent.execute(action, ctx)
 
-        action = PlannedAction(
-            step_id=1,
-            tool=record["tool"],
-            params=record["params"],
-            device=record["device"],
-            reason="confirmed by user",
-        )
+            if approved_job:
+                try:
+                    self.tasks.update_step(approved_job, f"Approved: {action.tool}",
+                                           ActionStatus.COMPLETED if result.ok
+                                           else ActionStatus.FAILED,
+                                           detail=str(getattr(result, "message", "") or "")[:200],
+                                           seq=0)
+                except Exception:  # noqa: BLE001
+                    pass
 
-        # The approval answers "do you want this?", not "is this still
-        # allowed?". Conditions can change while the prompt is unanswered, so
-        # re-run the refusal gates against what is true right now.
-        refusal = self.policy.pre_execute_check(action)
-        if refusal:
-            response.reply = (
-                f"That is no longer allowed, so I did nothing: {refusal}"
-            )
-            response.decision = PolicyDecision.BLOCK
-            response.needs_confirmation = False
-            self._settle_step(confirmation_id, ActionStatus.BLOCKED, refusal, response)
+            if not result.ok:
+                # R-12: every gated tool ran outside the failure ledger. The
+                # confirmation path never called ``recover()`` -- and it must not
+                # start doing so silently, because one approval buys one attempt and
+                # an automatic retry of a destructive action is the thing the retry
+                # policy exists to refuse. What it must not do is fail *invisibly*:
+                # measured, ``failures`` went 1 -> 1 for a failed approved delete, so
+                # /metrics, the briefing and `explain_failures` described only the
+                # ungated half of the system.
+                self.recovery.record_failure(
+                    action,
+                    result,
+                    RecoveryOutcome(
+                        strategy="none",
+                        attempts=0,
+                        note=(
+                            f"{result.summary} — not retried: it ran under a "
+                            "confirmation, and one approval authorises one attempt"
+                        ),
+                        answered_for=action.tool,
+                    ),
+                )
+            response.actions.append(result)
+            response.decision = PolicyDecision.EXECUTE
+            response.reply = result.summary if result.ok else f"That failed: {result.summary}"
             self.audit.record(
                 intent=record["tool"],
                 tool=record["tool"],
                 target=json.dumps(record["params"], default=str),
-                risk="blocked",
+                # The tier of the action that actually ran, read from the stored
+                # confirmation. This said "confirmed" -- a workflow state sitting in
+                # the risk column -- so a passport counting actions by risk reported
+                # one called "confirmed", and the real tier of a confirmed write
+                # was unrecoverable from the ledger. The confirmation flag is
+                # already the `confirmation=True` field below; the risk column is
+                # for risk.
+                risk=self.classifier.risk_label(RiskLevel(record["risk"])),
                 confirmation=True,
-                result="blocked",
+                # From verification, not `.ok` -- this is the second audit site and
+                # Phase 10 P0-1 fixed only the first one, so every confirmed action
+                # still logged `success` for a result the handler had honestly
+                # downgraded to UNKNOWN.
+                result=self._audit_token(result),
                 device=action.device,
                 session_id=session_id,
                 request_id=response.request_id,
-                detail={"reason": refusal, "stage": "pre_execute_check"},
+                detail={"ok": result.ok, "verification": result.verification.value},
             )
+            unfinished = self._settle_step(confirmation_id, self._action_status(result), result.summary, response)
+            # The job step is settled; the mission the approval belongs to is not.
+            # `record` is the confirmation row as it was minted, and it is the only
+            # thing that survived the gap between the command parking the step and
+            # this approval arriving -- which is why the mission id is stored on it.
+            self._settle_confirmed_mission(
+                str(record.get("mission_id") or ""), action.tool,
+                bool(result.ok), result.summary,
+                request_id=response.request_id,
+                mission_step=str(record.get("mission_step") or ""))
+            if unfinished:
+                # One approval buys one action. The steps behind it were never
+                # offered to the user, so continuing would be JARVIS granting itself
+                # authority it was never given.
+                response.reply += (
+                    f"\n  {unfinished} later step(s) in that sequence have not run; "
+                    "ask me to continue when you want them."
+                )
             self._log_message(session_id, "assistant", response.reply, "confirmation")
             response.duration_ms = int((time.perf_counter() - started) * 1000)
             return response
-
-        ctx = ToolContext(
-            device_id=action.device,
-            session_id=session_id,
-            settings=self.settings,
-            apps=self.apps,
-            devices=self.devices,
-            memory=self.memory,
-            graph=self.graph,
-            core=self,
-            # The approval record carries the mission this action is a step of
-            # (it is stored for exactly this kind of later lookup). Passing it on
-            # lets an artifact this action produced be recorded against the
-            # mission that asked for it.
-            mission_id=str(record.get("mission_id") or ""),
-        )
-        agent = find_agent(self.agents, action.tool)
-        if agent is None:
-            response.reply = f"No agent can handle {action.tool!r}."
-            self._settle_step(confirmation_id, ActionStatus.FAILED, "no agent owns this tool", response)
-            return response
-
-        # AN APPROVED CODING ACTION MUST BE A TRACKED JOB.
-        #
-        # Measured 2026-11-30: the un-gated `/coding/tasks` path creates a
-        # `core.tasks` job before running, but THIS path ran the same tool with
-        # no job row at all. So a person who approved a coding task got real
-        # work done that never appeared anywhere they could watch, cancel or
-        # audit -- the two halves of one lifecycle disagreed about whether the
-        # work exists.
-        #
-        # The job is opened BEFORE execution, like the other path, so an
-        # interrupted run leaves a visible row rather than vanishing.
-        approved_job = ""
-        if str(getattr(action, "tool", "")) in _TRACKED_JOB_TOOLS:
-            try:
-                approved_job = self.tasks.create(
-                    goal=str(action.params.get("prompt") or action.tool),
-                    steps=[f"Approved: {action.tool}"],
-                ).job_id
-                ctx.approved_job_id = approved_job
-            except Exception as exc:  # noqa: BLE001 - bookkeeping must not block an approval
-                log.warning("could not open a tracked job for an approved action",
-                            extra_fields={"tool": action.tool, "error": str(exc)[:120]})
-
-        result = await agent.execute(action, ctx)
-
-        if approved_job:
-            try:
-                self.tasks.update_step(approved_job, f"Approved: {action.tool}",
-                                       ActionStatus.COMPLETED if result.ok
-                                       else ActionStatus.FAILED,
-                                       detail=str(getattr(result, "message", "") or "")[:200],
-                                       seq=0)
-            except Exception:  # noqa: BLE001
-                pass
-
-        if not result.ok:
-            # R-12: every gated tool ran outside the failure ledger. The
-            # confirmation path never called ``recover()`` -- and it must not
-            # start doing so silently, because one approval buys one attempt and
-            # an automatic retry of a destructive action is the thing the retry
-            # policy exists to refuse. What it must not do is fail *invisibly*:
-            # measured, ``failures`` went 1 -> 1 for a failed approved delete, so
-            # /metrics, the briefing and `explain_failures` described only the
-            # ungated half of the system.
-            self.recovery.record_failure(
-                action,
-                result,
-                RecoveryOutcome(
-                    strategy="none",
-                    attempts=0,
-                    note=(
-                        f"{result.summary} — not retried: it ran under a "
-                        "confirmation, and one approval authorises one attempt"
-                    ),
-                    answered_for=action.tool,
-                ),
-            )
-        response.actions.append(result)
-        response.decision = PolicyDecision.EXECUTE
-        response.reply = result.summary if result.ok else f"That failed: {result.summary}"
-        self.audit.record(
-            intent=record["tool"],
-            tool=record["tool"],
-            target=json.dumps(record["params"], default=str),
-            # The tier of the action that actually ran, read from the stored
-            # confirmation. This said "confirmed" -- a workflow state sitting in
-            # the risk column -- so a passport counting actions by risk reported
-            # one called "confirmed", and the real tier of a confirmed write
-            # was unrecoverable from the ledger. The confirmation flag is
-            # already the `confirmation=True` field below; the risk column is
-            # for risk.
-            risk=self.classifier.risk_label(RiskLevel(record["risk"])),
-            confirmation=True,
-            # From verification, not `.ok` -- this is the second audit site and
-            # Phase 10 P0-1 fixed only the first one, so every confirmed action
-            # still logged `success` for a result the handler had honestly
-            # downgraded to UNKNOWN.
-            result=self._audit_token(result),
-            device=action.device,
-            session_id=session_id,
-            request_id=response.request_id,
-            detail={"ok": result.ok, "verification": result.verification.value},
-        )
-        unfinished = self._settle_step(confirmation_id, self._action_status(result), result.summary, response)
-        # The job step is settled; the mission the approval belongs to is not.
-        # `record` is the confirmation row as it was minted, and it is the only
-        # thing that survived the gap between the command parking the step and
-        # this approval arriving -- which is why the mission id is stored on it.
-        self._settle_confirmed_mission(
-            str(record.get("mission_id") or ""), action.tool,
-            bool(result.ok), result.summary,
-            request_id=response.request_id,
-            mission_step=str(record.get("mission_step") or ""))
-        if unfinished:
-            # One approval buys one action. The steps behind it were never
-            # offered to the user, so continuing would be JARVIS granting itself
-            # authority it was never given.
-            response.reply += (
-                f"\n  {unfinished} later step(s) in that sequence have not run; "
-                "ask me to continue when you want them."
-            )
-        self._log_message(session_id, "assistant", response.reply, "confirmation")
-        response.duration_ms = int((time.perf_counter() - started) * 1000)
-        return response
 
     # ------------------------------------------------------------- helpers
     def _confirmation_prompt(self, action: PlannedAction, preview: str) -> str:
