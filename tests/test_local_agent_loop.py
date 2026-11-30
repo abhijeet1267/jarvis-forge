@@ -1,0 +1,243 @@
+"""`run_engineering_task` must verify with a real test run, or admit it did not.
+
+Every test here fakes exactly two things -- the model (``LocalCoder``) and the
+test runner -- and keeps the rest real: a throwaway git repository on disk is the
+workspace, and discovery reads actual files in it. No socket, no real model, no
+real pytest.
+
+The load-bearing assertions are the honesty ones:
+
+* ``ok`` is True *only* when a scripted run returned exit code 0;
+* the repair prompt really carries the previous failure text;
+* a stuck loop stops early on "no progress" instead of burning its budget;
+* with no discoverable tests, the result is *not* a success.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from jarvis.tools.local_agent_loop import (
+    discover_test_command,
+    run_engineering_task,
+)
+
+
+# ---------------------------------------------------------------------------
+# A fake coder: scripted edits, and it records every prompt it received.
+# ---------------------------------------------------------------------------
+
+class _FakeCoder:
+    """Stand-in for ``LocalCoder``: returns scripted edit dicts, records prompts.
+
+    Each scripted step is a dict like ``{"ok": True, "changed": ["hello.py"],
+    "diff": "...", "error": ""}``. When the script is exhausted the coder keeps
+    returning the last step, so a loop that overshoots is caught by the tests.
+    """
+
+    def __init__(self, steps):
+        self._steps = list(steps)
+        self.prompts: list[str] = []
+        self.calls = 0
+
+    def plan_and_edit(self, task, workdir, *, max_files=3, timeout=120.0):
+        self.prompts.append(task)
+        idx = min(self.calls, len(self._steps) - 1)
+        self.calls += 1
+        step = dict(self._steps[idx])
+        step.setdefault("changed", [])
+        step.setdefault("diff", "")
+        step.setdefault("error", "")
+        step.setdefault("ok", True)
+        # Write the change to disk so the workspace is genuinely mutated, and
+        # so the returned diff is a real `git diff` (not a hand-written string).
+        for rel in step["changed"]:
+            target = Path(workdir) / rel
+            target.write_text(step.get("_body", "changed\n"), encoding="utf-8")
+        if step["changed"] and not step["diff"]:
+            step["diff"] = _git(Path(workdir), "diff", "--", *step["changed"]).stdout
+        return step
+
+
+# ---------------------------------------------------------------------------
+# A scripted test runner: (argv, workdir, timeout) -> (rc, output).
+# ---------------------------------------------------------------------------
+
+class _ScriptedRunner:
+    def __init__(self, outcomes):
+        self._outcomes = list(outcomes)  # list of (rc, output)
+        self.calls = 0
+        self.argv_seen: list = []
+
+    def __call__(self, argv, workdir, timeout):
+        # Hard rule: the command is an argv list, never a shell string.
+        assert not isinstance(argv, str), "test command must be an argv list"
+        self.argv_seen.append(list(argv))
+        idx = min(self.calls, len(self._outcomes) - 1)
+        self.calls += 1
+        return self._outcomes[idx]
+
+
+# ---------------------------------------------------------------------------
+# A real temp git repo with a test file (so discovery finds pytest).
+# ---------------------------------------------------------------------------
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args],
+                          capture_output=True, text=True)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    root = tmp_path / "project"
+    (root / "tests").mkdir(parents=True)
+    (root / "hello.py").write_text('def hello():\n    return "hi"\n', encoding="utf-8")
+    (root / "tests" / "test_hello.py").write_text(
+        "def test_hello():\n    assert True\n", encoding="utf-8")
+    _git(root, "init")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_first_attempt_passes(repo):
+    """A change whose tests pass on the first run stops after one iteration."""
+    coder = _FakeCoder([{"ok": True, "changed": ["hello.py"], "_body": 'def hello():\n    """Nicer."""\n    return "hi"\n'}])
+    runner = _ScriptedRunner([(0, "1 passed")])
+
+    result = run_engineering_task("make hello nicer", repo,
+                                  max_iterations=3, runner=runner, coder=coder)
+
+    assert result["ok"] is True
+    assert result["iterations"] == 1
+    assert result["stopped_because"] == ""
+    assert result["changed"] == ["hello.py"]
+    assert "hello.py" in result["diff"]
+    assert result["test_output"] == "1 passed"
+    assert runner.calls == 1
+
+
+def test_fail_then_pass_gives_failure_to_model(repo):
+    """Fail then pass -> ok, 2 iterations, and the 2nd prompt carries the failure."""
+    fail_marker = "AssertionError: expected 2 got 1"
+    coder = _FakeCoder([
+        {"ok": True, "changed": ["hello.py"], "_body": 'def hello():\n    return "wrong"\n'},
+        {"ok": True, "changed": ["hello.py"], "_body": 'def hello():\n    return "hi"\n'},
+    ])
+    runner = _ScriptedRunner([(1, fail_marker), (0, "1 passed")])
+
+    result = run_engineering_task("make hello correct", repo,
+                                  max_iterations=3, runner=runner, coder=coder)
+
+    assert result["ok"] is True
+    assert result["iterations"] == 2
+    # The fixer was actually shown the failing output, not just told "try again".
+    assert len(coder.prompts) == 2
+    assert fail_marker in coder.prompts[1]
+    assert runner.calls == 2
+
+
+def test_always_failing_stops_at_max_iterations(repo):
+    """Never passing runs to the iteration bound and names it -- never ok."""
+    # Vary the diff/output each round so this is divergence, not "no progress".
+    coder = _FakeCoder([
+        {"ok": True, "changed": ["hello.py"], "_body": "v1\n"},
+        {"ok": True, "changed": ["hello.py"], "_body": "v2\n"},
+        {"ok": True, "changed": ["hello.py"], "_body": "v3\n"},
+    ])
+    runner = _ScriptedRunner([(1, "FAIL round 1"), (1, "FAIL round 2"), (1, "FAIL round 3")])
+
+    result = run_engineering_task("impossible task", repo,
+                                  max_iterations=3, runner=runner, coder=coder)
+
+    assert result["ok"] is False
+    assert result["iterations"] == 3
+    assert result["stopped_because"] == "max_iterations"
+    assert "FAIL" in result["test_output"]
+
+
+def test_identical_failure_is_no_progress(repo):
+    """Same diff AND same failure twice -> early stop, before max_iterations."""
+    same_body = 'def hello():\n    return "wrong"\n'
+    coder = _FakeCoder([
+        {"ok": True, "changed": ["hello.py"], "_body": same_body},
+        {"ok": True, "changed": ["hello.py"], "_body": same_body},
+        {"ok": True, "changed": ["hello.py"], "_body": same_body},
+        {"ok": True, "changed": ["hello.py"], "_body": same_body},
+    ])
+    runner = _ScriptedRunner([(1, "SAME FAILURE")])
+
+    result = run_engineering_task("stuck task", repo,
+                                  max_iterations=5, runner=runner, coder=coder)
+
+    assert result["ok"] is False
+    assert result["stopped_because"] == "no progress"
+    assert result["iterations"] < 5
+    assert result["iterations"] == 2
+
+
+def test_no_test_command_found(tmp_path):
+    """A project with no tests is *not* a success -- even if the model 'edits'."""
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    root = tmp_path / "notests"
+    root.mkdir()
+    (root / "hello.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "init")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init")
+
+    cmd, kind = discover_test_command(root)
+    assert cmd is None and kind == ""
+
+    coder = _FakeCoder([{"ok": True, "changed": ["hello.py"], "_body": "x = 2\n"}])
+    runner = _ScriptedRunner([(0, "should never run")])
+
+    result = run_engineering_task("change x", root,
+                                  max_iterations=3, runner=runner, coder=coder)
+
+    assert result["ok"] is False
+    assert result["stopped_because"] == "no tests found"
+    assert result["iterations"] == 0
+    assert runner.calls == 0  # the runner was never invoked
+
+
+def test_model_claiming_success_without_pass_is_not_ok(repo):
+    """The model may say it is done; only a passing run makes ok True."""
+    # The edit itself "succeeds" (ok True in the edit dict) but tests keep failing.
+    coder = _FakeCoder([
+        {"ok": True, "changed": ["hello.py"], "_body": "attempt a\n"},
+        {"ok": True, "changed": ["hello.py"], "_body": "attempt b\n"},
+    ])
+    runner = _ScriptedRunner([(1, "still failing"), (1, "still failing differently")])
+
+    result = run_engineering_task("claim success", repo,
+                                  max_iterations=2, runner=runner, coder=coder)
+
+    # No test run ever passed -> ok is False, no matter how the model behaves.
+    assert result["ok"] is False
+    assert result["stopped_because"] == "max_iterations"
+
+
+def test_model_error_stops_loop(repo):
+    """An edit the coder refuses (ok False) stops cleanly, not a false success."""
+    coder = _FakeCoder([{"ok": False, "error": "model unreachable"}])
+    runner = _ScriptedRunner([(0, "should not run")])
+
+    result = run_engineering_task("do it", repo,
+                                  max_iterations=3, runner=runner, coder=coder)
+
+    assert result["ok"] is False
+    assert result["stopped_because"] == "model error"
+    assert "model unreachable" in result["error"]
+    assert runner.calls == 0

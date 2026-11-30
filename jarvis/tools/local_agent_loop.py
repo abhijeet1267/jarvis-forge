@@ -1,0 +1,242 @@
+"""A bounded test-and-repair engineering loop around :class:`LocalCoder`.
+
+``LocalCoder.plan_and_edit`` makes a single, blind edit: it reads up to a few
+files, asks the local model for a diff, applies it, and reports ``git diff``. It
+cannot look further, cannot run the project's tests, and cannot act on a
+failure. This module wraps it in a small, hard-bounded loop::
+
+    edit -> discover & run the tests -> pass? stop
+                                   -> fail? feed the failure back -> repeat
+
+Every guarantee the caller relies on is enforced here, in code, with a comment:
+
+* the test command is **discovered from the files on disk**, never taken from
+  model output, and is executed as an argv list with ``shell=False``;
+* the loop is bounded by ``max_iterations``, a wall-clock ``max_seconds`` and a
+  per-run test timeout; test output is truncated before it reaches the model;
+* two consecutive iterations that yield the same diff *and* the same test output
+  are "no progress" and stop the loop early;
+* ``ok`` is True **only** when a real test run returned exit code 0 -- never
+  because the model said so. If no test command exists the result is *not* a
+  success.
+
+The model never gets a shell: it only ever produces file contents/diffs that
+``LocalCoder`` applies. This module never executes model output.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from .local_coder import LocalCoder
+
+#: Cap a single test run so one slow/hung suite cannot eat the whole budget.
+MAX_TEST_SECONDS = 60.0
+#: Cap a single model turn (matches ``LocalCoder.plan_and_edit``'s default).
+MAX_MODEL_SECONDS = 120.0
+#: How much test output is fed back to the model (head + tail kept).
+MAX_TEST_OUTPUT = 4000
+
+#: Directories an interpreter/suite never needs to be discovered inside.
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".tox", "build", "dist"}
+
+#: Signature of an injectable test runner: ``(argv, workdir, timeout) -> (rc, out)``.
+Runner = Callable[[Sequence[str], Path, float], Tuple[int, str]]
+
+
+def _iter_py_names(root: Path) -> Iterator[str]:
+    """Yield file names under ``root``, pruning VCS/venv/build directories."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        # Prune in place so os.walk does not descend into them (keeps this O(files)).
+        dirnames[:] = [
+            d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
+        ]
+        for name in filenames:
+            yield name
+
+
+def _first_match(root: Path, predicate: Callable[[str], bool]) -> bool:
+    """True if any (non-pruned) filename under ``root`` satisfies ``predicate``."""
+    return any(predicate(name) for name in _iter_py_names(root))
+
+
+def discover_test_command(workdir: Path) -> Tuple[Optional[List[str]], str]:
+    """Find how this project runs its tests, using only the filesystem.
+
+    ``pytest`` if there is a ``tests/`` directory or any ``test_*.py`` file;
+    otherwise ``unittest`` discovery if any ``*_test.py`` file exists; otherwise
+    ``(None, "")`` -- "no test command". The command is built here and never
+    derived from model output.
+    """
+    root = Path(workdir)
+    if (root / "tests").is_dir() or _first_match(
+        root, lambda n: n.startswith("test_") and n.endswith(".py")
+    ):
+        return [sys.executable, "-m", "pytest", "-q"], "pytest"
+    if _first_match(root, lambda n: n.endswith("_test.py")):
+        return [sys.executable, "-m", "unittest", "discover"], "unittest"
+    return None, ""
+
+
+def _truncate(text: str, limit: int = MAX_TEST_OUTPUT) -> str:
+    """Keep the head and tail of an over-long output within ``limit`` chars."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return text[:half] + "\n...[truncated]...\n" + text[-half:]
+
+
+def _run_tests_default(cmd: Sequence[str], workdir: Path, timeout: float) -> Tuple[int, str]:
+    """Run ``cmd`` as an argv list with ``shell=False``, bounded by ``timeout``.
+
+    Returns ``(returncode, combined_output)``. A timeout is exit code 124; a
+    missing command is 127. Never raises.
+    """
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            cwd=str(workdir),
+            capture_output=True,
+            text=True,
+            timeout=max(0.1, timeout),
+            shell=False,  # argv list, never a shell string: model output is data
+        )
+    except FileNotFoundError as exc:
+        return 127, f"test command not found: {exc}"
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout if isinstance(exc.stdout, str) else ""
+        err = exc.stderr if isinstance(exc.stderr, str) else ""
+        head = f"test run timed out after {timeout:.0f}s"
+        return 124, (head + "\n" + (out or "") + (err or "")).strip()
+    return (proc.returncode or 0), (proc.stdout or "") + (proc.stderr or "")
+
+
+def _repair_task(task: str, failure: str) -> str:
+    """The follow-up task for a repair: the original request plus the failure."""
+    return (
+        f"{task.strip()}\n\n"
+        "Your previous change did not make the tests pass. The test output was:\n\n"
+        f"{failure}\n\n"
+        "Fix the code so those tests pass. Return the corrected file(s)."
+    )
+
+
+def run_engineering_task(
+    task: str,
+    workdir: Path,
+    *,
+    max_iterations: int = 3,
+    max_seconds: float = 300,
+    runner: Optional[Runner] = None,
+    coder: Optional[LocalCoder] = None,
+) -> Dict[str, Any]:
+    """Edit, test, and repair ``task`` in ``workdir`` under hard bounds.
+
+    Returns ``{"ok", "iterations", "changed", "diff", "test_output", "error",
+    "evidence", "stopped_because"}``. ``ok`` is True only if a real test run
+    passed; ``stopped_because`` names the bound (``"max_iterations"``,
+    ``"max_seconds"``, ``"no progress"``, ``"model error"``, ``"no tests found"``).
+    """
+    run = runner or _run_tests_default
+    # The coder is the real LocalCoder by default; only the model and the test
+    # runner are substitutable (tests inject fakes for both).
+    editor = coder or LocalCoder()
+    root = Path(workdir).resolve()
+
+    evidence: List[Dict[str, Any]] = []
+    result: Dict[str, Any] = {
+        "ok": False,
+        "iterations": 0,
+        "changed": [],
+        "diff": "",
+        "test_output": "",
+        "error": "",
+        "evidence": evidence,
+        "stopped_because": "",
+    }
+
+    if not root.is_dir():
+        result["error"] = f"workdir is not a directory: {root}"
+        result["stopped_because"] = "bad workdir"
+        return result
+
+    # Discover the test command from the filesystem only -- never from the model.
+    cmd, kind = discover_test_command(root)
+    evidence.append({"step": "discover", "kind": kind,
+                     "command": list(cmd) if cmd else None, "found": cmd is not None})
+    if cmd is None:
+        # No verification possible -> never report success.
+        result["error"] = "no test command could be discovered"
+        result["stopped_because"] = "no tests found"
+        return result
+
+    deadline = time.monotonic() + max(0.0, float(max_seconds))
+    changed_all: List[str] = []
+    diffs: List[str] = []
+    prev_diff: Optional[str] = None
+    prev_output: Optional[str] = None
+    last_output = ""
+    stopped = "max_iterations"
+
+    for iteration in range(1, int(max_iterations) + 1):
+        result["iterations"] = iteration
+        if deadline - time.monotonic() <= 0:
+            stopped = "max_seconds"
+            break
+
+        prompt = task if iteration == 1 else _repair_task(task, last_output)
+        edit = editor.plan_and_edit(
+            prompt, root, max_files=3,
+            timeout=min(deadline - time.monotonic(), MAX_MODEL_SECONDS),
+        )
+        this_diff = edit.get("diff") or ""
+        evidence.append({
+            "iteration": iteration, "step": "edit",
+            "ok": bool(edit.get("ok")),
+            "changed": list(edit.get("changed") or []),
+            "error": edit.get("error", ""),
+        })
+        if not edit.get("ok"):
+            result["error"] = edit.get("error") or "the model produced no change"
+            stopped = "model error"
+            break
+        for path in edit.get("changed") or []:
+            if path not in changed_all:
+                changed_all.append(path)
+        if this_diff:
+            diffs.append(this_diff)
+
+        if deadline - time.monotonic() <= 0:
+            stopped = "max_seconds"
+            break
+
+        rc, output = run(cmd, root, min(deadline - time.monotonic(), MAX_TEST_SECONDS))
+        last_output = _truncate(output)
+        result["test_output"] = last_output
+        passed = rc == 0
+        evidence.append({
+            "iteration": iteration, "step": "test",
+            "returncode": rc, "passed": passed, "output": last_output,
+        })
+        if passed:
+            # The only path to success: an actual test run exited 0.
+            result["ok"] = True
+            stopped = ""
+            break
+        # No progress: the same change produced the same failure twice running.
+        if prev_diff is not None and this_diff == prev_diff and last_output == prev_output:
+            stopped = "no progress"
+            break
+        prev_diff = this_diff
+        prev_output = last_output
+
+    result["stopped_because"] = stopped
+    result["changed"] = list(changed_all)
+    result["diff"] = "\n".join(diffs)
+    return result
