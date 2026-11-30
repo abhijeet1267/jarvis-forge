@@ -222,3 +222,52 @@ def test_mixed_citation_list_keeps_only_the_valid_ones(tmp_path: Path) -> None:
     assert result["mode"] == "synthesis"
     assert result["citations"] == [real]
     assert "ghost_file.py:9-9" not in result["citations"]
+
+class TestASingleDistinctiveWordIsNotEvidence:
+    """The weakness the original gate missed.
+
+    "zzz-not-in-this-file-xyz" splits into zzz/not/in/this/file/xyz, of which
+    only "xyz" is distinctive -- and "xyz" occurs once, in an unrelated part of
+    the file. Coverage was 1/1, so the gate passed and a question with no
+    answer was answered confidently.
+
+    Requiring the matched term to be RARE did not help: xyz is rare, which is
+    exactly why it slipped through. The rule that holds is that one word cannot
+    distinguish intent from coincidence, so a one-word question is answered as
+    retrieval only -- never synthesised.
+    """
+
+    def test_a_one_word_question_is_insufficient_and_never_synthesised(self):
+        import asyncio
+
+        from jarvis.core.project_brain import ProjectBrain
+        from jarvis.core.brain_answer import answer
+
+        called = []
+
+        async def spy(*a, **k):
+            called.append(1)
+            return {"text": "a confident answer"}
+
+        brain = ProjectBrain(["jarvis/core/project_brain.py"])
+        result = asyncio.run(
+            answer("zzz-not-in-this-file-xyz", brain, complete=spy))
+        assert result["answered"] is False
+        assert result["mode"] == "insufficient"
+        assert result["citations"] == []
+        assert not called, "the model was called for a question with no evidence"
+
+    def test_a_multi_word_question_that_is_covered_still_answers(self):
+        import asyncio
+
+        from jarvis.core.project_brain import ProjectBrain
+        from jarvis.core.brain_answer import answer
+
+        async def spy(*a, **k):
+            return {"text": "an answer"}
+
+        brain = ProjectBrain(["jarvis/core/project_brain.py"])
+        result = asyncio.run(
+            answer("chunk overlap line span", brain, complete=spy))
+        assert result["mode"] in ("synthesis", "retrieval_only")
+        assert result["citations"], "a covered question produced no citations"

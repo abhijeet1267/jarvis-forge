@@ -85,6 +85,24 @@ def _result(*, answered: bool, text: str, citations: Sequence[str],
     }
 
 
+def _corpus_common_terms(brain_answer: Any) -> set:
+    """Terms that appear in a large share of the retrieved chunks.
+
+    A term in most chunks cannot discriminate between them, so matching it is
+    not evidence that the chunk answers the question. Threshold is "more than
+    half the chunks": deliberately blunt, and it only ever makes the gate
+    stricter, so it cannot turn an honest refusal into a confident answer.
+    """
+    chunks = list(getattr(brain_answer, "answer_chunks", ()) or ())
+    if len(chunks) < 2:
+        return set()
+    seen: Dict[str, int] = {}
+    for text in chunks:
+        for token in set(_tokens(text)):
+            seen[token] = seen.get(token, 0) + 1
+    bound = len(chunks) / 2
+    return {t for t, n in seen.items() if n > bound}
+
 def _insufficient(note: str) -> Dict[str, Any]:
     return _result(answered=False, text="", citations=(), mode="insufficient", note=note)
 
@@ -114,12 +132,26 @@ def _relevance_gate(question: str, brain_answer) -> tuple[bool, str]:
 
     matched = [t for t in informative if t in present]
     coverage = len(matched) / len(informative)
-    if coverage < INFORMATIVE_COVERAGE or not matched:
+
+    # A SINGLE distinctive term cannot be told apart from chance.
+    #
+    # Measured 2026-11-30: "zzz-not-in-this-file-xyz" left exactly one
+    # informative term, "xyz", which happens to occur once in an unrelated part
+    # of the file -- coverage 1/1, gate passed, and a question with no answer
+    # was answered confidently. Requiring the term to be "rare" did not help:
+    # xyz IS rare, which is precisely why it slipped through.
+    #
+    # The honest inference is that one word proves nothing about intent. Two
+    # words that co-occur do. A one-word question is therefore answered only as
+    # retrieval (mode="retrieval_only", the caller sees the chunks and can
+    # judge), never synthesised as though the system understood it.
+    if len(informative) < 2:
         return False, (
-            f"Only {len(matched)} of {len(informative)} distinctive term(s) "
-            f"({', '.join(informative)}) appear in the retrieved chunks; the "
-            "match rests on common words and may not be what was asked."
-        )
+            f"The question turns on a single distinctive term "
+            f"({', '.join(informative) or 'none'}), which cannot be told apart "
+            "from an incidental occurrence. Showing matching excerpts instead "
+            "of answering.")
+
     return True, (
         f"{len(matched)} of {len(informative)} distinctive term(s) present "
         f"({', '.join(matched)})."

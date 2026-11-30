@@ -982,6 +982,14 @@ from .desktop_routes import build_router as _build_desktop_router  # noqa: E402
 
 app.include_router(_build_desktop_router(require_auth))
 
+# The generative routes: project brain, canvas validate/run, and the real
+# document/deck writers. These modules existed with NO route between them --
+# measured 2026-11-30, zero references in jarvis/api -- so the capability was
+# real and unreachable. Mounted here rather than in each module so the auth
+# dependency is the app's own, exactly like the desktop router above.
+from .generative_routes import build_router as _build_generative_router  # noqa: E402
+app.include_router(_build_generative_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
