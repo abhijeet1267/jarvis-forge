@@ -782,7 +782,7 @@ private struct CSKnowledgeTab: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(V.divider))
             HStack {
                 Button(busy ? "Indexing…" : "Index these files") { Task { await index() } }
-                    .disabled(busy || selectedPaths.isEmpty)
+                    .disabled(busy)
                 if let indexID {
                     Text("indexed: \(indexID)").font(V.Font.mono)
                         .foregroundStyle(V.textSecondary)
@@ -805,20 +805,22 @@ private struct CSKnowledgeTab: View {
             }
 
             if let answer {
-                // The mode is shown, not hidden: "insufficient" and
-                // "retrieval_only" are different answers from a synthesis, and
-                // a reader has to be able to tell which they got.
-                Text(answer.mode.uppercased())
+                // The route is retrieval: it either matched the indexed text or it
+                // did not, and that verdict is shown plainly. When it matched, the
+                // excerpts it returned are quoted verbatim with their real
+                // `path:line-line` citations -- nothing is synthesised.
+                Text(answer.matched ? "MATCHED" : "INSUFFICIENT")
                     .font(V.Font.mono).foregroundStyle(V.textTertiary)
-                if !answer.text.isEmpty {
-                    Text(answer.text).font(V.Font.body)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if !answer.citations.isEmpty {
                     Text("Sources").font(V.Font.caption).foregroundStyle(V.textSecondary)
                     ForEach(answer.citations, id: \.self) { cite in
                         Text(cite).font(V.Font.mono).foregroundStyle(V.accent)
                     }
+                }
+                ForEach(Array(answer.answerChunks.enumerated()), id: \.offset) { _, chunk in
+                    Text(chunk).font(V.Font.monoBody).foregroundStyle(V.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !answer.note.isEmpty {
                     Text(answer.note).font(V.Font.caption).foregroundStyle(V.textTertiary)
@@ -840,6 +842,13 @@ private struct CSKnowledgeTab: View {
     private func index() async {
         busy = true; error = nil; answer = nil
         defer { busy = false }
+        // Report an empty selection instead of sending `paths: []` (which the
+        // route refuses with 422) -- a disabled-looking button that silently
+        // does nothing is the "inert control" this screen must not have.
+        guard !selectedPaths.isEmpty else {
+            error = "Add at least one file or directory path to index."
+            return
+        }
         do {
             let r: Indexed = try await api.post("/brain/index",
                                                 body: ["paths": selectedPaths],
@@ -861,9 +870,28 @@ private struct CSKnowledgeTab: View {
 }
 
 private struct CSBrainAnswer: Decodable {
-    let answered: Bool
-    let text: String
-    let citations: [String]
-    let mode: String
+    /// What `/brain/ask` actually returns: `ProjectBrain.ask(...).as_dict()`.
+    /// ``matched`` is the honesty flag -- false means nothing matched and both
+    /// lists are empty. ``answerChunks`` hold the file's own text, and each
+    /// ``citations[i]`` is the ``path:start-end`` span that chunk came from.
+    /// (The `mode`/`answered`/`text` fields belong to `jarvis.core.brain_answer`,
+    /// a synthesis module that is wired to no route; decoding them here would
+    /// make every answer fail to decode.)
+    let matched: Bool
     let note: String
+    let citations: [String]
+    let answerChunks: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case matched, note, citations
+        case answerChunks = "answer_chunks"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        matched = try c.decode(Bool.self, forKey: .matched)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        citations = try c.decodeIfPresent([String].self, forKey: .citations) ?? []
+        answerChunks = try c.decodeIfPresent([String].self, forKey: .answerChunks) ?? []
+    }
 }
