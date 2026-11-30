@@ -332,6 +332,18 @@ def _answer(payload: Any) -> Tuple[str, bool]:
     return (str(payload).strip(), False)
 
 
+def _already_a_worktree(path: Path) -> bool:
+    """Whether ``path`` is itself a linked git worktree rather than a checkout.
+
+    A linked worktree has a `.git` FILE (a pointer to the parent's
+    worktrees/<name> directory); a normal checkout has a `.git` DIRECTORY.
+    Checking the filesystem is cheaper and more reliable than asking git to
+    describe itself for every run.
+    """
+    marker = Path(path) / ".git"
+    return marker.is_file()
+
+
 async def run_coding_agent(ctx: ToolContext, prompt: str = "", path: str = "",
                            resume: bool = False, _adapter: Optional[AgentAdapter] = None) -> Any:
     """Send an instruction to the coding agent and report what it answered.
@@ -372,6 +384,45 @@ async def run_coding_agent(ctx: ToolContext, prompt: str = "", path: str = "",
     if problem:
         return fail(TOOL, problem, device=ctx.device_id)
 
+    # ISOLATE THE WORKING TREE.
+    #
+    # This used to run the agent in `Path.cwd()` -- the live checkout -- so a
+    # coding agent edited the user's working tree directly. Measured 2026-11-30
+    # by an independent reviewer: jarvis/coding/worktrees.py existed with ZERO
+    # importers, so the isolation it implements was never used.
+    #
+    # A git project now gets a worktree on its own branch, and the agent runs
+    # there. A non-git directory (a scratch folder, a test fixture) keeps the
+    # old behaviour, because there is nothing to isolate -- and saying so is
+    # better than failing a request that used to work.
+    isolated = ""
+    from ..coding import worktrees as _wt
+    try:
+        # Does this look like a git repo at all? A non-git directory is left
+        # alone: there is nothing to isolate, and refusing would break runs
+        # against scratch folders that used to work.
+        _wt._repo_root(root)  # noqa: SLF001 - the only way to ask "is this a repo"
+    except Exception:
+        isolated = ""          # not a repo: run in place, as before
+    if isolated == "" and _already_a_worktree(root):
+        # The caller pointed at an isolated worktree already. Nesting another
+        # one inside it would be pointless and would confuse the branch the
+        # person is working on, so it runs where it was told to.
+        isolated = "caller-supplied worktree"
+    if isolated == "":
+        try:
+            worked = _wt.create_worktree(root, commit="HEAD")
+            root = Path(worked.path)
+            isolated = f"{worked.branch} at {worked.path}"
+        except Exception as exc:  # noqa: BLE001
+            # Isolation failing must NOT silently fall back to the live
+            # checkout -- that is the unsafe case. Refuse, and say why.
+            return fail(
+                TOOL,
+                f"I could not isolate this run from your working copy, so I did "
+                f"not start it: {type(exc).__name__}: {exc}",
+                device=ctx.device_id)
+
     argv = adapter.build_argv(asked, str(root), resume=resume)
     # `--dangerously-skip-permissions` exists and is deliberately never added: the
     # confirmation that gated this call is the user's, and a second gate should not
@@ -381,6 +432,7 @@ async def run_coding_agent(ctx: ToolContext, prompt: str = "", path: str = "",
 
     detail: Dict[str, Any] = {
         "workspace": str(root),
+        "worktree": isolated,
         "adapter": adapter.name,
         "agent_version": adapter.version,
         "command": argv[0],

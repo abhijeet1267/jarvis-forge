@@ -65,6 +65,7 @@ struct CreateStudioView: View {
                     case .document:     CSDocumentTab()
                     case .presentation: CSPresentationTab()
                     case .canvas:       CSCanvasTab()
+                    case .knowledge:    CSKnowledgeTab()
                     }
                 }
                 .padding(V.Space.gutter)
@@ -76,7 +77,7 @@ struct CreateStudioView: View {
 }
 
 private enum CreateStudioTab: String, CaseIterable, Identifiable {
-    case document, presentation, canvas
+    case document, presentation, canvas, knowledge
 
     var id: String { rawValue }
 
@@ -85,6 +86,7 @@ private enum CreateStudioTab: String, CaseIterable, Identifiable {
         case .document: return "Document"
         case .presentation: return "Presentation"
         case .canvas: return "Canvas"
+        case .knowledge: return "Knowledge"
         }
     }
 }
@@ -748,4 +750,120 @@ private struct CSArtifactCard: View {
             openError = "Could not open \(path). The file may have been moved."
         }
     }
+}
+
+/// Ask questions about files you choose, with real citations.
+///
+/// The Project Brain existed with a working `/brain/index` and `/brain/ask`
+/// route and no way to reach either — an independent review caught that it was
+/// API-only. This is that UI. Two steps, deliberately separated: indexing is an
+/// explicit act with an explicit file list, and asking is only possible once
+/// something is indexed, so an empty index cannot produce a confident answer
+/// about nothing.
+private struct CSKnowledgeTab: View {
+    private let api = APIClient.shared
+
+    @State private var paths = ""
+    @State private var indexID: String?
+    @State private var question = ""
+    @State private var answer: CSBrainAnswer?
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.m) {
+            Text("Index files").font(V.Font.cardTitle)
+            Text("List one path per line. Only these files are read — nothing is discovered implicitly.")
+                .font(V.Font.caption).foregroundStyle(V.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $paths)
+                .font(V.Font.mono)
+                .frame(minHeight: 80)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(V.divider))
+            HStack {
+                Button(busy ? "Indexing…" : "Index these files") { Task { await index() } }
+                    .disabled(busy || selectedPaths.isEmpty)
+                if let indexID {
+                    Text("indexed: \(indexID)").font(V.Font.mono)
+                        .foregroundStyle(V.textSecondary)
+                }
+            }
+
+            Divider().overlay(V.divider)
+
+            Text("Ask").font(V.Font.cardTitle)
+            HStack {
+                TextField("What does this project implement?", text: $question)
+                    .textFieldStyle(.roundedBorder)
+                Button("Ask") { Task { await ask() } }
+                    .disabled(indexID == nil || busy || question.isEmpty)
+            }
+
+            if let error {
+                Text(error).font(V.Font.caption).foregroundStyle(V.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let answer {
+                // The mode is shown, not hidden: "insufficient" and
+                // "retrieval_only" are different answers from a synthesis, and
+                // a reader has to be able to tell which they got.
+                Text(answer.mode.uppercased())
+                    .font(V.Font.mono).foregroundStyle(V.textTertiary)
+                if !answer.text.isEmpty {
+                    Text(answer.text).font(V.Font.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !answer.citations.isEmpty {
+                    Text("Sources").font(V.Font.caption).foregroundStyle(V.textSecondary)
+                    ForEach(answer.citations, id: \.self) { cite in
+                        Text(cite).font(V.Font.mono).foregroundStyle(V.accent)
+                    }
+                }
+                if !answer.note.isEmpty {
+                    Text(answer.note).font(V.Font.caption).foregroundStyle(V.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var selectedPaths: [String] {
+        paths.split(whereSeparator: \.isNewline).map(String.init)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    struct Indexed: Decodable { let index_id: String }
+    struct AskBody: Encodable { let index_id: String; let question: String }
+
+    private func index() async {
+        busy = true; error = nil; answer = nil
+        defer { busy = false }
+        do {
+            let r: Indexed = try await api.post("/brain/index",
+                                                body: ["paths": selectedPaths],
+                                                as: Indexed.self)
+            indexID = r.index_id
+        } catch let failure { error = failure.localizedDescription }
+    }
+
+    private func ask() async {
+        busy = true; error = nil
+        defer { busy = false }
+        guard let indexID else { return }
+        do {
+            answer = try await api.post("/brain/ask",
+                                        body: AskBody(index_id: indexID, question: question),
+                                        as: CSBrainAnswer.self)
+        } catch let failure { error = failure.localizedDescription }
+    }
+}
+
+private struct CSBrainAnswer: Decodable {
+    let answered: Bool
+    let text: String
+    let citations: [String]
+    let mode: String
+    let note: String
 }

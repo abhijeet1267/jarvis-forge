@@ -306,7 +306,14 @@ def test_the_echo_adapter_runs_in_the_workspace_it_was_given(repo: Path):
         agent_module.run_command = real_run_command
 
     assert result.ok is True, result.error or result.message
-    assert seen["cwd"] == str(repo), seen
+    # The cwd is now a WORKTREE of the repo, not the repo itself: an agent that
+    # edits the live checkout is the unsafe behaviour this module was fixed to
+    # remove (measured 2026-11-30 -- worktrees.py had zero importers). The
+    # property that still holds is that the cwd is inside the repo's tree of
+    # worktrees and is NOT the user's working copy.
+    assert seen["cwd"] != str(repo), (
+        "the agent ran in the live checkout instead of an isolated worktree")
+    assert str(repo) in str(seen["cwd"]), seen
     assert seen["argv"][0] == "/bin/echo", seen
 
 
@@ -358,3 +365,38 @@ def test_an_agent_can_run_in_a_worktree_without_touching_the_source(repo: Path, 
     assert sorted(p.name for p in repo.iterdir() if not p.name.startswith(".git")) == [
         "file.txt", "uncommitted.txt"]
     remove_worktree(repo, worktree.path)
+
+
+class TestTheCodingToolRunsInAWorktreeNotTheLiveCheckout:
+    """worktrees.py existed with ZERO importers -- the isolation was never used.
+
+    Measured 2026-11-30 by an independent reviewer, and confirmed: the coding
+    tool ran the agent in `Path.cwd()`, the user's live working tree. A worktree
+    manager nobody calls is not isolation; it is a library.
+    """
+
+    def test_a_git_project_gets_a_worktree_and_the_agent_runs_there(self):
+        import asyncio, subprocess, tempfile
+        from types import SimpleNamespace
+
+        from jarvis.coding.worktrees import list_worktrees
+        from jarvis.tools.coding_agent import EchoAgentAdapter, run_coding_agent
+        from jarvis.config import get_settings
+
+        project = tempfile.mkdtemp()
+        subprocess.run(["git", "init", "-q", project], check=True)
+        subprocess.run(["git", "-C", project, "commit", "-q", "--allow-empty",
+                        "-m", "base"], check=True)
+
+        ctx = SimpleNamespace(device_id="laptop_main", session_id="s",
+                              settings=get_settings())
+        result = asyncio.run(run_coding_agent(
+            ctx, prompt="do a thing", path=project, _adapter=EchoAgentAdapter()))
+
+        assert result.ok, getattr(result, "error", "")
+        out = result.output or {}
+        assert out.get("worktree"), "the run reported no worktree"
+        assert out["workspace"] != project, (
+            "the agent ran in the live checkout instead of a worktree")
+        assert len(list_worktrees(project)) >= 2, (
+            "no worktree was actually created on the project")
