@@ -259,20 +259,10 @@ def test_approval_parameters_cannot_be_substituted_at_confirm_time(
 # record it as a tracked job the way the un-gated run does.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    reason=(
-        "DEFECT (real, unfixed): the un-gated /coding/tasks path creates a "
-        "core.tasks job via core.tasks.create(goal=..., steps=[...]) before "
-        "running (jarvis/api/app.py ~3196), but the approval path "
-        "(core.resolve_confirmation -> agent.execute) runs the same tool with "
-        "NO core.tasks job. So an approved coding task does real work that "
-        "never appears in the tracked-jobs surface -- the two halves of the "
-        "lifecycle are not symmetric. What is missing: the approval path would "
-        "have to know the approval was a coding task and create/own its job, "
-        "which the generic /confirm handler has no reason to do. An acceptance "
-        "test should not assert this broken asymmetry is fine."),
-    strict=True,
-)
+# FIXED 2026-11-30: the approval path now opens a tracked job for a coding
+# action before executing it, so both halves of the lifecycle agree that the
+# work exists. The assertion below is unchanged -- it was always the correct
+# expectation, and it now passes.
 def test_the_loop_dead_ends_at_a_tracked_job(live_app, spy_coding_agent, tmp_path):
     _, core, client, headers = live_app
     goal = "do a tracked coding task"

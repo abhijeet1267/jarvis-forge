@@ -139,6 +139,12 @@ class JobRetry:
         }
 
 
+#: Tools whose execution is long and consequential enough that a person needs
+#: to watch it in the jobs surface. A coding run can take minutes and touches
+#: files; a calendar read does not need a job row.
+_TRACKED_JOB_TOOLS = frozenset({"run_coding_agent"})
+
+
 class JarvisCore:
     """Wires the six core components together and runs the loop."""
 
@@ -2709,7 +2715,41 @@ class JarvisCore:
             self._settle_step(confirmation_id, ActionStatus.FAILED, "no agent owns this tool", response)
             return response
 
+        # AN APPROVED CODING ACTION MUST BE A TRACKED JOB.
+        #
+        # Measured 2026-11-30: the un-gated `/coding/tasks` path creates a
+        # `core.tasks` job before running, but THIS path ran the same tool with
+        # no job row at all. So a person who approved a coding task got real
+        # work done that never appeared anywhere they could watch, cancel or
+        # audit -- the two halves of one lifecycle disagreed about whether the
+        # work exists.
+        #
+        # The job is opened BEFORE execution, like the other path, so an
+        # interrupted run leaves a visible row rather than vanishing.
+        approved_job = ""
+        if str(getattr(action, "tool", "")) in _TRACKED_JOB_TOOLS:
+            try:
+                approved_job = self.tasks.create(
+                    goal=str(action.params.get("prompt") or action.tool),
+                    steps=[f"Approved: {action.tool}"],
+                ).job_id
+                ctx.approved_job_id = approved_job
+            except Exception as exc:  # noqa: BLE001 - bookkeeping must not block an approval
+                log.warning("could not open a tracked job for an approved action",
+                            extra_fields={"tool": action.tool, "error": str(exc)[:120]})
+
         result = await agent.execute(action, ctx)
+
+        if approved_job:
+            try:
+                self.tasks.update_step(approved_job, f"Approved: {action.tool}",
+                                       ActionStatus.COMPLETED if result.ok
+                                       else ActionStatus.FAILED,
+                                       detail=str(getattr(result, "message", "") or "")[:200],
+                                       seq=0)
+            except Exception:  # noqa: BLE001
+                pass
+
         if not result.ok:
             # R-12: every gated tool ran outside the failure ledger. The
             # confirmation path never called ``recover()`` -- and it must not
