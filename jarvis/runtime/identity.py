@@ -62,7 +62,44 @@ def _git(*args: str, timeout: float = 2.0) -> Optional[str]:
     return (result.stdout or "").strip() or None
 
 
+#: A packaged bundle writes this beside the code it ships. When it is present it
+#: is the ONLY honest answer to "which revision is this?".
+_PROVENANCE = _REPO_ROOT / "BUILD_PROVENANCE.txt"
+
+
+def _read_provenance() -> Optional[Dict[str, str]]:
+    """The bundle's own build stamp, or ``None`` for a checkout.
+
+    ``_git`` runs ``git -C _REPO_ROOT``, and git resolves the enclosing
+    repository *upward*. A bundle sitting inside a checkout therefore answered
+    with the checkout's HEAD -- measured 2026-11-30: a bundle stamped `485d605`
+    reported `84896aa` (the outer tree) from `Contents/Resources`, a directory
+    that contains no repository. A shipped artifact logging a revision belonging
+    to a tree it does not include is the stale-identity confusion this module
+    exists to remove, so a bundle is asked for its stamp first.
+    """
+    try:
+        text = _PROVENANCE.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    fields: Dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() and value.strip():
+            fields[key.strip()] = value.strip()
+    return fields or None
+
+
 def _capture_revision() -> Optional[str]:
+    stamp = _read_provenance()
+    if stamp is not None:
+        revision = stamp.get("revision")
+        if not revision or revision == "unknown":
+            return None
+        # The stamp records tracked-file dirtiness at build time; carry it the
+        # same way the git path does so a "+dirty" bundle is never mistaken for
+        # a clean one.
+        return f"{revision}+dirty" if stamp.get("working_tree") == "dirty" else revision
     rev = _git("rev-parse", "--short=12", "HEAD")
     if rev is None:
         return None
@@ -75,6 +112,11 @@ def _capture_revision() -> Optional[str]:
 
 
 def _capture_branch() -> Optional[str]:
+    if _read_provenance() is not None:
+        # A bundle is not on a branch: the checkout it was built from is not
+        # shipped, so the enclosing repository's branch would describe code that
+        # is not running here.
+        return None
     return _git("rev-parse", "--abbrev-ref", "HEAD")
 
 

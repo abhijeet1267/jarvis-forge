@@ -419,6 +419,43 @@ def _path_allowed(surface: str, path: str) -> bool:
         return True
     return any(path.startswith(prefix) for prefix in PHONE_ALLOWED_PREFIXES)
 
+#: The subset of ``/health`` a phone is allowed to see.
+#:
+#: ``/health`` used to be on ``PHONE_ALLOWED`` so a companion could answer "am I
+#: connected?". The route it reached, though, is the operator's full status
+#: page: ``security`` (auth posture, allowed origins), ``privacy``, the paired
+#: device count, ``phone_urls`` / ``reachable_urls``, the scheduler and the
+#: peripheral list. A phone reading all of that is the reconnaissance surface
+#: ``test_a_phone_session_still_cannot_read_the_laptop_wider_state`` exists to
+#: refuse -- and it was reading it, measured 2026-11-30, because the path was
+#: allowlisted while the wide handler answered it.
+#:
+#: The honest fix is not to refuse the phone its liveness probe, and not to widen
+#: what it may learn: it is to answer the probe with the fields a paired
+#: companion genuinely needs and withhold the rest. Nothing here can change
+#: state, and none of it is a secret a phone could not already obtain from
+#: ``/command`` or ``/health/identity``.
+PHONE_HEALTH_FIELDS = frozenset({
+    "status",                 # is the backend answering at all
+    "tools",                  # counts, so a "0 tools" screen reads as broken
+    "agents",                 # names, harmless
+    "llm_enabled",
+    "llm_source",
+    "ai_provider",
+    "provider_paths",
+    "pending_confirmations",  # the phone may answer these; it must see how many
+    "integrations",           # {email, calendar} active flags, not their contents
+})
+
+def phone_health_view(report: Dict[str, Any]) -> Dict[str, Any]:
+    """``report`` narrowed to ``PHONE_HEALTH_FIELDS``, with an explicit marker.
+
+    The reduction is derived from the allowlist rather than written as a second
+    hand-maintained dict, so a field added to ``/health`` is absent from the phone
+    view by default instead of leaking by omission.
+    """
+    return {key: value for key, value in report.items() if key in PHONE_HEALTH_FIELDS}
+
 
 def _issue_credential(table: Dict[str, Any], ttl: float, surface: str = "") -> str:
     """Create an unguessable credential that expires in ``ttl`` seconds."""
@@ -1284,7 +1321,7 @@ async def code_freshness(_: None = Protected) -> Dict[str, Any]:
 
 
 @app.get("/health")
-async def health(_: None = Protected) -> Dict[str, Any]:
+async def health(request: Request, _: None = Protected) -> Dict[str, Any]:
     core = get_core()
     settings = core.settings
     paths = provider_capabilities(settings)
@@ -1294,7 +1331,7 @@ async def health(_: None = Protected) -> Dict[str, Any]:
     from ..companion.server import get_companion_server
     companion = (await asyncio.to_thread(
         get_companion_server(settings).status)).as_dict()
-    return {
+    report = {
         "status": "ok",
         "tools": len(core.tools.names()),
         "agents": list(core.agents.keys()),
@@ -1330,6 +1367,14 @@ async def health(_: None = Protected) -> Dict[str, Any]:
         "research": {"sources": [s["name"] for s in describe_sources()["approved"]]},
         "companion": companion,
     }
+    # A phone reaches this route only as a liveness probe. Answer it with the
+    # narrow view: the full page above discloses the security posture, privacy
+    # settings, paired-device count, reachable addresses and scheduler state,
+    # which is the operator's console, not a companion's.
+    surface = str(getattr(request.state, "auth_surface", "") or "")
+    if surface in NARROW_SURFACES:
+        return phone_health_view(report)
+    return report
 
 
 @app.get("/auth/token")

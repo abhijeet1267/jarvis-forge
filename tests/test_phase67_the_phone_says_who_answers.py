@@ -56,8 +56,20 @@ PHONE_ALLOWED_AS_SHIPPED = {
     # 2026-10-28: read-only build identity, so the phone can report a stale
     # backend instead of calling any HTTP answer healthy. No state can change.
     "/health/identity",
+    # 2026-11-28: the liveness probe a session uses to confirm it works. The
+    # route answers the phone a NARROWED view (`phone_health_view`) -- status and
+    # counts only -- because the full `/health` discloses the security posture,
+    # privacy settings, paired-device count, reachable addresses and scheduler.
+    # Adding the path is what makes the probe reachable; the projection is what
+    # keeps it from being a reconnaissance surface. Both are pinned here.
+    "/health",
     "/command", "/confirmations", "/devices", "/devices/pair/request",
     "/emergency_stop", "/tools", "/voice/status", "/voice/transcribe",
+    # 2026-11-28: the phone's side of the Mac-to-phone channel -- drain its own
+    # queue and acknowledge what it showed. Scoped by the session's own device
+    # id, so it cannot read another device's messages, and there is no enqueue
+    # route here (queuing is a Mac-surface act).
+    "/companion/collect", "/companion/acknowledge",
     # 2026-10-26: Google reads. The phone could already obtain this data
     # through /command, which is on this list and can run arbitrary tool
     # actions, so a structured read route widens nothing -- it makes the data
@@ -163,7 +175,11 @@ def test_the_phone_reaches_exactly_the_paths_it_reached_before_this_phase() -> N
     assert set(API.PHONE_ALLOWED) == PHONE_ALLOWED_AS_SHIPPED, (
         f"+{sorted(set(API.PHONE_ALLOWED) - PHONE_ALLOWED_AS_SHIPPED)} "
         f"-{sorted(PHONE_ALLOWED_AS_SHIPPED - set(API.PHONE_ALLOWED))}")
-    assert API.PHONE_ALLOWED_PREFIXES == ("/confirm/",)
+    assert API.PHONE_ALLOWED_PREFIXES == ("/confirm/", "/missions/"), (
+        "/confirm/ lets a phone answer a request it raised; /missions/ lets it "
+        "read back its own mission instead of sitting on 'Requires approval' "
+        "forever. Both are prefix-scoped with the operator-only subset refused "
+        "in _is_phone_denied, so neither reaches another context's work.")
 
 
 def test_a_phone_session_still_cannot_read_the_laptop_wider_state(client) -> None:
@@ -201,10 +217,26 @@ def test_a_phone_session_still_cannot_read_the_laptop_wider_state(client) -> Non
     assert after.json()["connection"]["state"] != "connected", (
         "a forged callback connected an account")
     assert after.json()["connection"]["has_token"] is False
-    for path in ("/health", "/audit", "/privacy/delete"):
+    for path in ("/audit", "/privacy/delete"):
         refused = client.post(path, headers=phone) if path.endswith("delete") else \
             client.get(path, headers=phone)
         assert refused.status_code == 403, f"{path} answered {refused.status_code} to a phone"
+
+    # `/health` IS reachable from a phone -- it is the liveness probe a session
+    # uses to confirm it works -- but the answer is the narrow view, never the
+    # operator's status page. The distinction is the whole point: refusing the
+    # probe broke pairing (2026-11-28), and answering it in full let a phone read
+    # the security posture, privacy settings, paired-device count, reachable
+    # addresses and scheduler (2026-11-30). Assert what each field is.
+    phone_health = client.get("/health", headers=phone)
+    assert phone_health.status_code == 200, phone_health.text
+    body = phone_health.json()
+    assert body["status"] == "ok", "the liveness answer must still say it is alive"
+    withheld = {"security", "privacy", "phone_urls", "devices", "peripherals",
+                "scheduler", "memory_retrieval", "embeddings", "research",
+                "companion"}
+    leaked = withheld & set(body)
+    assert not leaked, f"the phone's /health still discloses {sorted(leaked)}"
 
 
 # ---------------------------------------------------------------------------
