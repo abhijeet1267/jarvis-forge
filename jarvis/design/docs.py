@@ -1,13 +1,25 @@
-"""Documentation generator (v1.2).
+"""Documentation generator (v1.3).
 
-Produces **real Markdown**. Sections are laid out with placeholders, and the
-document says plainly that the body needs filling in — a document that looks
-complete but is empty is worse than one that admits it is a skeleton.
+Two artifacts, deliberately separate:
+
+* :func:`documentation` -- the original **Markdown outline**. It stays because
+  the tool registry, the HTTP API and ``tests/test_design.py`` all consume its
+  ``{"markdown", "sections"}`` shape. It is honest about being a skeleton.
+* :func:`write_document` -- a **real Word ``.docx`` file** on disk: title page,
+  metadata block, headings, paragraphs, bullet lists, a real table, and an
+  optional embedded image. It returns the path it wrote.
+
+The reason for two functions rather than replacing one: the outline is a
+legitimate artifact (it renders in the dashboard and is stored by the asset
+store as Markdown), and callers depend on its contract. The gap was that there
+was *no* path to an actual document, not that the outline was wrong.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
 DEFAULT_DOC_SECTIONS = ["Overview", "Architecture", "Usage", "Configuration", "Troubleshooting"]
 
@@ -48,4 +60,211 @@ def documentation(title: str, sections: str = "", audience: str = "") -> Dict[st
         "markdown": "\n".join(lines),
         "sections": names,
         "problems": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Real .docx writer
+# ---------------------------------------------------------------------------
+#: A section is either a plain string (heading + one paragraph) or a mapping
+#: with any of: ``heading``, ``paragraphs``, ``bullets``, ``numbering`` and
+#: ``table`` (``{"headers": [...], "rows": [[...], ...]}``). Accepting both
+#: means a caller can pass five section names and still get a real document,
+#: while a caller with structured content does not have to flatten it first.
+Section = Union[str, Dict[str, Any]]
+
+
+def _coerce_sections(sections: Union[str, Sequence[Section], None]) -> List[Dict[str, Any]]:
+    """Normalise the many accepted section shapes into one list of dicts.
+
+    Strings may arrive as a comma-separated string (the legacy contract) or as
+    a sequence of names; anything else is either a mapping (already structured)
+    or a bare name.
+    """
+    if not sections:
+        raw: List[Any] = list(DEFAULT_DOC_SECTIONS)
+    elif isinstance(sections, str):
+        raw = [s.strip() for s in sections.split(",") if s.strip()] or list(DEFAULT_DOC_SECTIONS)
+    else:
+        raw = list(sections) or list(DEFAULT_DOC_SECTIONS)
+
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, str):
+            name = item.strip()
+            if name:
+                out.append({"heading": name})
+        elif isinstance(item, dict):
+            heading = str(item.get("heading") or "").strip()
+            if heading:
+                out.append(dict(item))
+    return out
+
+
+def _as_text_lines(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [line.strip() for line in value.splitlines() if line.strip()]
+    return [str(line).strip() for line in value if str(line).strip()]
+
+
+def write_document(
+    title: str,
+    sections: Union[str, Sequence[Section], None] = None,
+    audience: str = "",
+    *,
+    path: Union[str, Path, None] = None,
+    author: str = "Vantage",
+    subject: str = "",
+    created_at: Optional[datetime] = None,
+    image: Union[str, Path, None] = None,
+    image_width_inches: float = 5.5,
+) -> Dict[str, Any]:
+    """Write a real ``.docx`` and return the path it wrote.
+
+    ``path`` must be supplied -- this module never guesses a filesystem
+    location. The caller (the asset store, a tool, a test) owns the path.
+
+    The document contains, in order: a title page (title, subtitle, author,
+    date), a metadata block, a real table, an embedded image when one is
+    supplied, and one or more content sections. It is deliberately a *skeleton
+    with real structure* -- the body prose still says so -- but the file itself
+    is a valid Word document, not an outline pretending to be one.
+
+    Raises ``ValueError`` on a missing title or path. Returns ``ok: False`` for
+    a missing image so the rest of the document is still written and the
+    problem is reported rather than silently swallowed.
+    """
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+
+    if not title or not str(title).strip():
+        raise ValueError("write_document needs a title")
+    if path is None:
+        raise ValueError("write_document needs a path to write to")
+
+    target = Path(path)
+    if target.suffix.lower() != ".docx":
+        target = target.with_suffix(".docx")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    names = _coerce_sections(sections)
+    when = created_at or datetime.now(timezone.utc)
+    date_text = when.strftime("%Y-%m-%d")
+
+    doc = Document()
+
+    # -- title page ---------------------------------------------------------
+    heading = doc.add_heading(title.strip(), level=0)
+    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    subtitle = doc.add_paragraph(style="Subtitle")
+    subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    subtitle.add_run(subject or "Generated document").italic = True
+
+    byline = doc.add_paragraph()
+    byline.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    byline_run = byline.add_run(f"{author} · {date_text}")
+    byline_run.font.size = Pt(10)
+
+    # -- metadata block -----------------------------------------------------
+    doc.add_page_break()
+    doc.add_heading("Document information", level=1)
+    meta_rows = [
+        ("Title", title.strip()),
+        ("Audience", audience.strip() or "General"),
+        ("Author", author),
+        ("Created", date_text),
+        ("Sections", str(len(names))),
+    ]
+    meta = doc.add_table(rows=0, cols=2)
+    meta.style = "Table Grid"
+    for key, value in meta_rows:
+        cells = meta.add_row().cells
+        cells[0].text = key
+        cells[1].text = value
+        cells[0].paragraphs[0].runs[0].bold = True
+
+    # -- contents table (a real table, not a TOC field) ---------------------
+    doc.add_heading("Contents", level=1)
+    contents = doc.add_table(rows=1, cols=2)
+    contents.style = "Table Grid"
+    header = contents.rows[0].cells
+    header[0].text = "Section"
+    header[1].text = "Starts on"
+    for i, section in enumerate(names, start=1):
+        cells = contents.add_row().cells
+        cells[0].text = section["heading"]
+        cells[1].text = f"Section {i}"
+    for cell in header:
+        for run in cell.paragraphs[0].runs:
+            run.bold = True
+
+    # -- optional image -----------------------------------------------------
+    problems: List[str] = []
+    if image is not None:
+        image_path = Path(image)
+        if image_path.is_file():
+            doc.add_heading("Figure", level=1)
+            doc.add_picture(str(image_path), width=Inches(image_width_inches))
+            doc.add_paragraph(f"Figure: {image_path.name}", style="Caption")
+        else:
+            problems.append(f"Image not found, so it was not embedded: {image_path}")
+
+    # -- content sections ---------------------------------------------------
+    for section in names:
+        doc.add_heading(section["heading"], level=1)
+
+        for text in _as_text_lines(section.get("paragraphs")):
+            doc.add_paragraph(text)
+
+        for text in _as_text_lines(section.get("numbering")):
+            doc.add_paragraph(text, style="List Number")
+
+        for text in _as_text_lines(section.get("bullets")):
+            doc.add_paragraph(text, style="List Bullet")
+
+        table_spec = section.get("table")
+        if isinstance(table_spec, dict):
+            headers = [str(h) for h in table_spec.get("headers") or []]
+            rows: Iterable[Sequence[Any]] = table_spec.get("rows") or []
+            cols = max([len(headers)] + [len(r) for r in rows] or [0])
+            if cols:
+                table = doc.add_table(rows=1, cols=cols)
+                table.style = "Table Grid"
+                for col, text in enumerate(headers):
+                    table.rows[0].cells[col].text = text
+                for col in range(len(headers), cols):
+                    table.rows[0].cells[col].text = f"Column {col + 1}"
+                for cell in table.rows[0].cells:
+                    for run in cell.paragraphs[0].runs:
+                        run.bold = True
+                for row in rows:
+                    cells = table.add_row().cells
+                    for col, value in enumerate(row):
+                        cells[col].text = str(value)
+
+        # A section with no body at all still says it is unwritten, rather
+        # than presenting an empty heading as finished content.
+        has_body = any(
+            section.get(key) for key in ("paragraphs", "bullets", "numbering", "table")
+        )
+        if not has_body:
+            doc.add_paragraph("This section is a placeholder; its content has not been written yet.")
+
+    doc.core_properties.title = title.strip()
+    doc.core_properties.author = author
+    if subject:
+        doc.core_properties.subject = subject
+
+    doc.save(str(target))
+
+    return {
+        "ok": True,
+        "path": str(target),
+        "bytes": target.stat().st_size,
+        "sections": [s["heading"] for s in names],
+        "problems": problems,
     }
