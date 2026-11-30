@@ -269,3 +269,35 @@ def test_verifier_from_spec_rejects_unknown_and_malformed_specs():
     assert _verifier_from_spec("not json at all", "C1") is None
     assert _verifier_from_spec("", "C1") is None
     assert _verifier_from_spec("[1, 2, 3]", "C1") is None
+
+class TestTheCodingRouteIsGatedLikeEveryOtherFrontDoor:
+    """Found by the authority audit, fixed, and pinned here.
+
+    `/coding/tasks` called `run_coding_agent` directly with no policy.evaluate
+    and no confirmation, while the tool declares requires_confirmation=True and
+    the route's own docstring claimed "Confirmation-gated". The same EXTERNAL
+    capability was confirmed from /command and ungated from this route.
+    """
+
+    def test_starting_a_coding_task_requires_confirmation(self):
+        import importlib, os
+        from fastapi.testclient import TestClient
+
+        api = importlib.import_module("jarvis.api.app")
+        client = TestClient(api.app, base_url="http://127.0.0.1")
+        # Use the token the APP is configured with, not a hardcoded path: the
+        # test suite may run against an isolated JARVIS_HOME, and reading
+        # ~/.jarvis-forge would then present a token the app does not accept.
+        tok = str(getattr(api.get_core().settings, "api_token", "") or "")
+        if not tok:
+            import pytest
+            pytest.skip("the app has no configured api token")
+
+        response = client.post("/coding/tasks",
+                               json={"goal": "add a docstring", "path": "/tmp"},
+                               headers={"X-JARVIS-Token": tok})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body.get("needs_confirmation") is True, (
+            "the coding route started an agent without asking for confirmation")
+        assert body.get("confirmation_id"), "no confirmation id was issued"

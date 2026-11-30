@@ -3161,6 +3161,38 @@ async def create_coding_task(body: dict = Body(None), _: None = Protected) -> Di
     path = str(body.get("path") or "").strip()
 
     core = get_core()
+
+    # Gate this the same way /command gates the same capability.
+    #
+    # Measured 2026-11-30 by the execution-authority audit: this route called
+    # run_coding_agent DIRECTLY, with no policy.evaluate and no confirmation,
+    # while the tool declares requires_confirmation=True. So the identical
+    # EXTERNAL capability was confirmed on one front door and ungated on the
+    # other -- and the docstring above already claimed "Confirmation-gated",
+    # which is how the divergence survived review.
+    #
+    # If the decision is CONFIRM the task does not start; the person gets the
+    # confirmation id and approves it through the ordinary path, exactly as
+    # they would for the same tool from chat.
+    from ..core.models import PlannedAction
+
+    gate = core.policy.evaluate(
+        PlannedAction(tool="run_coding_agent", params={"prompt": goal, "path": path},
+                      device="laptop_main"),
+        session_id="",
+        requested_surface="native",
+    )
+    if gate.decision is not None and str(getattr(gate.decision, "name", gate.decision)) in (
+            "CONFIRM", "BLOCK"):
+        if str(getattr(gate.decision, "name", gate.decision)) == "CONFIRM":
+            return {
+                "ok": False,
+                "needs_confirmation": True,
+                "confirmation_id": gate.confirmation_id,
+                "reply": (gate.reason or "This needs approval before it runs."),
+            }
+        raise HTTPException(status_code=403, detail=str(gate.reason or "refused by policy"))
+
     job = core.tasks.create(goal=goal, steps=["Run the coding agent"])
     job_id = job.job_id
 
