@@ -265,3 +265,32 @@ def test_live_edit(tmp_path):
         # Honest failure is acceptable -- but it must carry a reason and no change.
         assert result["error"], "a failure must say why"
         assert result["changed"] == []
+
+class TestSymlinkedWorkspacePaths:
+    """macOS /var is a symlink to /private/var; the workspace root must resolve.
+
+    Measured 2026-11-30: a live run against a tempdir died with "is not in the
+    subpath of /var/folders/..." because `candidate.relative_to(root.resolve())`
+    compared a RESOLVED candidate against an UNRESOLVED root. Every file was
+    rejected, so `plan_and_edit` reported ok=false and changed nothing. The
+    unit tests missed it because their fixture path was already resolved.
+    """
+
+    def test_a_workspace_under_a_symlinked_path_still_finds_its_files(self, tmp_path):
+        from pathlib import Path
+        from jarvis.tools.local_coder import LocalCoder
+
+        # `tmp_path` on macOS is under /private/var, but a caller may hand us
+        # the /var form. Construct the symlinked spelling explicitly.
+        real = tmp_path / "ws"
+        real.mkdir()
+        (real / "mod.py").write_text("x = 1\n")
+        linked = Path(str(real).replace("/private/var", "/var", 1))
+        if not linked.exists():          # not on a symlinked tmp: nothing to prove
+            import pytest
+            pytest.skip("this filesystem has no /var -> /private/var symlink")
+
+        found = LocalCoder._candidate_files(linked, "edit mod.py", max_files=1)
+        assert found, (
+            "no files were found for a workspace whose path is a symlink; the "
+            "containment check is comparing resolved and unresolved roots")

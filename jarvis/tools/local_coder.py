@@ -207,7 +207,12 @@ class LocalCoder:
             "ok": False, "changed": [], "summary": "", "diff": "",
             "error": "", "model": self._active_model,
         }
-        root = Path(workdir)
+        # Normalise once. Everything downstream compares against this root, so
+        # it must be the RESOLVED form: on macOS /var is a symlink to
+        # /private/var and an unresolved root makes every containment check
+        # fail (measured 2026-11-30: the live run died on "is not in the
+        # subpath of" for a file that was plainly inside the workspace).
+        root = Path(workdir).resolve()
         if not root.is_dir():
             result["error"] = f"workdir is not a directory: {root}"
             return result
@@ -281,10 +286,18 @@ class LocalCoder:
     def _candidate_files(root: Path, task: str, max_files: int) -> List[Path]:
         """Files the task names, else the smallest text files in the workspace."""
         named: List[Path] = []
+        # Resolve the root ONCE and compare against the resolved form. On macOS
+        # /var is a symlink to /private/var, so an unresolved root and a
+        # resolved candidate are not comparable: `relative_to` raised on every
+        # file and the live run failed with "is not in the subpath of". The
+        # tests passed because they used a path that happened to already be
+        # resolved.
+        root_resolved = root.resolve()
         for token in re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", task):
-            candidate = (root / token).resolve() if not Path(token).is_absolute() else Path(token)
+            candidate = ((root / token) if not Path(token).is_absolute()
+                         else Path(token)).resolve()
             try:
-                candidate.relative_to(root.resolve())
+                candidate.relative_to(root_resolved)
             except ValueError:
                 continue
             if candidate.is_file() and _is_text_file(candidate):
