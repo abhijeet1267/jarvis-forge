@@ -333,3 +333,48 @@ class TestDiscoveryNeverOffersDependencyTreesOrTestsFirst:
         target = _safe_target(tmp_path, ".\\m.py")
         assert target.name == "m.py", (
             f"a Windows-style path became a literal filename: {target.name!r}")
+
+
+class TestTheModelCannotEditItsOwnGrading:
+    """Found by the independent security audit, 2026-11-30, and reproduced.
+
+    Discovery offered `tests/test_x.py` and `_safe_target` allowed writing to
+    it, so a model could make a failing suite pass by rewriting the test
+    instead of fixing the code -- which makes every `ok=True` this runtime
+    reports meaningless, because it would be grading a file the model controls.
+    """
+
+    def test_a_test_file_cannot_be_written(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import _Unsafe, _safe_target
+
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_x.py").write_text("x = 1\n")
+        with pytest.raises(_Unsafe) as caught:
+            _safe_target(tmp_path, "tests/test_x.py")
+        assert "test file" in str(caught.value)
+
+    def test_implementation_source_is_still_writable(self, tmp_path):
+        from jarvis.tools.local_coder import _safe_target
+
+        (tmp_path / "src.py").write_text("x = 1\n")
+        assert _safe_target(tmp_path, "src.py").name == "src.py"
+
+    def test_a_named_dependency_path_is_refused(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import _Unsafe, _safe_target
+
+        (tmp_path / "venv" / "lib").mkdir(parents=True)
+        (tmp_path / "venv" / "lib" / "p.py").write_text("x = 1\n")
+        with pytest.raises(_Unsafe):
+            _safe_target(tmp_path, "venv/lib/p.py")
+
+    def test_discovery_does_not_offer_a_test_as_a_candidate(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder
+
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "src.py").write_text("x = 1\ny = 2\n")
+        (tmp_path / "tests" / "test_x.py").write_text("a = 1\n")
+        names = [p.name for p in
+                 LocalCoder._candidate_files(tmp_path, "fix the code", max_files=3)]
+        assert "test_x.py" not in names, f"offered a test to edit: {names}"

@@ -339,12 +339,11 @@ class LocalCoder:
         # Prefer SOURCE over tests. The smallest file is often the test, and a
         # run that edits the test instead of the code can make a failing suite
         # pass without fixing anything -- the worst kind of false green.
-        def _rank(t: Tuple[int, str, Path]) -> Tuple[int, int, str]:
-            name = t[2].name.lower()
-            is_test = name.startswith("test_") or name.endswith("_test.py")
-            return (1 if is_test else 0, t[0], t[1])
-
-        found.sort(key=_rank)
+        # Tests are not offered as edit candidates at all: the model must not
+        # rewrite the specification it is graded against (measured 2026-11-30).
+        # They remain readable, which is what a repair loop needs them for.
+        found = [f for f in found if not _looks_like_test(f[2].relative_to(root).parts)]
+        found.sort(key=lambda t: (t[0], t[1]))
         return [p for _, _, p in found[:max_files]]
 
     @staticmethod
@@ -480,7 +479,7 @@ def _is_text_file(path: Path) -> bool:
     return True
 
 
-def _safe_target(root: Path, rel: str) -> Path:
+def _safe_target(root: Path, rel: str, *, allow_test: bool = False) -> Path:
     """Resolve ``rel`` under ``root`` or raise _Unsafe (traversal, .git, abs)."""
     cleaned = rel.strip().strip("`").strip().strip('"').strip("'")
     if cleaned.startswith(("a/", "b/")):
@@ -491,6 +490,14 @@ def _safe_target(root: Path, rel: str) -> Path:
     # leave the intended file untouched -- measured 2026-11-30, the loop
     # reported success while `m.py` had only been changed by a second block.
     cleaned = cleaned.replace("\\", "/")
+    # A named path may also point into a dependency tree. Discovery already
+    # skips these; a caller naming one directly must not bypass that (measured:
+    # ".venv/lib/python3.11/site-packages/pytest/plugin.py" was handed to the
+    # model when named explicitly).
+    _named_parts = Path(cleaned).parts
+    if any(part in SKIP_DIRS or part.startswith(".") and part not in (".", "..")
+           for part in _named_parts):
+        raise _Unsafe(f"refusing a path inside a dependency or hidden directory: {rel}")
     rel_path = Path(cleaned)
     # A leading "./" is noise, not a directory to create.
     while str(rel_path).startswith("./"):
@@ -503,10 +510,48 @@ def _safe_target(root: Path, rel: str) -> Path:
     if resolved != root_resolved and root_resolved not in resolved.parents:
         raise _Unsafe(f"path escapes the workspace: {rel}")
     # Never read or write git's own bookkeeping.
-    for part in resolved.relative_to(root_resolved).parts:
+    relative_parts = resolved.relative_to(root_resolved).parts
+    for part in relative_parts:
         if part == ".git":
             raise _Unsafe(f"refusing to touch .git/: {rel}")
+
+    # NEVER LET THE MODEL EDIT A TEST.
+    #
+    # Measured 2026-11-30 by an independent security audit and reproduced:
+    # discovery offered `tests/test_x.py` and this function allowed writing to
+    # it, so a model could make a failing suite pass by rewriting the test
+    # instead of fixing the code. That makes every `ok=True` this runtime
+    # reports meaningless -- the runtime would be grading a file the model
+    # controls.
+    #
+    # Tests are the specification here. A model may ADD a test only when the
+    # task explicitly asks for one, and that path goes through
+    # `_safe_target(root, rel, allow_test=True)` so it is a deliberate act, not
+    # the default.
+    if not allow_test and _looks_like_test(relative_parts):
+        raise _Unsafe(
+            f"refusing to modify a test file ({rel}): tests are the "
+            "specification the run is graded against, not something the model "
+            "may rewrite")
+
     return resolved
+
+
+def _looks_like_test(parts) -> bool:
+    """Whether a relative path names a test rather than implementation.
+
+    Deliberately broad: a false positive costs a refusal that can be overridden
+    with an explicit request, while a false negative lets a model grade itself.
+    """
+    for part in parts:
+        low = part.lower()
+        if low in ("tests", "test", "__tests__", "spec", "specs"):
+            return True
+        if low.startswith("test_") or low.endswith(("_test.py", ".test.js",
+                                                    ".spec.js", ".test.ts",
+                                                    ".spec.ts")):
+            return True
+    return False
 
 
 def _diff_targets(diff: str) -> List[str]:
