@@ -21,7 +21,23 @@ import sys
 from pathlib import Path
 from typing import Dict, List
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+
+# THE PACKAGED LIBRARIES LIVE IN A SIBLING `site-packages`.
+#
+# assemble_app.sh rsyncs the venv's site-packages into
+# Contents/Resources/site-packages, but this launcher only ever added its own
+# directory to sys.path -- so inside the .app those packages were present and
+# unreachable. Measured 2026-11-30: the packaged app died at
+# `import uvicorn` -> ModuleNotFoundError, with uvicorn sitting right there in
+# the bundle. A venv run never noticed, because the interpreter already had it.
+#
+# Adding it only when it EXISTS keeps the source tree behaving exactly as
+# before: in a checkout there is no `site-packages` beside run.py.
+_BUNDLED = _HERE / "site-packages"
+if _BUNDLED.is_dir():
+    sys.path.insert(1, str(_BUNDLED))
 
 #: Flags `run.py` accepts, mapped to the environment name `Settings` reads. Anything else is
 #: refused by `apply_flags` rather than dropped: measured on 2026-10-06, `python run.py serve
