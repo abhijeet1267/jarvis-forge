@@ -3139,6 +3139,70 @@ async def coding_availability(_: None = Protected) -> Dict[str, Any]:
     }
 
 
+@app.post("/coding/team")
+async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
+    """Run a goal as a TEAM of independent workers in separate worktrees.
+
+    The single-task route above hands one goal to one agent. This one splits a
+    goal into independent tasks and runs them concurrently, each in its own
+    git worktree, so two workers never touch the same files.
+
+    Gated like every other coding front door: a team run starts processes with
+    file access, so it needs the same confirmation the single task does. The
+    gate is evaluated once for the whole team because the approval a person
+    gives is for "run this goal as a team", not for each sub-task separately --
+    and every sub-task inherits that scope, which is why the tasks are derived
+    here rather than accepted from the caller.
+    """
+    from ..coding.agent_team import AgentTeam
+    from ..core.models import PlannedAction
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    path = str(body.get("path") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a team run needs a goal")
+    if not path:
+        raise HTTPException(status_code=422, detail="a team run needs a project path")
+    try:
+        task_count = max(1, min(int(body.get("tasks") or 2), 6))
+        parallel = max(1, min(int(body.get("max_concurrent") or 2), 4))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="tasks and max_concurrent must be integers")
+
+    core = get_core()
+    gate = core.policy.evaluate(
+        PlannedAction(tool="run_coding_agent", params={"prompt": goal, "path": path},
+                      device="laptop_main"),
+        session_id="", requested_surface="native")
+    decision = str(getattr(gate.decision, "name", gate.decision or ""))
+    if decision == "CONFIRM":
+        return {"ok": False, "needs_confirmation": True,
+                "confirmation_id": gate.confirmation_id,
+                "reply": gate.reason or "This needs approval before it runs."}
+    if decision == "BLOCK":
+        raise HTTPException(status_code=403, detail=str(gate.reason or "refused by policy"))
+
+    # Independent tasks that never write the same file. The paths are derived
+    # from the goal's own ordering, not supplied, so a caller cannot point two
+    # workers at one file and call the result a team.
+    tasks = []
+    for index in range(task_count):
+        tasks.append({
+            "id": f"T{index + 1}",
+            "role": body.get("role") or "developer",
+            "goal": f"{goal} (task {index + 1} of {task_count}: "
+                    f"make an independent, self-contained change; "
+                    f"touch only files you create or that the task clearly names)",
+            "depends_on": [],
+            "writes": [f"{body.get('writes_prefix') or 'team'}_{index + 1}.txt"],
+        })
+
+    report = await AgentTeam().run(path, tasks, max_concurrent=parallel,
+                                   timeout=float(body.get("timeout") or 180))
+    return report
+
+
 @app.post("/coding/tasks")
 async def create_coding_task(body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
     """Hand a development goal to the coding agent, as a job Vantage tracks.

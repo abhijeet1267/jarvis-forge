@@ -240,6 +240,7 @@ struct ContentView: View {
             case .vantageDoctor: DoctorView()
             case .clipboard:    ClipboardView()
             case .createStudio: CreateStudioView()
+            case .developerTeam: DeveloperTeamView()
             case .planner:      PlannerView()
             case .operator_:    OperatorView()
             case .control:      MacControlView()
@@ -393,7 +394,7 @@ private struct VantageSidebar: View {
                     // than being removed.
                     group("Workspace", [.today, .home, .briefing])
                     group("Command Centre", [.command, .voiceOperator, .planner])
-                    group("Projects & Missions", [.codingWorkflow, .workspaces, .doctor,
+                    group("Projects & Missions", [.developerTeam, .codingWorkflow, .workspaces, .doctor,
                                                   .missions, .approvals, .attentionCenter,
                                                   .steer])
                     group("Intelligence", [.memory, .research, .artifacts, .browser,
@@ -725,7 +726,7 @@ private struct StatusFooter: View {
 // MARK: - Navigation model
 
 enum NavItem: String, Identifiable, CaseIterable {
-    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
+    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, developerTeam, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
          activity, memory, settings, attentionCenter
     // Phase 3
@@ -782,6 +783,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .vantageDoctor: return "Vantage Doctor"
         case .clipboard: return "Clipboard"
         case .createStudio: return "Create Studio"
+        case .developerTeam: return "Developer Team"
         case .planner: return "Planner"
         case .codingWorkflow: return "Coding"
         case .research: return "Research"
@@ -842,6 +844,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .vantageDoctor: return "cross.case"
         case .clipboard: return "doc.on.clipboard"
         case .createStudio: return "sparkles"
+        case .developerTeam: return "person.3.sequence.fill"
         case .planner: return "calendar.day.timeline.left"
         case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
         case .research: return "books.vertical"

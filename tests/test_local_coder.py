@@ -294,3 +294,42 @@ class TestSymlinkedWorkspacePaths:
         assert found, (
             "no files were found for a workspace whose path is a symlink; the "
             "containment check is comparing resolved and unresolved roots")
+
+
+class TestDiscoveryNeverOffersDependencyTreesOrTestsFirst:
+    """Two defects found by running the loop live, not by unit tests.
+
+    Measured 2026-11-30: discovery offered
+    `.venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py` as a file to
+    EDIT -- a coding agent pointed at its own dependency tree -- and it ranked
+    a tiny `test_m.py` above the source it was meant to fix, so a run could make
+    a failing suite pass by editing the test instead of the code.
+    """
+
+    def test_a_virtualenv_is_never_a_candidate(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder
+
+        (tmp_path / "app.py").write_text("x = 1\n")
+        venv = tmp_path / "venv" / "lib" / "site-packages" / "dep"
+        venv.mkdir(parents=True)
+        (venv / "plugin.py").write_text("y = 2\n")
+
+        found = LocalCoder._candidate_files(tmp_path, "edit something", max_files=3)
+        names = [p.name for p in found]
+        assert "plugin.py" not in names, f"offered a dependency file: {names}"
+
+    def test_source_outranks_a_smaller_test_file(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder
+
+        (tmp_path / "test_app.py").write_text("a = 1\n")          # 2 lines
+        (tmp_path / "app.py").write_text("def f():\n    return 1\n\n# more\n")
+        found = LocalCoder._candidate_files(tmp_path, "fix the code", max_files=1)
+        assert found and found[0].name == "app.py", (
+            f"discovery offered the test file first: {[p.name for p in found]}")
+
+    def test_a_backslash_path_does_not_create_a_junk_file(self, tmp_path):
+        from jarvis.tools.local_coder import _safe_target
+
+        target = _safe_target(tmp_path, ".\\m.py")
+        assert target.name == "m.py", (
+            f"a Windows-style path became a literal filename: {target.name!r}")

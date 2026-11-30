@@ -58,6 +58,13 @@ PROBE_TIMEOUT = 3.0
 
 #: Files larger than this are not text we will feed a model or overwrite, so a
 #: task cannot accidentally round-trip a binary blob through a chat completion.
+#: Directory names that are never project source. Matched per path segment, so
+#: `venv/`, `env/` and `node_modules/` are skipped wherever they appear.
+SKIP_DIRS = frozenset({
+    "node_modules", "venv", "env", ".venv", "site-packages", "dist-packages",
+    "build", "dist", ".tox", ".mypy_cache", ".ruff_cache", ".pytest_cache",
+})
+
 MAX_FILE_BYTES = 200 * 1024
 
 #: Names that mark a model as built for code; preferred when one is present.
@@ -313,8 +320,15 @@ class LocalCoder:
             if not path.is_file():
                 continue
             rel_parts = path.relative_to(root).parts
+            # Trees that are not this project's source. `.venv` is caught by
+            # the dot rule, but a project may name it `venv` or `env`, and
+            # site-packages contains thousands of files: measured 2026-11-30,
+            # discovery offered `.venv/lib/python3.11/site-packages/
+            # pytest_asyncio/plugin.py` as a candidate to EDIT. A coding agent
+            # must never be pointed at its own dependency tree.
             if ".git" in rel_parts or any(p.startswith(".") for p in rel_parts) \
-                    or "__pycache__" in rel_parts:
+                    or "__pycache__" in rel_parts \
+                    or any(p in SKIP_DIRS for p in rel_parts):
                 continue
             try:
                 size = path.stat().st_size
@@ -322,7 +336,15 @@ class LocalCoder:
                 continue
             if 0 < size <= MAX_FILE_BYTES and _is_text_file(path):
                 found.append((size, str(path.relative_to(root)), path))
-        found.sort(key=lambda t: (t[0], t[1]))
+        # Prefer SOURCE over tests. The smallest file is often the test, and a
+        # run that edits the test instead of the code can make a failing suite
+        # pass without fixing anything -- the worst kind of false green.
+        def _rank(t: Tuple[int, str, Path]) -> Tuple[int, int, str]:
+            name = t[2].name.lower()
+            is_test = name.startswith("test_") or name.endswith("_test.py")
+            return (1 if is_test else 0, t[0], t[1])
+
+        found.sort(key=_rank)
         return [p for _, _, p in found[:max_files]]
 
     @staticmethod
@@ -460,10 +482,19 @@ def _is_text_file(path: Path) -> bool:
 
 def _safe_target(root: Path, rel: str) -> Path:
     """Resolve ``rel`` under ``root`` or raise _Unsafe (traversal, .git, abs)."""
-    cleaned = rel.strip().strip("`").strip()
+    cleaned = rel.strip().strip("`").strip().strip('"').strip("'")
     if cleaned.startswith(("a/", "b/")):
         cleaned = cleaned[2:]
+    # Normalise Windows-style separators. On POSIX a backslash is a legal
+    # filename character, so `".\\m.py"` from a model that expects Windows
+    # would create a file LITERALLY named `.\m.py` beside the real one and
+    # leave the intended file untouched -- measured 2026-11-30, the loop
+    # reported success while `m.py` had only been changed by a second block.
+    cleaned = cleaned.replace("\\", "/")
     rel_path = Path(cleaned)
+    # A leading "./" is noise, not a directory to create.
+    while str(rel_path).startswith("./"):
+        rel_path = Path(str(rel_path)[2:])
     if rel_path.is_absolute():
         raise _Unsafe(f"absolute path not allowed: {rel}")
     resolved = (root / rel_path).resolve()
