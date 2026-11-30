@@ -292,3 +292,53 @@ async def test_each_task_records_its_git_diff_as_evidence(repo: Path):
     assert "+print('hello')" in task["diff"]
     # The source repository is untouched: a worktree isolates the edit.
     assert not (repo / "added.py").exists()
+
+class TestTheProductionPathUsesTheLocalCoder:
+    """The disconnect this phase exists to fix.
+
+    Measured 2026-11-30: `_default_worker` resolved only `agent_cli_path`, which
+    returns the npx-cached Claude Code. That binary is reachable but not signed
+    in, so every task reported BLOCKED -- while LocalCoder, which demonstrably
+    generates real diffs, was never tried. A working code generator and a
+    dispatcher that refused to work, coexisting because nothing connected them.
+    """
+
+    def test_the_default_worker_finds_and_fixes_a_real_bug(self):
+        import asyncio, shutil, subprocess, tempfile
+        from pathlib import Path
+
+        import pytest
+
+        from jarvis.coding.agent_team import AgentTeam
+        from jarvis.tools.local_coder import LocalCoder
+
+        available, detail = LocalCoder().available()
+        if not available:
+            pytest.skip(f"no local model: {detail}")
+
+        project = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        (project / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+        subprocess.run(["git", "-C", str(project), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(project), "commit", "-qm", "base"], check=True)
+
+        # worker=None is the REAL path; nothing is injected.
+        report = asyncio.run(AgentTeam().run(project, [{
+            "id": "t1", "role": "backend",
+            "goal": "Fix the bug in calc.py: add() subtracts instead of adding.",
+            "depends_on": [], "writes": ["calc.py"],
+        }], worker=None, timeout=240))
+
+        task = report["tasks"][0]
+        assert task["state"] == "COMPLETED", (
+            f"the production path did not complete: {task.get('error')}")
+        assert task["files_changed"], "no file changed"
+
+        # The fix lands in the WORKTREE, not the project: isolation is the
+        # point, and the original must stay untouched. Reading the worktree is
+        # what proves the change is real; reading the project would prove only
+        # that isolation failed.
+        diff = task.get("diff") or ""
+        assert "a + b" in diff, f"the diff does not contain the fix:\n{diff}"
+        assert "a - b" in (project / "calc.py").read_text(), (
+            "the project directory was modified; isolation failed")

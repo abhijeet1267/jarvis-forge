@@ -145,6 +145,23 @@ async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: flo
     from ..tools import coding_agent as ca
     from ..tools.base import run_command
 
+    # TRY THE LOCAL MODEL FIRST.
+    #
+    # Measured 2026-11-30: this function resolved only `agent_cli_path`, which
+    # returns the npx-cached Claude Code. That binary is reachable but not
+    # signed in, so every task reported BLOCKED -- while LocalCoder, which
+    # demonstrably generates real diffs with the local mist-8b model, was never
+    # tried. A working code generator and a dispatcher that refused to work,
+    # coexisting because nothing connected them.
+    #
+    # A local adapter is also the right first choice on principle: it keeps
+    # project source on this machine, and the user's privacy settings do not
+    # have to be consulted to prefer it.
+    prompt_text = str(task.get("goal") or "").strip()
+    local_outcome = await _try_local_coder(prompt_text, worktree_path, timeout)
+    if local_outcome is not None:
+        return local_outcome
+
     cli = ca.agent_cli_path()
     if cli is None:
         return {"ok": False, "blocked": True,
@@ -178,6 +195,46 @@ async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: flo
     if errored or code != 0:
         return {"ok": False, "error": said or err or "The coding agent reported an error."}
     return {"ok": True, "message": said}
+
+
+async def _try_local_coder(prompt: str, worktree_path: str,
+                           timeout: float) -> Optional[Dict[str, Any]]:
+    """Run the task with the local model adapter, or None if it cannot run.
+
+    Returns a result dict when the local adapter is AVAILABLE -- including an
+    honest failure if it tried and could not apply a change. Returns None only
+    when the adapter is unavailable, so the caller can fall through to a CLI
+    agent. That distinction matters: "I could not run" and "I ran and failed"
+    are different, and collapsing them is how a blocked task gets mistaken for
+    a broken one.
+    """
+    try:
+        from ..tools.local_coder import LocalCoder
+    except Exception:  # noqa: BLE001
+        return None
+    coder = LocalCoder()
+    try:
+        available, _detail = coder.available()
+    except Exception:  # noqa: BLE001
+        return None
+    if not available:
+        return None
+
+    import asyncio as _asyncio
+    try:
+        outcome = await _asyncio.to_thread(
+            coder.plan_and_edit, prompt, worktree_path, max_files=3, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"the local coder raised: {type(exc).__name__}: {exc}"}
+
+    if outcome.get("ok"):
+        return {"ok": True, "message": outcome.get("summary") or "changed files",
+                "changed": outcome.get("changed") or [],
+                "diff": outcome.get("diff") or "",
+                "adapter": "local:" + str(outcome.get("model") or "unknown")}
+    return {"ok": False,
+            "error": outcome.get("error") or "the local coder could not apply a change",
+            "adapter": "local:" + str(outcome.get("model") or "unknown")}
 
 
 class AgentTeam:
