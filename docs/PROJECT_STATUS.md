@@ -9824,3 +9824,17 @@ production 8e8108a untouched (411/115, integrity ok).
 
 Campaign-2 tests together: 241 passed; live mission 1 passed (25s).
 Remaining work: `docs/REMAINING_WORK_LEDGER.md` (resume from there).
+
+---
+
+## Campaign 3 (2026-12-01): focused completion + corrections
+
+Base `9ea2253`. Corrections: immutable release storage (releases/<sha>/<digest>/);
+atomic binary artifact write (save_bytes, fixes text-placeholder defect); bundled
+candidate really produces a valid xlsx (runtime acceptance). 5 real workers added:
+V33 cross-process claim PROVEN safe (SQLite-arbitrated, 10W/10L); V34 NL goal ->
+validated task graph; V37 typed CSV/XLSX import + REAL formula-injection hole
+closed; V38 :1234 identified as LM Studio (not AI Studio) + capability registry;
+V36 authenticated /context/transform endpoint (Swift native wiring still TODO).
+137 campaign tests pass. Production 8e8108a untouched. Candidate 5214b1d
+CONDITIONAL GO, not installed. Remaining: docs/REMAINING_WORK_LEDGER.md.

@@ -3083,6 +3083,29 @@
         "interactive Canvas expansion",
         "install V33 candidate requires owner auth"
       ]
+    },
+    "V33-V38-campaign3": {
+      "title": "Campaign 3: corrections + NL planning, import+injection, LM Studio ID, xproc claim",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "docs/REMAINING_WORK_LEDGER.md",
+        "immutable releases/ + guard",
+        "atomic save_bytes",
+        "137 campaign tests pass",
+        "xproc claim 10W/10L SQLite-arbitrated",
+        "formula-injection closed",
+        ":1234 = LM Studio proven",
+        "/context/transform endpoint"
+      ],
+      "remaining": [
+        "native Swift Anywhere wiring",
+        "native GUI journeys owner session",
+        "live voice owner perms",
+        "prod-schema migration isolated copy",
+        "live authenticated ActionMesh owner credential",
+        "install needs owner auth"
+      ]
     }
   }
 }
