@@ -1,0 +1,78 @@
+# V34–V38 remaining-work ledger (resume from here)
+
+Machine-readable intent, human-readable table. Base: `5214b1d`. Update this file
+as tasks complete; do not restart the campaign. Legend: state ∈
+READY, RUNNING, WAITING_DEPENDENCY, WAITING_APPROVAL, BLOCKED_EXTERNAL,
+REVIEW_REQUIRED, FAILED, COMPLETED_UNVERIFIED, VERIFIED.
+
+## V33 — secure stable release
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V33-1 | 4-layer profile isolation (get_settings, ensure_dirs, Database, lifespan) | **VERIFIED** | native bundle refuses candidate+unset, allows production (R01 proof on 5214b1d) |
+| V33-2 | S7 prompt-injection mitigation | **PARTIAL** | nonce fence + data-not-instructions rule; genuine deeper gap → xfail(strict) |
+| V33-3 | Credential subprocess scrub (suffix-based) | **VERIFIED** | 10 passed; independent F1 fixed |
+| V33-4 | Companion health + pair routes + allowlist pin | **VERIFIED** | v33-defects 56 passed; port-in-use defect fixed |
+| V33-5 | Candidate build with latest fixes | **VERIFIED** | 5214b1d dmg 69d33535; packaged acceptance + R01 |
+| V33-6 | Native GUI acceptance (startup/briefing/Studio live) | **WAITING_APPROVAL** | needs owner GUI session; HTTP readiness verified |
+| V33-7 | Production-schema migration (R19) | **BLOCKED_EXTERNAL** | not authorized to touch production; needs isolated prod-schema copy |
+| V33-8 | Install candidate | **WAITING_APPROVAL** | owner must authorize digest 69d33535…c87a76 |
+
+## V34 — autonomous Developer OS
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V34-1 | Concurrent dispatcher (per-task worktrees, dep ordering) | **VERIFIED** | 3-worktree live mission, measured overlap 12.2s, dep edge honoured |
+| V34-2 | Real 3-worker model-backed mission + genuine repair | **VERIFIED** | spec 10/10 unchanged, sha256 before==after; repair of real dedup bug |
+| V34-3 | Native Developer Studio live UI | **BLOCKED_EXTERNAL** | needs owner GUI; SwiftUI views exist |
+| V34-4 | Patch-oriented edits (prefer minimal patches) | **READY** | LocalCoder writes full files + diffs; could prefer structured patches |
+| V34-5 | Provider adapters (Claude Code / Codex / etc.) | **PARTIAL** | coding_agent adapter exists; multi-provider discovery not extended |
+
+## V35 — JARVIS voice operator
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V35-1 | Voice actions do not bypass confirmation ("okay"≠consent) | **VERIFIED** | bug fixed, mutation-verified, 22+96 passed |
+| V35-2 | Reference resolution / no-guess | **VERIFIED** | resolves only verified same-session entities |
+| V35-3 | Live mic + Speech Recognition | **BLOCKED_EXTERNAL** | owner must grant Microphone+Speech; not done by automation |
+| V35-4 | Trusted computer-use operator (AXUI, verified effect) | **PARTIAL** | desktop tools exist, confirmation-gated; verified-effect loop not newly exercised |
+
+## V36 — AI Everywhere / contextual
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V36-1 | Clipboard untrusted + no silent collection | **VERIFIED** | grep-verified, 10 passed |
+| V36-2 | Contextual selection transforms (explain/summarize/...) | **VERIFIED** | jarvis/context/selected.py, permission-routed, 18 passed |
+| V36-3 | Global hotkey / floating panel live UI | **BLOCKED_EXTERNAL** | Swift AnywhereController exists; not driven headless |
+
+## V37 — generative + research workspace
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V37-1 | Real DOCX / PPTX | **VERIFIED** | reopened with docx/pptx, 6 passed |
+| V37-2 | Real XLSX + deterministic analysis | **VERIFIED** | openpyxl round-trip, exact stats, 11 passed; create_spreadsheet tool e2e |
+| V37-3 | Grounded research with verified citations | **VERIFIED** | re-reads cited line; insufficient-evidence honest; 10 passed |
+| V37-4 | Native Create Studio live (preview/edit/export) | **BLOCKED_EXTERNAL** | needs owner GUI session |
+| V37-5 | Interactive Canvas components | **PARTIAL** | declarative schema validates; new component set not expanded this round |
+
+## V38 — optional interoperability
+
+| ID | Task | State | Evidence / blocker |
+|---|---|---|---|
+| V38-1 | Versioned interop contract + graceful absence | **VERIFIED** | 30 passed |
+| V38-2 | LIVE AI Studio (local OpenAI-compatible) discovery + inference | **VERIFIED** | real mist-8b reply, 6 passed live |
+| V38-3 | LIVE ActionMesh discovery | **VERIFIED (unauth)** | live :57121 → REJECTED 401, not faked |
+| V38-4 | Live authenticated ActionMesh delegation + receipt | **BLOCKED_EXTERNAL** | needs owner-provided scoped ActionMesh credential |
+
+## Campaign-2 integration commit map
+`34fa54f` (openpyxl) → 056ce6e (XLSX) → fe04d91 (contextual) → 41cfa3d (live AI
+Studio) → ae8c0a1 (grounded research) → c81347c (planner routing) → 1e26d25 (live
+ActionMesh discovery) → e8f25c7 (3-worker mission) → 5214b1d (V33 defects) →
+1c7806e (candidate record).
+
+## How to resume
+1. `git rev-parse HEAD` should be ≥ 1c7806e; if not, this ledger's base moved — re-read.
+2. Pick the highest-priority `READY`/`WAITING_DEPENDENCY` task whose deps are met.
+3. For BLOCKED_EXTERNAL items, only proceed with explicit owner action (GUI session,
+   permission grant, scoped credential, install authorization).
+4. Do not re-verify VERIFIED items whose evidence still holds.

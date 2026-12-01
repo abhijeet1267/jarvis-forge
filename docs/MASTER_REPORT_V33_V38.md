@@ -130,3 +130,43 @@ note); pinned explicitly for the real mission. Not re-benchmarked this round.
   above; each is **PARTIAL** as a complete product (native GUI, XLSX, live
   interop, etc. outstanding). Not release candidates.
 - **V35**: see §V35; live voice BLOCKED_EXTERNAL.
+
+---
+
+# Accelerated completion campaign — 2026-12-01 (second pass)
+
+Base `34fa54f`; integrated HEAD `1c7806e`. Six more real workers plus lead work
+closed concrete implementation gaps (not verification repeats). See
+`docs/REMAINING_WORK_LEDGER.md` for per-task state and how to resume;
+`build/artifacts/v33v38b/LEDGER.md` for worker attribution.
+
+## What was actually implemented this pass
+
+| Track | New verified capability | Evidence |
+|---|---|---|
+| V37 | Real XLSX writer + deterministic data analysis + a `create_spreadsheet` tool wired end-to-end | openpyxl round-trip (numeric cells, chart), exact stats, 11 passed |
+| V37 | Grounded research answers with **verified** local citations; honest insufficient-evidence | re-reads cited line; 10 passed |
+| V36 | Permission-routed contextual selection transforms (explain/summarize/rewrite/translate/extract) | nonce-fenced untrusted selection, 18 passed |
+| V38 | **LIVE** AI Studio (local OpenAI-compatible) discovery + real inference | real mist-8b reply "The sky is blue.", 6 passed live; honest skip when down |
+| V38 | **LIVE** ActionMesh discovery → REJECTED 401 (never faked) | live :57121, 1 passed |
+| V34 | Real 3-worktree model-backed mission, measured overlap 12.2s, spec 10/10 unchanged, genuine repair | /tmp/w2/v34-mission/MISSION.md |
+| V33 | Companion/route/allowlist fixes + REAL port-in-use defect fixed | 56 passed |
+| V33/V37 | Planner routes report/documentation/spreadsheet to real generators (was not_understood) | 252 passed |
+
+## V33 candidate
+
+New frozen candidate supersedes the historical `4d165f4`: source `5214b1d`,
+dmg sha256 `69d33535a667fdb6333d198fe573249ea822a59103cfa3531dd29cc890c87a76`,
+contains the S7 nonce fence + F1 suffix credential scrub.
+`docs/V33_CANDIDATE_2026-12-01.md`. Packaged acceptance + R01 verified. **Not
+installed**; production 8e8108a untouched (411/115, integrity ok).
+
+## Honest status
+
+Substantial user-facing features were added and independently exercised this
+pass. Still BLOCKED_EXTERNAL / PARTIAL (unchanged or new): native GUI journeys
+(owner GUI session), live voice (owner perms), production-schema migration
+(isolated copy), live authenticated ActionMesh (owner scoped credential),
+interactive Canvas component expansion. V33 candidate: **CONDITIONAL GO**
+(all safety gates pass; R19 migration + R13/R14 GUI journeys PARTIAL). V34–V38
+advance from PARTIAL toward usable; none is a complete released product.
