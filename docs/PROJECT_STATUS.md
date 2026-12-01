@@ -9767,3 +9767,38 @@ probes). One low documented limitation (in-process claim RLock).
 Mic/Speech); O02/O03 Android hardware + SDK; R19 production-schema migration not
 re-run (not authorized to touch production) — exercise with owner auth before a
 production install if schema differs.
+
+---
+
+## Accelerated V33–V38 campaign (2026-12-01)
+
+Base `7f6d0e6`; integrated HEAD `01267c5`; version branches release/v33-stable +
+develop/v34..v38 all at HEAD. Production `8e8108a` untouched (411/115, ok);
+nothing installed or pushed. Master report: `docs/MASTER_REPORT_V33_V38.md`;
+ledger `build/artifacts/v33v38/LEDGER.md`.
+
+**Nine real workers** ran concurrently in explicit worktrees at base (6
+implementation: v33-sec, v33-reg, v34-team, v37-artifacts, v35-voice,
+v36-context, v38-interop; 2 independent reviews: rev-sec, rev-arch). Peak 8
+simultaneous + lead. All integrated; 121 passed + 1 xfailed on the campaign set.
+
+**Real bugs found and fixed this campaign:**
+- Voice: "okay"/"ok" were in AFFIRMATIVE, so a stray "okay" executed a parked
+  destructive confirmation — removed, mutation-verified (v35-voice).
+- Research-brief intent misrouted to desktop typing — fixed (v33-reg).
+- Credential scrub missed vendor-agnostic secrets (GITHUB_TOKEN/SECRET_KEY...) —
+  suffix-based rule now (F1, rev-sec found, fixed).
+- Four disagreeing candidate-record identities — reconciled + guarded (rev-arch
+  found HIGH, fixed).
+
+**Verified per track:** V33 native-launch isolation (6 passed, mutation),
+S7 structural mitigation (nonce fence, still honest xfail); V34 dispatcher
+genuinely concurrent (peak=2, mutation vs serialization); V35 voice actions do
+not bypass confirmation; V36 clipboard untrusted + no silent collection;
+V37 real openable DOCX/PPTX/canvas; V38 versioned interop contract with graceful
+absence + no blind retry.
+
+**Honest scope:** six *complete* versions are not claimed. Each track is a
+verified increment; native GUI journeys, XLSX/grounded-research, live interop and
+live voice remain PARTIAL/BLOCKED_EXTERNAL. V33 candidate (4d165f4, dmg
+1783bd81…a473) remains CONDITIONAL GO, uninstalled.

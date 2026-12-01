@@ -3041,6 +3041,27 @@
         "O02/O03 physical Android + SDK",
         "R19 production-schema migration re-run with owner auth before production install"
       ]
+    },
+    "V33-V38-accelerated": {
+      "title": "Accelerated V33-V38: 9 concurrent workers, integrated increments",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "docs/MASTER_REPORT_V33_V38.md",
+        "build/artifacts/v33v38/LEDGER.md",
+        "121 passed + 1 xfailed campaign suite",
+        "V34 concurrency measured peak=2",
+        "V35 'okay'-not-consent bug fixed",
+        "V38 interop contract present"
+      ],
+      "remaining": [
+        "native GUI acceptance (V33-V38)",
+        "XLSX+grounded-research (V37)",
+        "live ActionMesh/AI Studio (V38)",
+        "live voice (V35, owner perms)",
+        "typed Job/Mission status contract before V34/V36 integration",
+        "install V33 candidate requires owner auth"
+      ]
     }
   }
 }
