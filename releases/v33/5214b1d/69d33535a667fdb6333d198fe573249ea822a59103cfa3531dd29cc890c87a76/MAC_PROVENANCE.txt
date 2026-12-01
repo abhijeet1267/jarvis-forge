@@ -1,0 +1,3 @@
+version=0.2.0
+revision=5214b1d
+working_tree=clean
