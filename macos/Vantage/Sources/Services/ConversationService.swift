@@ -34,6 +34,53 @@ final class ConversationService: ObservableObject {
     /// that can answer it, and both of those are called by the person.
     @Published private(set) var pendingDesktopApproval: PendingDesktopApproval?
 
+    /// A parked plan is being resumed because the person approved it.
+    ///
+    /// The turn path already sets `isThinking`; what it cannot say is *why*.
+    /// This flag is the difference between a fresh plan being drawn and a plan
+    /// the person already saw being run, so the screen can report `executing`
+    /// rather than `planning`. It is set only around the resume, so a plain
+    /// `isThinking` turn never claims a plan is executing.
+    @Published private(set) var isExecutingApproval = false
+
+    /// The verdict the backend recorded for the mission the last turn belongs
+    /// to, when that turn produced one.
+    ///
+    /// `/command` answers with a mission *id* and no verdict — the record it
+    /// names is the thing that can say "verified", because the backend's own
+    /// Mission.verdict() reads the acceptance conditions. So the id is turned
+    /// into the record here, once, after the turn, and the verdict is kept.
+    ///
+    /// It is cleared at the start of every new turn and on a new conversation.
+    /// A verdict left standing would describe work the person has already
+    /// moved past. When the fetch fails, the value stays nil: the turn still
+    /// answered, and "the record could not be read" is not "the mission
+    /// failed".
+    @Published private(set) var lastMissionVerdict: String?
+
+    /// The state the same record carried (`completed`, `cancelled`, …).
+    ///
+    /// Kept beside the verdict rather than folded into it: a cancelled mission
+    /// can still carry a verdict computed from whatever conditions it had, and
+    /// "stopped" is the more specific thing to report.
+    @Published private(set) var lastMissionState: String?
+
+    /// The mission this conversation last produced.
+    ///
+    /// The verdict and state above say how it went; this says *which* mission,
+    /// which is what a link needs. Without it the app could report "verified"
+    /// and still have no way to open the mission that verified -- the person had
+    /// to go to Mission Control and find it by its title.
+    @Published private(set) var lastMissionID: String?
+
+    /// Which turn the latest mission read belongs to.
+    ///
+    /// Bumped at the start of every turn. A read issued for an older turn
+    /// compares against this before writing, so a slow response cannot land a
+    /// finished mission's verdict under a question that is still being
+    /// answered.
+    private var missionReadSerial = 0
+
     /// Whether the backend can answer conversationally at all.
     ///
     /// This is not decoration. With no provider configured, the backend falls
@@ -63,6 +110,19 @@ final class ConversationService: ObservableObject {
 
     private let api: APIClient
 
+    /// The key bound to the last `/command` submission that has not completed.
+    ///
+    /// A retry of *that* submission reuses this key, so the backend can tell
+    /// the retry from new work and refuse to run the side effect twice. It is
+    /// cleared on success and on a new conversation, and a new Send never
+    /// reuses it — see `CommandIdempotency.submission`.
+    private var pendingSubmission: CommandSubmission?
+
+    /// The conversation currently being read from the backend, if any. Guards
+    /// against two identical reads when a sidebar click and a search handoff
+    /// name the same conversation in the same moment.
+    private var loadingConversationID: String?
+
     /// How long a turn may take before it is called a timeout.
     ///
     /// The server's own budget for a conversation turn is 30 seconds, and the
@@ -81,8 +141,13 @@ final class ConversationService: ObservableObject {
     ///
     /// The person's own words are added to the transcript *before* the request
     /// goes out, so a slow or failing turn still shows what was asked.
+    ///
+    /// `source` travels to the backend, where it is the gate on one thing: only
+    /// a spoken turn may resolve a parked confirmation by saying "yes". Typed
+    /// chat stays `"native"` so a typed "yes" cannot fire an approval that was
+    /// never looked at.
     @discardableResult
-    func send(_ text: String) async -> ChatMessage? {
+    func send(_ text: String, source: String = "native") async -> ChatMessage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -95,12 +160,47 @@ final class ConversationService: ObservableObject {
         // result. A refusal is shown too, because "I won't do that" is an
         // answer the person needs to see.
         if let result = await MacControlCoordinator.shared.handleCommandCenter(trimmed) {
-            conversation.appendUser(trimmed)
-            conversation.append(result.message, role: .tool,
-                                meta: ChatMessage.MessageMeta(model: "mac-control"))
-            return conversation.messages.last
+            return recordLocalResult(text: trimmed, result: result)
         }
-        return await turn(trimmed, appendUserTurn: true)
+        return await turn(trimmed, appendUserTurn: true, source: source)
+    }
+
+    /// Record a Mac-control outcome as this conversation's turn.
+    ///
+    /// Factored out of `send` because the view now tries Mac control first (so a
+    /// Mac sentence is not sent to the streaming endpoint, which would plan it
+    /// as a tool turn and run it server-side). Two call sites doing this by
+    /// hand would eventually record the verdict differently.
+    @discardableResult
+    func recordLocalResult(text: String,
+                           result: MacActionResult) -> ChatMessage {
+        conversation.appendUser(text)
+        conversation.append(result.message, role: .tool,
+                            meta: ChatMessage.MessageMeta(model: "mac-control"))
+        // Mac control reports a typed verification status rather than a
+        // mission: a launch read back from the process table is
+        // `verified`, and one that went out but could not be observed is
+        // `unverified` — the same distinction the mission verdict draws,
+        // so it maps onto the same vocabulary instead of being flattened
+        // into "the tool message said something".
+        missionReadSerial += 1
+        lastMissionState = nil
+        switch result.status {
+        case .verified:
+            lastMissionVerdict = "verified"
+        case .unverified:
+            lastMissionVerdict = "unknown"
+        case .failed:
+            lastMissionVerdict = "failed"
+        case .cancelled:
+            lastMissionVerdict = nil
+            lastMissionState = "cancelled"
+        case .refused:
+            // A refusal is not a mission outcome: nothing ran and the
+            // person was told why. It stays an ordinary turn.
+            lastMissionVerdict = nil
+        }
+        return conversation.messages.last!
     }
 
     /// Re-send the last thing the person said.
@@ -117,6 +217,107 @@ final class ConversationService: ObservableObject {
         // Drop the failed answer so the retry does not duplicate the failure.
         conversation.removeLastIfError()
         await turn(lastPrompt, appendUserTurn: false)
+    }
+
+    // MARK: - Streaming a turn
+
+    /// Send a turn over `/command/stream` and grow the answer as it arrives.
+    ///
+    /// Why this exists next to `turn`: `/command/stream` plans first and only
+    /// streams a turn the planner classified as conversational, so a tool-backed
+    /// sentence still arrives as one authoritative `final` frame. Using it for
+    /// every send means the composer can show a real answer appearing while the
+    /// provider is still writing, and a battery reading still arrives whole —
+    /// because that is what the server actually does, not because the client
+    /// guessed.
+    ///
+    /// The `final` frame is the only thing persisted; deltas are display only.
+    /// If the stream breaks before `final`, the answer is marked failed rather
+    /// than left as a half sentence that looks complete.
+    @discardableResult
+    func sendStreaming(_ text: String, source: String = "stream") async -> ChatMessage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        conversation.appendUser(trimmed)
+        lastPrompt = trimmed
+        lastError = nil
+        missionReadSerial += 1
+        lastMissionVerdict = nil
+        lastMissionState = nil
+        isThinking = true
+        defer { isThinking = false }
+
+        let session = conversation.outgoingSessionID ?? ""
+        let query = "text=\(Self.percentEncode(trimmed))"
+            + "&device_id=laptop_main"
+            + "&session_id=\(Self.percentEncode(session))"
+            + "&source=\(Self.percentEncode(source))"
+
+        let streamedID = conversation.beginStreaming(meta: .init())
+        var sawFinal = false
+        var failure: String?
+
+        do {
+            try await api.streamEvents(path: "/command/stream?\(query)") { event in
+                switch event.event {
+                case "token":
+                    if let delta = event.data["text"] as? String, !delta.isEmpty {
+                        self.conversation.appendStreamDelta(delta, to: streamedID)
+                    }
+                case "done":
+                    // The server's authoritative reply. Replace, never append:
+                    // the final text already contains every delta.
+                    let reply = (event.data["reply"] as? String) ?? ""
+                    let model = (event.data["model_used"] as? String) ?? ""
+                    let duration = event.data["duration_ms"] as? Int
+                    let finalSession = event.data["session_id"] as? String
+                    self.conversation.adoptSession(finalSession)
+                    let meta = ChatMessage.MessageMeta(
+                        model: model,
+                        durationMS: duration,
+                        sessionID: finalSession ?? "")
+                    self.conversation.finishStream(reply, to: streamedID, meta: meta)
+                    sawFinal = true
+                case "error":
+                    failure = (event.data["detail"] as? String) ?? "the turn failed"
+                default:
+                    // "status" frames describe the pipeline; the transcript
+                    // does not show them because they are not the answer.
+                    break
+                }
+            }
+        } catch is CancellationError {
+            failure = "cancelled"
+        } catch {
+            failure = describe(error)
+        }
+
+        if let failure {
+            lastError = failure
+            // The partial turn is removed rather than left behind: half an
+            // answer with no marker is indistinguishable from a complete one.
+            conversation.finishStream("", to: streamedID, meta: .init())
+            conversation.appendError(failure == "cancelled"
+                                     ? "Cancelled." : failure)
+            return nil
+        }
+        if !sawFinal {
+            let reason = "The answer stream ended before it finished."
+            lastError = reason
+            conversation.finishStream("", to: streamedID, meta: .init())
+            conversation.appendError(reason)
+            return nil
+        }
+        return conversation.messages.last
+    }
+
+    /// Percent-encode a query value without the `+`-for-space behaviour that
+    /// `.urlQueryAllowed` permits, which a server reading a literal string would
+    /// take as part of the text.
+    static func percentEncode(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     // MARK: - Desktop missions
@@ -177,7 +378,19 @@ final class ConversationService: ObservableObject {
             let parked = Self.pendingSteps(of: current)
             return Self.parkedNotice(parked) + "\n" + Self.describeSteps(parked)
         }
+        recordMission(current)
         return Self.describe(current)
+    }
+
+    /// Record the mission the desktop path already holds.
+    ///
+    /// Unlike `/command`, `/missions/{id}/run` answers with the whole mission,
+    /// so no second read is needed: the verdict and state on this value are
+    /// the record's own.
+    private func recordMission(_ mission: APIModels.Mission) {
+        missionReadSerial += 1
+        lastMissionVerdict = mission.verdict
+        lastMissionState = mission.state
     }
 
     /// Say a plan is parked without overstating how far it got.
@@ -206,8 +419,15 @@ final class ConversationService: ObservableObject {
         guard let pending = pendingDesktopApproval else { return }
         pendingDesktopApproval = nil
         lastError = nil
+        // The resume produces a new mission outcome; the parked one is gone.
+        lastMissionVerdict = nil
+        lastMissionState = nil
         isThinking = true
-        defer { isThinking = false }
+        isExecutingApproval = true
+        defer {
+            isThinking = false
+            isExecutingApproval = false
+        }
 
         // The id can only come from what the person was shown. When the backend
         // did not record one, there is nothing to approve *with*, and guessing
@@ -234,6 +454,7 @@ final class ConversationService: ObservableObject {
                 role: .tool, meta: ChatMessage.MessageMeta(model: "desktop-mission"))
             return
         }
+        recordMission(resumed)
         conversation.append(Self.describe(resumed), role: .tool,
                             meta: ChatMessage.MessageMeta(model: "desktop-mission"))
     }
@@ -268,6 +489,34 @@ final class ConversationService: ObservableObject {
                 as: APIModels.Mission.self)
             conversation.append(
                 "Denied. Nothing was run.",
+                role: .tool, meta: ChatMessage.MessageMeta(model: "desktop-mission"))
+        } catch {
+            let reason = describe(error)
+            lastError = reason
+            conversation.appendError(reason)
+        }
+    }
+
+    /// Abandon the plan that is waiting, rather than approving or denying it.
+    ///
+    /// Deny decides the parked step; cancel ends the whole mission. They are
+    /// different acts, and the Voice Operator screen could only offer the
+    /// first, so a person who changed their mind about a multi-step desktop
+    /// plan had no way to say "stop" — the mission stayed open with a step
+    /// awaiting a decision. Cancelling is the backend's own verb
+    /// (`POST /missions/{id}/cancel`), so nothing here invents a state.
+    func cancelPendingDesktop() async {
+        guard let pending = pendingDesktopApproval else { return }
+        pendingDesktopApproval = nil
+        lastError = nil
+        isThinking = true
+        defer { isThinking = false }
+        do {
+            let _: APIModels.Mission = try await api.post(
+                "/missions/\(pending.missionId)/cancel",
+                as: APIModels.Mission.self)
+            conversation.append(
+                "Cancelled. The plan was abandoned and nothing more will run.",
                 role: .tool, meta: ChatMessage.MessageMeta(model: "desktop-mission"))
         } catch {
             let reason = describe(error)
@@ -372,12 +621,19 @@ final class ConversationService: ObservableObject {
     /// One network turn. `appendUserTurn` is false only for a retry, whose
     /// question is already in the transcript.
     @discardableResult
-    private func turn(_ trimmed: String, appendUserTurn: Bool) async -> ChatMessage? {
+    private func turn(_ trimmed: String, appendUserTurn: Bool,
+                      source: String = "native") async -> ChatMessage? {
         if appendUserTurn {
             conversation.appendUser(trimmed)
         }
         lastPrompt = trimmed
         lastError = nil
+        // The verdict describes the turn before this one. Clearing it here
+        // means a new question never sits under a finished mission's result,
+        // and bumping the serial invalidates any read still in flight.
+        missionReadSerial += 1
+        lastMissionVerdict = nil
+        lastMissionState = nil
         isThinking = true
         defer { isThinking = false }
 
@@ -397,8 +653,22 @@ final class ConversationService: ObservableObject {
         // series of unrelated questions.
         let request = APIModels.CommandRequest(
             text: trimmed,
-            sessionId: conversation.outgoingSessionID
+            sessionId: conversation.outgoingSessionID,
+            // The project the person selected app-wide. The backend resolves it
+            // against its own registry and ignores an id that is not open, so a
+            // stale selection cannot attribute work to a project that is gone.
+            workspaceId: AppNavigation.shared.selectedProjectID,
+            source: source
         )
+
+        // One key per logical submission. `send` is a new submission and always
+        // mints a new key; `retry` reuses the key of the submission it is
+        // retrying, so a request that may already have reached the backend is
+        // deduplicated there instead of running its side effect twice.
+        let submission = appendUserTurn
+            ? CommandIdempotency.newSubmission(trimmed)
+            : CommandIdempotency.retry(of: trimmed, pending: pendingSubmission)
+        pendingSubmission = submission
 
         do {
             let response: APIModels.CommandResponse = try await withTimeout(timeout) {
@@ -407,8 +677,13 @@ final class ConversationService: ObservableObject {
                 // model turn off mid-answer -- the backend's own chat budget is
                 // 30s, so anything above that is the provider being slow, which
                 // the timeout path below reports in words.
-                try await self.api.post("/command", body: request, timeout: self.timeout)
+                try await self.api.post("/command", body: request,
+                                        timeout: self.timeout,
+                                        idempotencyKey: submission.key)
             }
+            // This submission completed; a later retry or re-send is new work
+            // and must not reuse its key.
+            pendingSubmission = nil
             // Adopt the session the server used, so the next turn joins this
             // conversation. The server mints one when the request did not
             // carry a session, which is the first turn of a new conversation.
@@ -419,7 +694,12 @@ final class ConversationService: ObservableObject {
                 durationMS: response.duration_ms,
                 awaitingApproval: response.needs_confirmation == true,
                 blocked: response.decision == "BLOCK",
-                sessionID: response.session_id ?? ""
+                sessionID: response.session_id ?? "",
+                // What the turn actually ran. A risk number cannot answer "was
+                // this read-only": 57 LOW-risk tools mutate. Tool names can.
+                tools: Self.toolNames(in: response.actions),
+                maxActionRisk: Self.maxRisk(in: response.actions),
+                memory: response.memory_context
             )
             let answer = response.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
             var text = (answer?.isEmpty == false ? answer! : fallbackText(for: response))
@@ -432,12 +712,85 @@ final class ConversationService: ObservableObject {
                     + "is configured, so this is the closest reference I have.)"
             }
             conversation.appendAssistant(text, meta: meta)
+            // After the answer is on screen: the extra mission read must not
+            // sit between the person's Send and what the backend said.
+            recordMissionOutcome(of: response, serial: missionReadSerial)
             return conversation.messages.last
         } catch {
             let reason = describe(error)
             lastError = reason
             conversation.appendError(reason)
             return nil
+        }
+    }
+
+    /// The tool names a turn ran, in order.
+    static func toolNames(in actions: [AnyCodable]?) -> [String] {
+        (actions ?? []).compactMap { action in
+            guard let dict = action.value as? [String: Any],
+                  let name = dict["tool"] as? String, !name.isEmpty
+            else { return nil }
+            return name
+        }
+    }
+
+    /// The highest risk tier the turn's actions declared.
+    ///
+    /// Read from each action's own `output.risk`, which the tool reports — this
+    /// does not re-derive risk on the client. Tiers are the backend's:
+    /// READ 0, LOW 1, EXTERNAL 2, DESTRUCTIVE 3, PHYSICAL 4.
+    static func maxRisk(in actions: [AnyCodable]?) -> Int {
+        var highest = 0
+        for action in actions ?? [] {
+            guard let dict = action.value as? [String: Any] else { continue }
+            let output = dict["output"] as? [String: Any]
+            let raw = (output?["risk"] as? NSNumber)?.intValue
+                ?? (dict["risk"] as? NSNumber)?.intValue
+                ?? 0
+            highest = max(highest, raw)
+        }
+        return highest
+    }
+
+    /// Read the mission a `/command` response named and record its verdict.
+    ///
+    /// The reply is prose; the mission record is the structured answer. The id
+    /// is the only thing `/command` gives, so this is one extra read per turn
+    /// that produced a mission — issued after the answer is on screen, so it
+    /// never sits between the person's Send and what the backend said.
+    ///
+    /// `serial` is the turn this read belongs to. A read that completes after
+    /// the person has sent again is discarded: the newer turn already cleared
+    /// the verdict, and an older result landing on it would show a finished
+    /// mission's phase under a question that is still being answered.
+    ///
+    /// A read failure is not a turn failure: the answer already arrived, and
+    /// the record being unreachable says nothing about what the mission did.
+    /// Nothing is recorded then, which resolves to no terminal phase rather
+    /// than to a verdict nobody produced.
+    private func recordMissionOutcome(of response: APIModels.CommandResponse,
+                                      serial: Int) {
+        // The backend's own "I cannot say what happened" flag. It is more
+        // specific than any record: the mission may still read `running` from
+        // a process that is gone, and reporting that as work in progress is
+        // exactly the defect the flag exists to stop. It is known now, so it
+        // does not need the read.
+        if response.unknown == true {
+            lastMissionVerdict = "unknown"
+            lastMissionState = nil
+            return
+        }
+        guard let id = response.mission_id, !id.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Recorded before the read: the id is known from the response, and a
+            // failed `/missions/{id}` read must not lose it.
+            self.lastMissionID = id
+            guard let mission: APIModels.Mission = try? await self.api.get("/missions/\(id)")
+            else { return }
+            guard serial == self.missionReadSerial else { return }
+            self.lastMissionVerdict = mission.verdict
+            self.lastMissionState = mission.state
         }
     }
 
@@ -476,10 +829,68 @@ final class ConversationService: ObservableObject {
         conversation.startNewConversation()
         lastError = nil
         lastPrompt = ""
+        // A verdict belongs to the conversation it was produced in.
+        lastMissionVerdict = nil
+        lastMissionState = nil
+        // A submission left un-answered belongs to the old conversation. A
+        // later send with the same words is new work, not a retry of it.
+        pendingSubmission = nil
         // A plan parked in the old conversation belongs to it. Carrying it into
         // a fresh transcript would offer an approval with no visible plan above
         // it; the mission itself stays parked in Mission Control either way.
         pendingDesktopApproval = nil
+    }
+
+    // MARK: - Reopening a retained conversation
+
+    /// Load a conversation the backend already holds and continue it.
+    ///
+    /// This was the missing half of conversation history: the sidebar could
+    /// list retained conversations, but selecting one only set a variable
+    /// nothing read, so the transcript never changed and the next message
+    /// started a *new* conversation. The same session id is adopted here, which
+    /// is what makes the follow-up thread onto the old conversation.
+    ///
+    /// Failure is reported, not swallowed: if the conversation cannot be read,
+    /// the previous transcript is left alone and `lastError` says why. Clearing
+    /// it would look like the conversation was empty, which is a false
+    /// statement about retained history.
+    func openConversation(id: String) async {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // Already showing it. Two paths can ask for the same conversation (a
+        // sidebar selection and a search handoff), and a rapid double-click can
+        // fire twice; both would otherwise mean two identical reads and a
+        // transcript rebuilt under the reader.
+        guard conversation.sessionID != trimmed else { return }
+        // A read already in flight for this conversation is not started again.
+        guard loadingConversationID != trimmed else { return }
+        loadingConversationID = trimmed
+        isThinking = true
+        lastError = nil
+        defer {
+            isThinking = false
+            loadingConversationID = nil
+        }
+
+        do {
+            // The limit is generous because this is an explicit open, not a
+            // launch: the person asked for this conversation and expects to see
+            // it. The backend pages beyond this with `before`, which the
+            // transcript does not yet use.
+            let stored: Conversation.StoredConversation = try await api.get(
+                "/conversations/\(trimmed)?limit=500",
+                as: Conversation.StoredConversation.self)
+            conversation.restore(stored)
+            // A parked approval and an in-flight submission belong to whatever
+            // was open before, not to the conversation just opened.
+            pendingSubmission = nil
+            pendingDesktopApproval = nil
+            lastMissionVerdict = nil
+            lastMissionState = nil
+        } catch {
+            lastError = describe(error)
+        }
     }
 
     /// Add a turn that is not a chat reply — an attachment's result or an
@@ -535,8 +946,10 @@ final class ConversationService: ObservableObject {
         if let apiError = error as? APIError {
             switch apiError {
             case .unauthorized:
-                return "The backend rejected this app's credential. "
-                    + "Check that the API token exists at ~/.jarvis-forge/api_token."
+                // The hint built by APIClient names the token file actually in
+                // use (honoring JARVIS_HOME) and where that stops being the
+                // real problem, so it is shown rather than re-derived here.
+                return apiError.localizedDescription
             case .rateLimited:
                 return "The provider is rate-limiting. Wait a moment and try again."
             case .transport(let msg):
@@ -599,6 +1012,58 @@ final class ConversationService: ObservableObject {
 /// behind it is slow. The person reading the transcript needs to be pointed at
 /// the provider, not at the backend.
 struct TurnTimeout: Error {}
+
+/// One logical `/command` submission, and the key that identifies it.
+///
+/// The backend deduplicates on `Idempotency-Key` (see `jarvis/core/idempotency.py`):
+/// a repeat of the same key with the same content is answered from the first
+/// attempt's record instead of running again, and the same key with *different*
+/// content is a 409. That constrains the client to exactly one correct shape:
+///
+/// - a key is minted **once per user Send**, so a new submission is new work;
+/// - the key travels with the submission, so a retry of that same submission
+///   (a timeout, a dropped connection) reuses it and is deduplicated;
+/// - a *different* text never reuses a key — the backend would answer 409 for
+///   a stale id, which would be a user-visible error for no reason.
+///
+/// This lives here, as plain values, because it is the rule that decides
+/// whether a duplicate runs twice; the service calls these functions rather
+/// than restating them, and `IntegrationHarness/idempotency_key_check.swift`
+/// executes them without a GUI.
+struct CommandSubmission: Equatable {
+    /// The text this key was minted for. A retry of different text must not
+    /// reuse the key.
+    let text: String
+    /// The value sent as `Idempotency-Key`.
+    let key: String
+}
+
+enum CommandIdempotency {
+
+    /// A key for a submission the person has just made.
+    ///
+    /// A fresh UUID every time: two identical Sends are two submissions, and
+    /// it is the *retry* path — not this one — that must be deduplicated.
+    static func newSubmission(_ text: String,
+                              makeKey: () -> String = { UUID().uuidString }) -> CommandSubmission {
+        CommandSubmission(text: text, key: makeKey())
+    }
+
+    /// The submission to send when retrying `text`.
+    ///
+    /// Reuses `pending`'s key only when it belongs to the same text; otherwise
+    /// mints a new one. The mismatch case is real: `retry()` re-sends
+    /// `lastPrompt`, which `turn` overwrites on every send, so a stale pending
+    /// submission can only appear if that invariant is broken — and then a 409
+    /// from the backend would be a worse outcome than a fresh key.
+    static func retry(of text: String, pending: CommandSubmission?,
+                      makeKey: () -> String = { UUID().uuidString }) -> CommandSubmission {
+        if let pending, pending.text == text {
+            return pending
+        }
+        return newSubmission(text, makeKey: makeKey)
+    }
+}
 
 /// A desktop plan that is parked, waiting for the person to answer it.
 ///

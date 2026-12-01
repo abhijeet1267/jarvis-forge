@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -333,7 +334,67 @@ class AIProvider:
                    history: Sequence[Dict[str, str]] = (),
                    timeout: float = DEFAULT_TIMEOUT_S) -> ProviderReply:
         url, payload = self._chat_request(system, user, model, json_mode, history)
-        return await asyncio.to_thread(self._post, url, payload, timeout=timeout, model=model)
+        reply = await asyncio.to_thread(self._post, url, payload, timeout=timeout, model=model)
+        # Some OpenAI-compatible servers -- LM Studio among them -- implement a
+        # narrower `response_format` than OpenAI: they accept `json_schema` or
+        # `text` and reject `json_object` with a 400. Measured 2026-11-29 against
+        # LM Studio's /v1/chat/completions: "provider returned 400:
+        # 'response_format.type' must be 'json_schema' or 'text'".
+        #
+        # The instruction to answer in JSON is already in the system prompt, and
+        # `complete_json` parses defensively and returns None on anything that is
+        # not a JSON object -- so asking again without the parameter is safe and
+        # loses nothing but one round trip. The retry happens only for that
+        # specific rejection, never for an auth or model error.
+        if json_mode and not reply.ok and "response_format" in (reply.error or ""):
+            payload.pop("response_format", None)
+            reply = await asyncio.to_thread(self._post, url, payload,
+                                            timeout=timeout, model=model)
+        return reply
+
+    # -- incremental output -------------------------------------------------
+
+    def supports_streaming(self) -> bool:
+        """Whether this adapter can emit text as the provider produces it.
+
+        Kept a method rather than a class attribute so an adapter can answer
+        from its own configuration (a gateway that lacks SSE, say) without
+        lying about a vendor generally.
+        """
+        return False
+
+    def _stream_request(self, system: str, user: str, model: str,
+                        json_mode: bool,
+                        history: Sequence[Dict[str, str]]) -> tuple:
+        """`(url, payload)` for a streaming turn. Reuses `_chat_request`.
+
+        Streaming is the same request with ``stream`` set, so building it
+        anywhere else would be a second place for the payload to drift from
+        the non-streaming path.
+        """
+        url, payload = self._chat_request(system, user, model, json_mode, history)
+        merged = dict(payload)
+        merged["stream"] = True
+        return url, merged
+
+    async def stream_chat(self, system: str, user: str, *, model: str,
+                          json_mode: bool = False,
+                          history: Sequence[Dict[str, str]] = (),
+                          timeout: float = DEFAULT_TIMEOUT_S):
+        """Yield text increments as the provider produces them.
+
+        An async generator over ``str``. Raises :class:`ProviderFailed` with the
+        vendor's own message on an error frame, so a caller can distinguish "the
+        provider refused" from "the network dropped".
+
+        Cancellation: the caller cancels the task awaiting this generator; the
+        ``finally`` closes the response so the socket is released rather than
+        left to the garbage collector. It cannot stop remote computation — a
+        provider that has already generated tokens has already spent them — and
+        callers must not claim otherwise.
+        """
+        raise ProviderFailed(self.name or "provider",
+                             "this provider does not support streaming")
 
     async def embed(self, texts: List[str], *, model: str,
                     timeout: float = DEFAULT_TIMEOUT_S) -> ProviderReply:
@@ -497,12 +558,158 @@ class OpenAIProvider(AIProvider):
         if not choices:
             return ProviderReply(False, self.name, model, error="provider returned no choices",
                                  notes={"category": "empty_response", **upstream})
-        text = str(((choices[0].get("message") or {}).get("content")) or "")
+        message = choices[0].get("message") or {}
+        text = str(message.get("content") or "")
+        # A whitespace-only `content` is not an answer. Some gateways emit a bare
+        # newline or spaces when the model spent its whole budget in the
+        # reasoning channel, and treating "  " as non-empty let that reach the
+        # transcript as a blank message.
+        if not text.strip():
+            # Reasoning models (gpt-oss, deepseek-r1, qwen-thinking and the
+            # compatible gateways in front of them) put their output in a
+            # sibling `reasoning` / `reasoning_content` field and leave `content`
+            # empty. Measured 2026-11-26 on the configured gateway: a 200 with
+            # `content: ""` and `reasoning: "The user says …"`. Treating that as
+            # "provider returned an empty answer" reported a working model as
+            # broken, and every such turn fell back to the rule router.
+            #
+            # The fallback is deliberate and narrow: `content` is always
+            # preferred, because it is the answer; reasoning text is a different
+            # thing and is only used when there is nothing else. The reply is
+            # flagged as reasoning-derived so a surface can label it instead of
+            # presenting private deliberation as a finished answer.
+            for key in ("reasoning", "reasoning_content"):
+                candidate = str(message.get(key) or "").strip()
+                if candidate:
+                    return ProviderReply(
+                        True, self.name, model, text=candidate,
+                        notes={"usage": data.get("usage") or {},
+                               "reasoning_only": True, **upstream})
         if not text:
             return ProviderReply(False, self.name, model, error="provider returned an empty answer",
                                  notes={"category": "empty_response", **upstream})
         return ProviderReply(True, self.name, model, text=text,
                              notes={"usage": data.get("usage") or {}, **upstream})
+
+    # -- incremental output (OpenAI-compatible SSE) -------------------------
+
+    def supports_streaming(self) -> bool:
+        """OpenAI-compatible endpoints speak SSE when `stream: true` is set.
+
+        Verified against the configured gateway on 2026-11-26: 15 deltas arrived
+        between 0.64 s and 0.67 s, before completion. Adapters that share this
+        wire shape inherit the capability; anything else keeps the base
+        `False` and falls back to a single completion.
+        """
+        return True
+
+    async def stream_chat(self, system: str, user: str, *, model: str,
+                          json_mode: bool = False,
+                          history: Sequence[Dict[str, str]] = (),
+                          timeout: float = DEFAULT_TIMEOUT_S):
+        """Yield text deltas from an OpenAI-compatible streaming response.
+
+        Runs the blocking socket read on a worker thread and hands deltas back
+        through a queue, so the event loop stays free and the caller can cancel.
+
+        What this deliberately does *not* do:
+        * it does not emit `reasoning` / `reasoning_content` as answer text. Those
+          are the model's deliberation, and streaming them would put private
+          chain-of-thought into the transcript. If a provider sends only
+          reasoning and no `content`, the caller receives nothing and falls back
+          to the non-streaming path, which handles the reasoning-only case.
+        * it does not treat a `finish_reason` or `[DONE]` as text.
+        * it does not fabricate deltas: an empty `delta.content` is skipped, not
+          yielded as "".
+        """
+        if not self.configured():
+            raise ProviderFailed(self.name or "provider", "no model endpoint is configured")
+        url, payload = self._stream_request(system, user, model, json_mode, history)
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream",
+                     **self.headers()},
+            method="POST")
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        stop = threading.Event()
+        # A sentinel is needed because `None` is a legitimate "nothing here".
+        done = object()
+
+        def pump() -> None:
+            """Read the SSE body on a thread and post deltas to the loop."""
+            try:
+                # `_egress_refusal` is enforced inside `urlopen`'s caller path by
+                # the same rule the non-streaming read uses; assert it here too so
+                # a streaming turn cannot reach a destination a normal turn refuses.
+                #
+                # The deadline is enforced the same way (`remaining_budget`): a
+                # stream is one model turn, so it lives inside the same
+                # sentence-level budget as any other read. A stream that
+                # outlived the budget would be the one unbounded wait in the
+                # codebase — which `test_phase34`'s ratchet caught.
+                from ..net import DeadlineExceeded, _egress_refusal, remaining_budget
+                refusal = _egress_refusal(request)
+                if refusal is not None:
+                    loop.call_soon_threadsafe(queue.put_nowait, refusal)
+                    return
+                allowed = min(float(timeout), remaining_budget())
+                if allowed <= 0:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait,
+                        DeadlineExceeded(float(timeout), "the sentence's network budget "
+                                         "was already spent before the stream started"))
+                    return
+                with urllib.request.urlopen(  # noqa: S310 - scheme vetted by _egress_refusal
+                        request, timeout=allowed) as response:
+                    for raw_line in response:
+                        if stop.is_set():
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        chunk = line[len("data:"):].strip()
+                        if chunk == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(chunk)
+                        except ValueError:
+                            continue
+                        if isinstance(data, dict) and data.get("error"):
+                            err = data.get("error")
+                            message = (err.get("message") if isinstance(err, dict) else str(err)) or "error"
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait,
+                                ProviderFailed(self.name or "provider", _redact(message, self.api_key)))
+                            return
+                        choices = data.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = (choices[0].get("delta") or {})
+                        piece = delta.get("content")
+                        if isinstance(piece, str) and piece:
+                            loop.call_soon_threadsafe(queue.put_nowait, piece)
+            except BaseException as exc:  # surfaced to the consumer, never swallowed
+                loop.call_soon_threadsafe(queue.put_nowait, exc)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, done)
+
+        thread = threading.Thread(target=pump, name=f"stream-{self.name}", daemon=True)
+        thread.start()
+        try:
+            while True:
+                item = await queue.get()
+                if item is done:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            # Ask the reader to stop and release the socket. This ends *our* read;
+            # it cannot stop the provider's generation, and a caller must not
+            # report that it did.
+            stop.set()
 
     def verify_connection(self, *, timeout: float = 5.0, model: str = "") -> ProviderReply:
         """Prove a real chat completion works, same path the assistant uses.

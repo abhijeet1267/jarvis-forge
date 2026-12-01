@@ -17,7 +17,8 @@ SOURCES=$(find "$APP/Sources" -name '*.swift' ! -name 'VantageApp.swift' | sort)
 FAIL=0
 
 compile() { # <main.swift> <out>
-  swiftc -O -o "$2" $(printf '%s\n' "$SOURCES") "$1" 2>&1 | grep "error:" && return 1
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftc_dependencies.sh"
+  swiftc -O -o "$2" $(printf '%s\n' "$SOURCES") "$1" $SWIFTC_DEPENDENCY_FLAGS 2>&1 | grep "error:" && return 1
   return 0
 }
 

@@ -29,4 +29,5 @@ fi
 # Word-splitting is intended: these are individual paths, one per word after
 # the newline split, and none contains a space in this tree.
 # shellcheck disable=SC2086
-swiftc -O -o "$OUT" $SOURCES "$MAIN"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftc_dependencies.sh"
+swiftc -O -o "$OUT" $SOURCES "$MAIN" $SWIFTC_DEPENDENCY_FLAGS

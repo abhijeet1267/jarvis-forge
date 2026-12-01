@@ -56,6 +56,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # `run.py` below was invoked as `.venv/bin/python`, but `.venv` is
+      # gitignored and nothing in this workflow created it -- so the spawn failed
+      # with 127, the 60s poll timed out, and the job failed before pytest ever
+      # ran. The step looked like a backend defect and was purely a missing
+      # premise. Create the venv and install into the same one the step uses.
+      - name: Create the virtualenv the backend step expects
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+
       # The voice tests' premise is "a capture backend is installed and macOS
       # consent varies". A bare runner has no ffmpeg, so the honest state there is
       # no_backend -- which is a different scenario, not a passing one. Install the
@@ -81,11 +92,21 @@ jobs:
       # point of those files is that they check what the server actually sends.
       - name: Start the backend the wire-contract tests pin
         run: |
+          # The readiness probe must ask an endpoint that answers *without* a
+          # credential. The previous version probed `/health`, which is guarded by
+          # `Protected = Depends(require_auth)` (`jarvis/api/app.py`) and therefore
+          # answers 401 to a tokenless request; `curl -sf` treats 401 as failure, so
+          # the 60s loop could never succeed and the job failed here, before pytest
+          # ever ran. The backend had started fine -- the probe asked an
+          # authenticated question. `/health/identity` is the deliberately
+          # unauthenticated liveness endpoint (`@app.get("/health/identity")`), which
+          # proves exactly what this step exists to prove: the server bound and is
+          # serving. (Verified locally with TestClient: `/health` -> 401,
+          # `/health/identity` -> 200.)
           .venv/bin/python run.py > "$RUNNER_TEMP/backend.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/backend.pid"
           for i in $(seq 1 60); do
-            if curl -sf -o /dev/null "http://127.0.0.1:8765/health" \
-               -H "X-JARVIS-Token: $(cat "$HOME/.jarvis-forge/api_token" 2>/dev/null)"; then
+            if curl -sf -o /dev/null "http://127.0.0.1:8765/health/identity"; then
               echo "backend is answering"; exit 0
             fi
             sleep 1

@@ -10,17 +10,27 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vantage.companion.data.api.DeviceInfo
+import com.vantage.companion.data.api.DeviceMessage
 import com.vantage.companion.ui.components.*
 import com.vantage.companion.ui.theme.*
 
 @Composable
 fun DevicesScreen(viewModel: DevicesViewModel) {
     val state by viewModel.state.collectAsState()
+
+    // Opening this screen is the trigger for collecting Mac-to-phone messages.
+    // There is no background service: the queue is drained while the screen is
+    // up, and not otherwise.
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        viewModel.collectMessages(context.applicationContext)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (state.error != null) {
@@ -48,6 +58,35 @@ fun DevicesScreen(viewModel: DevicesViewModel) {
             contentPadding = PaddingValues(Space.screen),
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
+            // Messages the Mac queued for this phone. Rendered above pairing
+            // because they are the reason a person opens this screen after
+            // being told something was sent. "Delivered" and "Seen" are shown
+            // as separate states: having the text is not having read it.
+            //
+            // The channel summary carries the backend's own counts. Collecting
+            // only returns undelivered items, so the cards below cannot list an
+            // item delivered earlier; the summary is what keeps the screen from
+            // showing fewer messages than the channel says exist.
+            if (state.hasCollected) {
+                item {
+                    ChannelSummary(
+                        counts = state.counts,
+                        shown = state.messages.size,
+                        onResync = { viewModel.resyncUndeliveredMessages(context.applicationContext) },
+                    )
+                }
+            }
+
+            if (state.messages.isNotEmpty()) {
+                items(state.messages, key = { it.messageId }) { message ->
+                    MacMessageCard(
+                        message = message,
+                        acknowledging = message.messageId in state.acknowledgingIds,
+                        onAcknowledge = { viewModel.acknowledgeMessage(message.messageId) },
+                    )
+                }
+            }
+
             // Pairing request: the one action this screen performs.
             item {
                 Button(
@@ -181,6 +220,102 @@ fun DeviceCard(device: DeviceInfo) {
                     color = Muted,
                     fontSize = 10.sp,
                 )
+            }
+        }
+    }
+}
+/**
+ * What the channel says it holds, in the backend's own numbers.
+ *
+ * Collect returns only undelivered items, so an item delivered earlier and not
+ * yet marked seen is absent from the cards while the backend still counts it.
+ * This line is the honest reconciliation: the counts are the server's, and when
+ * the list is shorter than [shown] says it can be, the person is offered a way
+ * to ask for those items again rather than being left with a contradiction.
+ */
+@Composable
+private fun ChannelSummary(
+    counts: OutboxCounts,
+    shown: Int,
+    onResync: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!counts.known) {
+            // No status in the answer: an older or degraded backend. Say that
+            // rather than printing zeros, which would claim an empty channel.
+            Text("This Mac does not report message counts",
+                 color = Muted, fontSize = 11.sp)
+            return@Row
+        }
+        Text(
+            "${counts.queued} waiting · ${counts.deliveredUnacknowledged} not yet seen · " +
+                "${counts.acknowledged} seen",
+            color = Muted,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (counts.deliveredUnacknowledged > shown) {
+            TextButton(onClick = onResync) {
+                Text(
+                    "Show ${(counts.deliveredUnacknowledged - shown)} more",
+                    color = Accent,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One message the Mac sent to this phone.
+ *
+ * The two states are rendered differently on purpose. A message that was
+ * collected but not displayed reads "Delivered -- not yet shown"; only after the
+ * person taps Mark seen does it read "Seen". Presenting collection as reading
+ * would be exactly the kind of claim this project keeps having to retract.
+ */
+@Composable
+private fun MacMessageCard(
+    message: DeviceMessage,
+    acknowledging: Boolean,
+    onAcknowledge: () -> Unit,
+) {
+    val kindLabel = when (message.kind) {
+        "notification" -> "Notification"
+        "mission_result" -> "Mission result"
+        else -> "Note"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(Space.s),
+    ) {
+        Column(Modifier.padding(Space.m)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(kindLabel, color = Accent, fontSize = 12.sp,
+                     fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (message.acknowledged) "Seen"
+                    else "Delivered -- not yet shown",
+                    color = if (message.acknowledged) Ok else Muted,
+                    fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.height(Space.xs))
+            Text(message.body, color = Ink, fontSize = 14.sp)
+            if (!message.acknowledged) {
+                Spacer(Modifier.height(Space.s))
+                TextButton(onClick = onAcknowledge, enabled = !acknowledging) {
+                    Text(
+                        if (acknowledging) "Marking…" else "Mark seen",
+                        color = if (acknowledging) Muted else Accent,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
     }

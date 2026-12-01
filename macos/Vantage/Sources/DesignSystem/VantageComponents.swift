@@ -17,19 +17,44 @@ struct PageHeader<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
+        // `layoutPriority` is what keeps the title and subtitle readable when
+        // the actions cluster is wide. Without it the HStack divided the row by
+        // ideal widths: on the Command Center the title broke onto two lines,
+        // the subtitle became a 3-word column and the provider pill rendered
+        // one character per line — measured from a window capture at 900 pt
+        // wide, the app's own minimum.
         HStack(alignment: .firstTextBaseline, spacing: V.Space.l) {
             VStack(alignment: .leading, spacing: V.Space.xs) {
-                Text(title).font(V.Font.pageTitle).foregroundStyle(V.text)
+                Text(title)
+                    .font(V.Font.pageTitle)
+                    .foregroundStyle(V.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(V.Font.body)
                         .foregroundStyle(V.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(3)
                 }
             }
+            .layoutPriority(1)
+
             Spacer(minLength: V.Space.l)
+
+            // Natural size, and never narrower than the content needs. Giving
+            // the actions `.fixedSize(horizontal:)` was what let the row grow
+            // past the window; letting them compress instead broke a provider
+            // name mid-word ("openai_com / patible"). Neither is acceptable, so
+            // the actions keep their ideal width and the *title block* yields:
+            // it already carries the lower `layoutPriority`, and the whole row
+            // is wrapped in a clipping container below so an over-full row
+            // truncates the subtitle rather than drawing outside the window.
             actions()
+                .layoutPriority(2)
+                .fixedSize()
         }
+        .clipped()
     }
 }
 
@@ -80,11 +105,16 @@ struct Card<Content: View>: View {
                 RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
                     .strokeBorder(outline, lineWidth: 1)
             )
+            // Aurora cards rest on the page by a hairline silver border plus one
+            // very shallow shadow. The earlier build had no shadow at all, which
+            // made a white card on porcelain read as flat; more than this would
+            // turn eight cards into a stack of floating panels.
+            .shadow(color: V.Shadow.card, radius: 3, x: 0, y: 1)
     }
 
     private var background: Color {
         switch tone {
-        case .plain: return V.surface
+        case .plain: return V.elevated
         case .ivory: return V.surfaceAlt
         case .gold: return V.goldSoft
         case .accent: return V.accentSoft
@@ -96,9 +126,9 @@ struct Card<Content: View>: View {
     private var outline: Color {
         switch tone {
         case .gold: return V.goldBorder
-        case .accent: return V.accent.opacity(0.25)
-        case .danger: return V.danger.opacity(0.25)
-        case .warning: return V.warning.opacity(0.25)
+        case .accent: return V.accent.opacity(0.3)
+        case .danger: return V.danger.opacity(0.28)
+        case .warning: return V.warning.opacity(0.28)
         case .plain, .ivory: return V.border
         }
     }
@@ -135,8 +165,12 @@ enum StatusKind {
 
     var colour: Color {
         switch self {
-        case .connected: return V.accent
-        case .pending: return V.gold
+        // "Connected" is a live link — jade, not the brand gold. Gold means
+        // "emphasis", and a status dot that shares the brand accent cannot be
+        // read as state. The word sits beside it, so colour is never the only
+        // signal.
+        case .connected: return V.jade
+        case .pending: return V.azure
         case .setup: return V.textTertiary
         case .error: return V.danger
         case .idle: return V.textTertiary
@@ -165,8 +199,12 @@ struct StatusPill: View {
         HStack(spacing: V.Space.xs) {
             Image(systemName: kind.symbol)
                 .font(.system(size: 10, weight: .semibold))
-            Text(text).font(V.Font.caption.weight(.medium))
+            // A status chip is a label, not prose: measured, it broke
+            // "openai_compatible" across two lines mid-word when the header
+            // ran short of width. One line, never wrapped.
+            Text(text).font(V.Font.caption.weight(.medium)).lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(kind.colour)
         .padding(.horizontal, V.Space.s)
         .padding(.vertical, 3)
@@ -183,7 +221,9 @@ struct Notice: View {
         var colour: Color {
             switch self {
             case .info: return V.textSecondary
-            case .success: return V.accent
+            // Success is verified execution — emerald. It must not be the gold
+            // accent, or a completed action reads as brand decoration.
+            case .success: return V.emerald
             case .warning: return V.warning
             case .error: return V.danger
             }
@@ -361,26 +401,44 @@ struct VPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(V.Font.label)
-            // Disabled reads as disabled, not as a dimmed call to action: an
-            // emerald fill at 40% still reads "press me" while the button does
-            // nothing. A neutral fill with secondary text states the same thing
-            // without inviting the press.
-            .foregroundStyle(enabled ? Color.white : V.textSecondary)
+            // Disabled reads as disabled, not as a dimmed call to action: a
+            // gold fill at 40% still reads "press me" while the button does
+            // nothing.
+            .foregroundStyle(enabled ? primaryText(on: tint) : V.textSecondary)
             .padding(.horizontal, V.Space.l)
             .padding(.vertical, 7)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(
-                RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
                     .fill(enabled
                           ? (configuration.isPressed ? tint.opacity(0.85) : tint)
                           : V.surfaceAlt)
                     .overlay(
-                        RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
                             .strokeBorder(enabled ? Color.clear : V.border, lineWidth: 1))
             )
-            .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
             .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.985 : 1)
-            .animation(V.motionAllowed ? V.quick : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.press : nil, value: configuration.isPressed)
+    }
+
+    /// White-on-classic-gold is 3.9:1 — fine for a 13 pt semibold button, but it
+    /// fails for the *light* golds. A deep tint (pale gold, champagne) therefore
+    /// gets graphite text instead, chosen from the colour's own luminance rather
+    /// than guessed per call site.
+    private func primaryText(on tint: Color) -> Color {
+        let resolved = NSColor(Color(nsColor: tintColour(tint))).usingColorSpace(.sRGB)
+        guard let resolved, resolved.alphaComponent > 0.5 else { return .white }
+        let luminance = 0.2126 * resolved.redComponent
+                      + 0.7152 * resolved.greenComponent
+                      + 0.0722 * resolved.blueComponent
+        return luminance > 0.62 ? V.text : .white
+    }
+
+    private func tintColour(_ tint: Color) -> NSColor {
+        // The only tints used by this style are theme tokens; resolving through
+        // NSColor lets light/dark dynamic values be honoured.
+        NSColor(tint)
     }
 }
 

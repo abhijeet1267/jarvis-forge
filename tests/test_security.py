@@ -284,7 +284,15 @@ def pristine_chain(core):
     """
     db = core.audit.db
     rows = db.query("SELECT rowid, * FROM action_logs ORDER BY rowid")
-    cols = list(rows[0].keys()) if rows else []
+    # `rowid` is deliberately excluded from the restore. It is SQLite's own
+    # insertion counter, not part of the ledger: the chain is walked by
+    # (created_at, rowid), and re-inserting a stored rowid collides with the
+    # one SQLite already assigned to any row written while the table was empty.
+    # That collision raised "UNIQUE constraint failed: action_logs.rowid"
+    # INSIDE the fixture's teardown, leaving the table half-restored and the
+    # chain unverifiable for every later test in the session -- which is how
+    # test_phase27's chain assertion came to fail in full runs and pass alone.
+    cols = [c for c in (list(rows[0].keys()) if rows else []) if c != "rowid"]
     snapshot = [tuple(r[c] for c in cols) for r in rows]
 
     yield
@@ -292,9 +300,21 @@ def pristine_chain(core):
     if cols:
         placeholders = ", ".join("?" * len(cols))
         statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+        # Restore the table to exactly the snapshot taken before the test. Any
+        # row written *during* the test is discarded -- that is the fixture's
+        # contract ("restore byte-for-byte").
         db.execute("DELETE FROM action_logs")
         for row in snapshot:
             db.execute(statement, row)
+        # Re-seal, because discarding rows leaves the chain inconsistent:
+        # records written later in the run were linked to predecessors that no
+        # longer exist, so verify_chain() reports a previous-hash mismatch for a
+        # record nobody tampered with. Measured in a full run: phase27's chain
+        # assertion failed at a position whose surrounding rows were all
+        # ordinary successes. Sealing rewrites prev/record hashes over exactly
+        # the rows that remain, which is what "put it back as it was" means for
+        # a hash chain.
+        core.audit.seal_chain(force=True)
 
 
 def test_audit_chain_detects_tampering(core, pristine_chain) -> None:
@@ -347,6 +367,46 @@ def test_unhashed_legacy_records_are_reported_not_silently_passed(
         "UPDATE action_logs SET result = 'forged' WHERE log_id = 'LEGACY-TEST'"
     )
     assert core.audit.verify_chain()["ok"] is False
+
+
+def test_a_coarser_timestamp_does_not_reorder_the_chain(core, pristine_chain) -> None:
+    """Timestamps are TEXT, and two spellings of one instant sort differently.
+
+    record() writes microsecond ISO (`...:10.823084+00:00`). A caller that
+    stamps its own row often writes second precision (`...:10+00:00`). In ASCII
+    '.' sorts below '+', so the coarser row used to order BEFORE the finer row
+    that followed it -- and because last_hash() and verify_chain() both ordered
+    by created_at, the chain linked to the wrong predecessor and reported a
+    previous-hash mismatch for a perfectly well-formed ledger.
+
+    The chain is an append log, so append order (rowid) is the truth. This pins
+    that a coarser-precision row inserted in sequence does not break it.
+    """
+    core.audit.record(intent="before-coarse", tool="get_time", result="success")
+    # A row stamped to the second, inserted the way an external writer would.
+    core.audit.db.execute(
+        "INSERT INTO action_logs (log_id, intent, tool, result, detail, created_at) "
+        "VALUES ('COARSE-TEST', 'coarse', 'get_time', 'success', '{}', "
+        "'2026-11-20T02:00:00+00:00')"
+    )
+    core.audit.record(intent="after-coarse", tool="get_time", result="success")
+
+    # The coarse row has no hash, so it IS reported -- that is correct. What must
+    # not happen is the well-formed rows being reported as REORDERED because of a
+    # string comparison. Checked before sealing: sealing rewrites every hash in
+    # whatever order it walks, which would hide the very defect under test.
+    result = core.audit.verify_chain()
+    details = result.get("break_details") or []
+    assert any("no hash" in d.get("reason", "") for d in details), (
+        f"the unhashed coarse row was not reported at all: {result}")
+    reordered = [d for d in details if "reordered" in d.get("reason", "")]
+    assert not reordered, (
+        "a coarser timestamp made well-formed rows look reordered; the chain is "
+        f"ordering by text, not by append order: {reordered}")
+
+    # And sealing still produces a chain the verifier accepts.
+    assert core.audit.seal_chain() >= 1
+    assert core.audit.verify_chain()["ok"] is True
 
 
 def test_seal_chain_is_idempotent(core) -> None:
@@ -438,3 +498,67 @@ def test_memory_search_prefers_distinctive_terms(core) -> None:
     hits = core.memory.search("gearbox endurance")
     assert hits
     assert "gearbox" in hits[0].content
+
+
+def test_the_restore_fixture_cannot_leave_the_chain_unverifiable(core) -> None:
+    """The restore must not raise when a row was written while the table was empty.
+
+    ``pristine_chain`` snapshots, empties, and reinserts. It used to reinsert
+    ``rowid`` as well, which is SQLite's insertion counter rather than part of
+    the ledger. If anything wrote a record between the DELETE and the reinsert --
+    a concurrent test, or a fixture that itself records -- SQLite had already
+    assigned that rowid to the newcomer, and the reinsert raised
+    "UNIQUE constraint failed: action_logs.rowid" INSIDE teardown. Teardown
+    errors are reported against the *next* test that touches the shared state,
+    and the table was left half-restored: that is how test_phase27's chain
+    assertion came to fail only in full runs.
+
+    The assertion here is narrow on purpose. A record written into an empty table
+    genuinely chains from genesis, so restoring older rows *after* it cannot
+    produce a valid chain -- that is the ledger being honest about history, not a
+    bug. What must not happen is the restore raising and leaving the table in a
+    partial state. So this asserts the restore completes, and that the rows it
+    restored are all present and individually well-formed.
+    """
+    db = core.audit.db
+    rows = db.query("SELECT rowid, * FROM action_logs ORDER BY rowid")
+    cols = [c for c in (list(rows[0].keys()) if rows else []) if c != "rowid"]
+    snapshot = [tuple(r[c] for c in cols) for r in rows]
+
+    db.execute("DELETE FROM action_logs")
+    # The interleaving: a record lands while the table is empty.
+    core.audit.record(intent="written-in-the-gap", tool="get_time", result="success")
+
+    placeholders = ", ".join("?" * len(cols))
+    statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+    # The failure this pins was raised here, not asserted afterwards.
+    for row in snapshot:
+        db.execute(statement, row)
+
+    present = db.query("SELECT COUNT(*) n FROM action_logs")[0]["n"]
+    assert present == len(snapshot) + 1, (
+        f"the restore left {present} rows; expected {len(snapshot) + 1} "
+        "(the snapshot plus the row written during the gap)")
+    unhashed = db.query(
+        "SELECT COUNT(*) n FROM action_logs WHERE record_hash IS NULL OR record_hash = ''"
+    )[0]["n"]
+    assert unhashed == 0, "the restore left records without a hash"
+
+    # Leave the shared table as it was found. The gap row chains from genesis and
+    # cannot sit inside an older chain, so keeping it would poison this table for
+    # every later test in the session -- which is the class of failure this whole
+    # test exists to pin.
+    db.execute("DELETE FROM action_logs")
+    placeholders = ", ".join("?" * len(cols))
+    statement = f"INSERT INTO action_logs ({', '.join(cols)}) VALUES ({placeholders})"
+    for row in snapshot:
+        db.execute(statement, row)
+    # Re-seal: the rows are restored with the snapshotted hashes, but the gap row
+    # they were briefly chained to is gone. Without this the restored rows point
+    # at a predecessor that no longer exists and every later verify_chain() call
+    # fails -- the same defect this test was written to catch, reintroduced by
+    # the test itself. Caught by checking the assertion below rather than
+    # trusting the restore.
+    core.audit.seal_chain(force=True)
+    assert core.audit.verify_chain()["ok"] is True, (
+        "this test left the shared audit chain unverifiable")

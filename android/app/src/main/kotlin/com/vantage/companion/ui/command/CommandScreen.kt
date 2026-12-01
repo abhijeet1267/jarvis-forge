@@ -36,7 +36,15 @@ import com.vantage.companion.voice.VoiceAvailability
  * button cannot race each other into two requests.
  */
 @Composable
-fun CommandScreen(viewModel: CommandViewModel) {
+fun CommandScreen(
+    viewModel: CommandViewModel,
+    /**
+     * Opens the receipt of a mission a command became. A phone that can raise a
+     * mission but not watch it leaves the person looking at "sent" while the
+     * work happens somewhere else.
+     */
+    onOpenMission: (String) -> Unit = {},
+) {
     val history by viewModel.history.collectAsState()
     val isSending by viewModel.isSending.collectAsState()
     val input by viewModel.input.collectAsState()
@@ -132,7 +140,10 @@ fun CommandScreen(viewModel: CommandViewModel) {
                 }
             }
             items(history, key = { it.id }) { entry ->
-                CommandBubble(entry = entry)
+                CommandBubble(
+                    entry = entry,
+                    onOpenMission = entry.missionId?.let { id -> { onOpenMission(id) } },
+                )
             }
             if (isSending) {
                 item {
@@ -302,7 +313,7 @@ fun commandVoiceLabel(enabled: Boolean, availability: VoiceAvailability): String
  * outline. Text is Ink on both, so it stays readable at arm's length.
  */
 @Composable
-fun CommandBubble(entry: CommandEntry) {
+fun CommandBubble(entry: CommandEntry, onOpenMission: (() -> Unit)? = null) {
     val isUser = entry.role == CommandRole.USER
     val isError = entry.role == CommandRole.ERROR
     val shape = RoundedCornerShape(Radius.card)
@@ -350,6 +361,18 @@ fun CommandBubble(entry: CommandEntry) {
                 if (entry.verified) {
                     StatusPill(StatusKind.Connected, "Verified")
                 }
+            }
+        }
+
+        // A command that became a mission gets a way into its receipt: the
+        // answer above says what was understood, not what the Mac then did.
+        if (onOpenMission != null) {
+            Spacer(Modifier.height(Space.xs))
+            TextButton(
+                onClick = onOpenMission,
+                contentPadding = PaddingValues(horizontal = Space.s, vertical = 0.dp),
+            ) {
+                Text("View mission", color = Accent, fontSize = 12.sp)
             }
         }
     }

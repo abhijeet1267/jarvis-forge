@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.models import RiskLevel, ToolSpec
 from ..logging_setup import get_logger
@@ -49,7 +50,20 @@ MAX_READ_EXCERPT = 1200
 
 
 def _resolve(path: str) -> Path:
-    return Path(os.path.expanduser(path)).resolve()
+    """Resolve a caller-supplied path against the home folder.
+
+    An absolute path is taken as-is. A relative one is anchored to home, not
+    to the process working directory: the backend runs out of the app bundle,
+    so `Path.resolve()` turned "Documents/notes.txt" into
+    `Vantage.app/Contents/Resources/Documents/notes.txt` and reported files
+    that exist as missing. Measured 2026-11-24 with
+    "check whether /tmp/x/voice-test.txt exists".
+    """
+    expanded = os.path.expanduser(path)
+    target = Path(expanded)
+    if not target.is_absolute():
+        target = Path.home() / target
+    return target.resolve()
 
 
 def _guard(path: Path) -> Optional[str]:
@@ -101,14 +115,22 @@ async def search_files(
     directory: str = "~",
     limit: int = 10,
     sort: str = "relevance",
+    extension: str = "",
 ) -> Any:
-    """Find files by name.
+    """Find files by name, or by extension.
 
     Results are ranked rather than returned in filesystem order, because
     "find my latest report" is only answered correctly if the newest match
     comes first. ``sort`` is one of ``relevance`` (default) or ``recent``.
+
+    ``extension`` is a comma-separated list ("pdf" or "png,jpg") and matches the
+    file's own suffix. It exists because a type word is a filter, not a name:
+    searching names for "pdf" also matches `pdfkit.js`.
     """
-    if not query:
+    wanted_ext = {
+        e.strip().lower().lstrip(".") for e in (extension or "").split(",") if e.strip()
+    }
+    if not query and not wanted_ext:
         return fail("search_files", "I need something to search for.", device=ctx.device_id)
 
     base = _resolve(directory)
@@ -118,10 +140,19 @@ async def search_files(
     limit = max(1, min(int(limit), MAX_SEARCH_RESULTS))
     candidates: List[Path] = []
 
-    # Preferred path: Spotlight index (fast, no full-disk walk).
+    # Preferred path: Spotlight index (fast, no full-disk walk). A type filter
+    # becomes a content-type predicate, so it does not depend on the name at all.
     if ctx.platform == "macos" and shutil.which("mdfind"):
+        predicate = (
+            f"kMDItemFSName == '*{query}*'cd" if query
+            else "kMDItemFSName == '*'"
+        )
+        if wanted_ext:
+            types = " || ".join(
+                f'kMDItemFSName == "*.{e}"cd' for e in sorted(wanted_ext))
+            predicate = f"({predicate}) && ({types})" if query else types
         code, out, _err = await run_command(
-            ["mdfind", "-onlyin", str(base), f"kMDItemFSName == '*{query}*'cd"],
+            ["mdfind", "-onlyin", str(base), predicate],
             timeout=15.0,
         )
         if code == 0 and out:
@@ -146,7 +177,11 @@ async def search_files(
             dirs[:] = kept
             for name in files:
                 scanned += 1
-                if needle in name.lower():
+                if wanted_ext:
+                    # The suffix decides, not the name: `pdfkit.js` is not a PDF.
+                    if Path(name).suffix.lower().lstrip(".") in wanted_ext:
+                        candidates.append(Path(root) / name)
+                elif needle in name.lower():
                     candidates.append(Path(root) / name)
                 if len(candidates) >= pool_limit or scanned >= SEARCH_SCAN_CAP:
                     break
@@ -186,16 +221,23 @@ async def search_files(
     results = _rank(candidates, query, sort=sort)[:limit]
 
     newest = results[0]
+    # Say what was actually filtered on: an extension search has no query text,
+    # and "matching ''" told the person nothing about why those files matched.
+    if wanted_ext:
+        what = "/".join(sorted(wanted_ext)) + " file(s)"
+    else:
+        what = f"file(s) matching {query!r}"
     return ok(
         "search_files",
         (
-            f"I found {len(candidates)} file(s) matching {query!r}. "
+            f"I found {len(candidates)} {what}. "
             f"Most recent: {newest['name']} ({newest['modified_human']})."
             if len(candidates) > 1
             else f"I found {newest['name']}."
         ),
         device=ctx.device_id,
         query=query,
+        extension=extension,
         sort=sort,
         results=results,
         scanned=scanned,
@@ -289,6 +331,191 @@ def _rank(paths: List[Path], query: str, sort: str = "relevance") -> List[Dict[s
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [info for _score, info in scored]
+
+
+def _dictated_name_siblings(target: Path) -> List[Path]:
+    """Every file in ``target.parent`` whose name is ``target.name`` up to separators.
+
+    Dictation emits no hyphens or underscores, so a request for "voice-test.txt"
+    can arrive as "voice test.txt". Comparing the words with every separator
+    removed makes the two spellings equal without treating two genuinely
+    different files as one.
+    """
+    parent = target.parent
+    if not parent.is_dir():
+        return []
+
+    def flat(name: str) -> str:
+        return re.sub(r"[\s._-]+", "", name).lower()
+
+    wanted = flat(target.name)
+    if not wanted:
+        return []
+    try:
+        return [child for child in parent.iterdir() if flat(child.name) == wanted]
+    except OSError:
+        return []
+
+
+def _sibling_spelling(target: Path) -> Optional[Path]:
+    """The single sibling whose words match ``target.name``, or ``None``.
+
+    Ambiguity is not resolved here: two candidates mean the person's intent is
+    unknown, and the caller must say so rather than pick one.
+    """
+    matches = _dictated_name_siblings(target)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _resolve_dictated_name(target: Path) -> Tuple[str, List[Path]]:
+    """Decide whether ``target`` names one real sibling, several, or nothing.
+
+    Returns ``(state, matches)`` where state is:
+
+    * ``"found"`` -- exactly one sibling has the same words with different
+      separators. Answering with it is honest: the recogniser lost the
+      punctuation, not the name.
+    * ``"ambiguous"`` -- several siblings match. The request must be answered by
+      asking, never by picking one, because they are genuinely different files.
+    * ``"unresolved"`` -- no sibling has quite the same words, but nearby ones
+      do. This is the case a mangled dictation produces: "check weather voice -
+      test.XT exists" asked about a file that is really ``voice-test.txt``, and
+      the words "voice" and "test" both survive in the sentence. Answering "No"
+      here would be a false negative about a file that exists, which is the one
+      answer this tool may not give. The caller is told the name could not be
+      resolved and shown what is nearby.
+    * ``"absent"`` -- nothing nearby. The file really is not there.
+    """
+    matches = _dictated_name_siblings(target)
+    if len(matches) == 1:
+        return "found", matches
+    if len(matches) > 1:
+        return "ambiguous", matches
+
+    # How much of the dictated name has to survive to call something "nearby".
+    # The stem is what a recogniser most often mangles; requiring at least four
+    # characters keeps "a.txt" from matching half the home folder.
+    wanted_stem = re.sub(r"\.[A-Za-z0-9]+$", "", target.name).lower()
+    tokens = [t for t in re.split(r"[\s._-]+", wanted_stem) if len(t) >= 4]
+    if not tokens:
+        return "absent", []
+
+    parent = target.parent
+    if not parent.is_dir():
+        return "absent", []
+
+    def parts(name: str) -> List[str]:
+        return [p for p in re.split(r"[\s._-]+", name.lower()) if p]
+
+    # A token must equal a whole part of the candidate's name. Substring
+    # matching looked reasonable and was wrong: "no-such-file.txt" matched
+    # ".zprofile" because "file" is inside "zprofile", so a file that is
+    # genuinely absent was reported as merely unresolvable (measured
+    # 2026-11-24). Equal parts keep "test" → "voice-test.txt" and drop that.
+    try:
+        candidates = [c for c in parent.iterdir()
+                      if c.is_file() and set(tokens) & set(parts(c.name))]
+    except OSError:
+        return "absent", []
+    return ("unresolved", sorted(candidates)[:5]) if candidates else ("absent", [])
+
+
+async def check_path_exists(ctx: ToolContext, path: str = "", directory: str = "") -> Any:
+    """Answer "does <file> exist?" about one named path.
+
+    ``search_files`` cannot answer this: it matches a substring across a whole
+    tree, so "does voice-test.txt exist" came back with any file whose *name*
+    contained the text, and "no match" was indistinguishable from "the folder
+    does not exist". This reports the three states separately — found (with
+    size and age), the parent folder is there but the file is not, and the
+    folder itself is missing — because "it is not there" is only a useful answer
+    when we know where we looked.
+
+    ``directory`` lets a name be resolved inside a known folder ("in Downloads")
+    without the caller having to know the absolute path.
+    """
+    name = (path or "").strip()
+    if not name:
+        return fail("check_path_exists", "Which file should I check?", device=ctx.device_id)
+
+    # A bare name searches the caller-named folder (or the home folder), which is
+    # what "in Downloads" means. An explicit path is resolved relative to home.
+    if directory:
+        base = _resolve(directory)
+        target = base / name
+    else:
+        target = _resolve(name)
+
+    guard = _guard(target)
+    if guard:
+        return fail("check_path_exists", guard, device=ctx.device_id)
+
+    if not target.exists():
+        state, nearby = _resolve_dictated_name(target)
+        if state == "found":
+            # The recogniser dropped the punctuation, not the name.
+            target = nearby[0]
+        elif state in ("ambiguous", "unresolved"):
+            # Answering "No" here would be a false negative about a file that
+            # may well be there. Say the name could not be resolved and show
+            # what is nearby, so the person can confirm which one they meant.
+            names = [p.name for p in nearby]
+            if state == "ambiguous":
+                lead = (f"That could be more than one file: {', '.join(names)}. "
+                        "Which did you mean?")
+            else:
+                lead = (f"I could not resolve {target.name!r} to a file. "
+                        f"Nearby: {', '.join(names)}. "
+                        "Say the exact name and I will check again.")
+            return unverified(
+                "check_path_exists",
+                lead,
+                device=ctx.device_id,
+                resolved=False,
+                resolution=state,
+                path=str(target),
+                candidates=names,
+            )
+
+    if target.exists():
+        info = _file_info(target)
+        kind = "folder" if target.is_dir() else "file"
+        return ok(
+            "check_path_exists",
+            f"Yes — {target.name} exists in {target.parent} "
+            f"({kind}, {info['size_human']}, {info['modified_human']}).",
+            device=ctx.device_id,
+            exists=True,
+            path=str(target),
+            kind=kind,
+            size=info["size"],
+            size_human=info["size_human"],
+            modified_human=info["modified_human"],
+        )
+
+    parent = target.parent
+    if parent.is_dir():
+        return ok(
+            "check_path_exists",
+            f"No — {target.name} is not in {parent}. The folder exists, the file does not.",
+            device=ctx.device_id,
+            exists=False,
+            path=str(target),
+            parent_exists=True,
+        )
+
+    return ok(
+        "check_path_exists",
+        f"No — neither {target.name} nor its folder {parent} exists.",
+        device=ctx.device_id,
+        exists=False,
+        path=str(target),
+        parent_exists=False,
+    )
 
 
 async def list_directory(ctx: ToolContext, path: str = "~") -> Any:
@@ -476,7 +703,11 @@ async def copy_file(ctx: ToolContext, source: str = "", destination: str = "") -
     src, dst = _resolve(source), _resolve(destination)
     if not src.exists():
         return fail("copy_file", f"Source not found: {src}", device=ctx.device_id)
-    guard = _guard(src)
+    # Both ends are guarded. Only the source used to be checked, so a copy whose
+    # destination sat in a protected tree (~/.ssh, /etc) was written to anyway
+    # (measured 2026-11-25), contradicting this module's rule that protected
+    # locations are refused outright.
+    guard = _guard(src) or _guard(dst)
     if guard:
         return fail("copy_file", guard, device=ctx.device_id)
 
@@ -504,7 +735,9 @@ async def move_file(ctx: ToolContext, source: str = "", destination: str = "") -
     src, dst = _resolve(source), _resolve(destination)
     if not src.exists():
         return fail("move_file", f"Source not found: {src}", device=ctx.device_id)
-    guard = _guard(src)
+    # Both ends are guarded for the same reason as copy_file: a move whose
+    # destination is protected would otherwise place the file there.
+    guard = _guard(src) or _guard(dst)
     if guard:
         return fail("move_file", guard, device=ctx.device_id)
 
@@ -634,6 +867,11 @@ async def compress_path(ctx: ToolContext, path: str = "", destination: str = "")
         return fail("compress_path", f"Nothing to compress at {src}", device=ctx.device_id)
 
     archive = _resolve(destination) if destination else src.with_suffix(src.suffix + ".zip")
+    # The source and the archive it writes are guarded alike: without the
+    # destination check a zip could be created inside a protected tree.
+    guard = _guard(src) or _guard(archive)
+    if guard:
+        return fail("compress_path", guard, device=ctx.device_id)
     try:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
             if src.is_dir():
@@ -703,8 +941,9 @@ SPECS = [
             name="search_files",
             description="Find files by name, ranked by relevance and recency.",
             risk=RiskLevel.READ,
-            parameters={"query": "string", "directory": "string", "limit": "int", "sort": "string"},
-            required_parameters=["query"],
+            parameters={"query": "string", "directory": "string", "limit": "int",
+                        "sort": "string", "extension": "string"},
+            required_parameters=[],
             tags=["files", "read"],
         ),
         search_files,
@@ -723,9 +962,27 @@ SPECS = [
     ),
     (
         ToolSpec(
+            name="check_path_exists",
+            description=(
+                "Say whether one named file or folder exists, distinguishing "
+                "'not there' from 'the folder itself is missing'."
+            ),
+            risk=RiskLevel.READ,
+            parameters={"path": "string", "directory": "string"},
+            required_parameters=["path"],
+            tags=["files", "read"],
+        ),
+        check_path_exists,
+    ),
+    (
+        ToolSpec(
             name="list_directory",
             description="List the contents of a directory.",
             risk=RiskLevel.READ,
+            # "list the files" is the request people make; the handler's own name
+            # is the mechanism. The alias keeps that spelling resolvable for a
+            # model-proposed call without a second implementation.
+            aliases=("list_files",),
             parameters={"path": "string"},
             required_parameters=["path"],
             tags=["files", "read"],

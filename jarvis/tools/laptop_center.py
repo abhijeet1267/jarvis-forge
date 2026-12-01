@@ -261,6 +261,11 @@ async def _git_status(root: str) -> Dict[str, Any]:
     """Best-effort read-only git state for a project root; ``{}`` if not a repo."""
     if not shutil.which("git"):
         return {}
+    # A workspace's directory can vanish under us (deleted, unmounted, drive
+    # ejected). `git -C <gone> cwd=<gone>` cannot even spawn, so bail before
+    # spending a process -- and never let a best-effort read crash its caller.
+    if not root or not os.path.isdir(root):
+        return {}
     code, out, _err = await run_command(
         ["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"], timeout=8, cwd=root
     )
@@ -278,11 +283,24 @@ async def _git_status(root: str) -> Dict[str, Any]:
 async def _project_entry(workspace: Any) -> Dict[str, Any]:
     from ..coding.repo import inspect as inspect_workspace
 
+    # A workspace the registry still holds can outlive its directory. Report that
+    # plainly instead of inspecting a path that is gone.
+    root = getattr(workspace, "root", None)
+    if root is None or not os.path.isdir(str(root)):
+        return {
+            "workspace_id": workspace.workspace_id,
+            "name": workspace.display,
+            "root": str(root) if root is not None else "",
+            "available": False,
+            "note": "the project folder no longer exists",
+        }
+
     info = inspect_workspace(workspace)
     entry: Dict[str, Any] = {
         "workspace_id": workspace.workspace_id,
         "name": workspace.display,
         "root": str(workspace.root),
+        "available": True,
         "is_git_repo": info["is_git_repo"],
         "file_count": info["file_count"],
         "test_file_count": info["test_file_count"],
@@ -298,15 +316,29 @@ async def _project_entry(workspace: Any) -> Dict[str, Any]:
 
 
 def _project_line(entry: Dict[str, Any]) -> str:
+    if entry.get("available") is False:
+        note = entry.get("note") or "unavailable"
+        return f"  {entry.get('name', '?')}: {note} ({entry.get('root', '')})"
     langs = ", ".join(list(entry["languages"].keys())[:4]) or "unknown"
     git_note = ""
     git = entry.get("git") or {}
     if git.get("branch"):
         state = "dirty" if git.get("dirty") else "clean"
-        git_note = f" [git: {git['branch']}, {state}]"
+        # A change question deserves a change count. `changed_files` is what git
+        # actually reported, and it was being collected and then dropped from the
+        # line -- so "what changed in this project" answered with a branch name and
+        # nothing about the changes.
+        changed = git.get("changed_files")
+        if git.get("dirty") and isinstance(changed, int):
+            git_note = f" [git: {git['branch']}, {changed} changed file(s)]"
+        else:
+            git_note = f" [git: {git['branch']}, {state}]"
+    # "0 files" read as "this project is empty" for a repo whose two files were
+    # both .txt: the count is of *source* files, so it says so. A number that
+    # means something narrower than the word it is printed with is a small lie.
     return (
-        f"  {entry['name']}: {entry['file_count']} files, "
-        f"{entry['test_file_count']} tests, {langs}{git_note}"
+        f"  {entry['name']}: {entry['file_count']} source file(s), "
+        f"{entry['test_file_count']} test(s), {langs}{git_note}"
     )
 
 
@@ -410,13 +442,25 @@ async def laptop_processes(
         cap = 15
     cap = max(1, min(cap, 100))
     top = procs[:cap]
+    # The executable's own name, not its full path. `ps` reports
+    # "/System/Library/.../WebKit.WebContent" and the tail is what a person
+    # recognises -- the leading path pushed the CPU figure off the line.
+    def _short(name: str) -> str:
+        return (name or "").rstrip("/").rsplit("/", 1)[-1] or (name or "?")
+
     listing = "\n".join(
-        f"  {p['pid']:<7}{p['cpu']:>6.1f}%  {p['mem']:>6.1f}%  {p['name']}" for p in top
+        f"  {_short(p['name']):<34}{p['cpu']:>6.1f}% cpu  {p['mem']:>5.1f}% mem"
+        for p in top
     )
     scope = f" matching {name!r}" if name else ""
+    # The listing belongs in the message. It used to say "top 5 by cpu shown"
+    # and show nothing -- the structured `listing` was returned but the reply is
+    # composed from `message`, so a person asking "why is my Mac slow" got a
+    # sentence promising a list that never appeared. Measured 2026-11-25.
     return ok(
         "laptop_processes",
-        f"{len(procs)} process(es){scope}; top {len(top)} by {key} shown.",
+        f"{len(procs)} process(es){scope}; top {len(top)} by {key}:"
+        + (f"\n{listing}" if listing else " none."),
         device=ctx.device_id,
         processes=top,
         total=len(procs),

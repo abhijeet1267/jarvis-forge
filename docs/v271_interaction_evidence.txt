@@ -1,0 +1,283 @@
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/Anywhere/AnywhereCommand.swift:81:31: warning: converting function value of type '@MainActor () -> CaptureStore' to '() -> CaptureStore' loses global actor 'MainActor'; this is an error in the Swift 6 language mode
+ 79 |             self.captureBox = { capture }
+ 80 |         } else {
+ 81 |             self.captureBox = { @MainActor in CaptureStore.shared }
+    |                               `- warning: converting function value of type '@MainActor () -> CaptureStore' to '() -> CaptureStore' loses global actor 'MainActor'; this is an error in the Swift 6 language mode
+ 82 |         }
+ 83 |         self.openDocuments = openDocuments
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/Documents/DocumentExtractor.swift:151:25: warning: no calls to throwing functions occur within 'try' expression
+149 |         }
+150 |         var attributed: NSAttributedString?
+151 |         if let parsed = try? NSAttributedString(
+    |                         `- warning: no calls to throwing functions occur within 'try' expression
+152 |             rtf: data, documentAttributes: nil) {
+153 |             attributed = parsed
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/Documents/DocumentExtractor.swift:155:32: warning: no calls to throwing functions occur within 'try' expression
+153 |             attributed = parsed
+154 |         } else if let wrapper = try? FileWrapper(url: source.url, options: .immediate),
+155 |                   let parsed = try? NSAttributedString(
+    |                                `- warning: no calls to throwing functions occur within 'try' expression
+156 |                     rtfdFileWrapper: wrapper, documentAttributes: nil) {
+157 |             attributed = parsed
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/MacControl/GoogleActions.swift:63:17: warning: stored property 'api' of 'Sendable'-conforming struct 'BackendGoogleActions' has non-Sendable type 'APIClient'; this is an error in the Swift 6 language mode
+ 61 | struct BackendGoogleActions: GoogleActions {
+ 62 | 
+ 63 |     private let api: APIClient
+    |                 `- warning: stored property 'api' of 'Sendable'-conforming struct 'BackendGoogleActions' has non-Sendable type 'APIClient'; this is an error in the Swift 6 language mode
+ 64 | 
+ 65 |     init(api: APIClient = .shared) { self.api = api }
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/APIClient/APIClient.swift:5:13: note: class 'APIClient' does not conform to the 'Sendable' protocol
+   3 | /// Central HTTP client for the Vantage backend API.
+   4 | /// Reads the master API token from disk and attaches it to every request.
+   5 | final class APIClient: ObservableObject {
+     |             `- note: class 'APIClient' does not conform to the 'Sendable' protocol
+   6 | 
+   7 |     static let shared = APIClient()
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/MacControl/MacActionRouter.swift:47:19: warning: immutable value 'policy' was never used; consider replacing with '_' or removing it [#no-usage]
+ 45 |                  confirmed: Bool = false) throws -> MacActionRequest {
+ 46 |         guard let kind = MacActionKind(rawValue: kindID),
+ 47 |               let policy = MacActionPolicy.forKind(kind) else {
+    |                   `- warning: immutable value 'policy' was never used; consider replacing with '_' or removing it [#no-usage]
+ 48 |             throw MacControlRefusal.unknownAction(kindID)
+ 49 |         }
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/MacControl/MacControlCoordinator.swift:62:13: warning: variable 'status' was never mutated; consider changing to 'let' constant
+ 60 |         // so a switch flipped in System Settings is honoured on the next action
+ 61 |         // without relaunching Vantage.
+ 62 |         var status = MacPermissionInspector.current()
+    |             `- warning: variable 'status' was never mutated; consider changing to 'let' constant
+ 63 |         self.permissions = status
+ 64 |         self.router = MacActionRouter(permissions: { MacPermissionInspector.current() })
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Services/MacControl/MacPathGuard.swift:116:20: warning: value 'inner' was defined but never used; consider replacing with boolean test [#no-usage]
+114 |             // and if the target is itself protected, that is a symlink escape
+115 |             // worth naming distinctly.
+116 |             if let inner = refusal(forPath: resolved, home: homeURL) {
+    |                    `- warning: value 'inner' was defined but never used; consider replacing with boolean test [#no-usage]
+117 |                 return .symlinkEscape(url.path)
+118 |             }
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/AnywherePaletteView.swift:104:18: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+102 |                 .focused($focused)
+103 |                 .onSubmit { submitCurrent() }
+104 |                 .onChange(of: text) { _ in selection = 0; status = .idle }
+    |                  `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+105 |             if case .working = status {
+106 |                 ProgressView().controlSize(.small)
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/AnywherePaletteView.swift:160:14: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+158 |                 }
+159 |             }
+160 |             .onChange(of: selection) { new in
+    |              `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+161 |                 // Respect reduced motion: scroll without animating when the
+162 |                 // system asks for stillness.
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/AutomationStudioView.swift:166:18: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+164 |                 .labelsHidden()
+165 |                 .frame(width: 220)
+166 |                 .onChange(of: stepKind) { _ in resetParams() }
+    |                  `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+167 | 
+168 |                 TextField("What you did (optional)", text: $stepLabel)
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/BriefingView.swift:237:9: warning: switch must be exhaustive
+235 |     @ViewBuilder
+236 |     private func actionButton(for action: Briefing.Card.Action?) -> some View {
+237 |         switch action {
+    |         |- warning: switch must be exhaustive
+    |         `- note: add missing case: '.some(.completeTask(_))'
+238 |         case .openTask(let ref):
+239 |             HStack(spacing: V.Space.xs) {
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CaptureInboxView.swift:139:26: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+137 |                         .lineLimit(1...5)
+138 |                         .onSubmit { save() }
+139 |                         .onChange(of: draftText) { newValue in
+    |                          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+140 |                             guard !kindPickedManually else { return }
+141 |                             // The words decide the kind until the person overrides
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CaptureInboxView.swift:155:22: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+153 |                     .labelsHidden()
+154 |                     .frame(width: 178)
+155 |                     .onChange(of: draftKind) { _ in kindPickedManually = true }
+    |                      `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+156 | 
+157 |                     if let hint = captureHint {
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CommandCenterView.swift:145:22: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 143 |                         }
+ 144 |                     }
+ 145 |                     .onChange(of: messages.count) { _ in
+     |                      `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 146 |                         guard followNextTurn || isAtBottom else { return }
+ 147 |                         followNextTurn = false
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CommandCenterView.swift:150:22: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 148 |                         scrollToBottom(proxy)
+ 149 |                     }
+ 150 |                     .onChange(of: chat.isThinking) { thinking in
+     |                      `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 151 |                         guard thinking, isAtBottom else { return }
+ 152 |                         scrollToBottom(proxy)
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CommandCenterView.swift:184:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 182 |             }
+ 183 |         }
+ 184 |         .onChange(of: handoff?.id) { _ in
+     |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 185 |             Task { await consumeHandoffIfNeeded() }
+ 186 |         }
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CommandCenterView.swift:191:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 189 |         // already runs is the natural trigger: re-read the capability when
+ 190 |         // the backend's state changes, and not on a timer of its own.
+ 191 |         .onChange(of: backend.health?.llm_enabled) { _ in
+     |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 192 |             Task { await chat.refreshCapability() }
+ 193 |         }
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/CommandCenterView.swift:194:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 192 |             Task { await chat.refreshCapability() }
+ 193 |         }
+ 194 |         .onChange(of: backend.health?.ai_provider) { _ in
+     |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 195 |             Task { await chat.refreshCapability() }
+ 196 |         }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/ContentView.swift:64:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 62 |             }
+ 63 |         }
+ 64 |         .onChange(of: engine.pendingApproval) { pending in
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 65 |             // A flow the palette started paused on a protected step: show the
+ 66 |             // person exactly that step in the screen that can approve it.
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/ContentView.swift:97:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 95 |         // is already answering. This only reads status; it never signals
+ 96 |         // anything.
+ 97 |         .onChange(of: backend.state) { _ in
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 98 |             Task { await backend.refreshLifecycle() }
+ 99 |         }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/FlowsView.swift:60:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 58 |             consumeHandoff()
+ 59 |         }
+ 60 |         .onChange(of: handoff?.id) { _ in consumeHandoff() }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 61 |         .vConfirm("Delete this flow?",
+ 62 |                   message: "“\(draft?.name ?? "")” will be removed from your saved flows. "
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/GoogleView.swift:547:22: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+545 |                     .tint(V.accent)
+546 |                     .font(V.Font.caption)
+547 |                     .onChange(of: showCompleted) { _ in Task { await loadTasks() } }
+    |                      `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+548 |                 if tasks?.read_succeeded == false || (tasks == nil && tasksError != nil) {
+549 |                     Button("Retry") { Task { await loadTasks() } }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/HomeView.swift:228:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+226 |         // it reads "Running". Nothing reloaded on recovery, so the only cure was
+227 |         // to click Retry. Reload when the connection becomes usable.
+228 |         .onChange(of: backend.state) { newValue in
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+229 |             guard newValue == .running else { return }
+230 |             Task { await loadAll() }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/PlannerView.swift:124:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 122 |                 confirmingCancel = nil
+ 123 |             }
+ 124 |         .onChange(of: agenda?.events?.count) { _ in pendingCancelUID = [:] }
+     |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 125 |     }
+ 126 | 
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/PreferencesView.swift:153:30: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+151 |                             }
+152 |                             .labelsHidden().frame(width: 200)
+153 |                             .onChange(of: addingKind) { _ in newKey = ""; newValue = "" }
+    |                              `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+154 |                         }
+155 |                         Text(addingKind.valueHint)
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/SkillsLibraryView.swift:105:46: warning: string interpolation produces a debug description for an optional value; did you mean to make this explicit?
+103 |         let tone: Color
+104 |         if let reliability, let rate = reliability.success_rate {
+105 |             text = "\(Int(rate * 100))% of \(reliability.runs) runs"
+    |                                              |           |- note: use a default value parameter to avoid this warning
+    |                                              |           |- note: provide a default value to avoid this warning
+    |                                              |           `- note: use 'String(describing:)' to silence this warning
+    |                                              `- warning: string interpolation produces a debug description for an optional value; did you mean to make this explicit?
+106 |             tone = rate >= 0.8 ? V.success : (rate > 0 ? V.warning : V.danger)
+107 |         } else {
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/SkillsLibraryView.swift:124:44: warning: string interpolation produces a debug description for an optional value; did you mean to make this explicit?
+122 |         case "completed": return "Verified against its own checks."
+123 |         case "awaiting_approval": return "Waiting for approval before it can run."
+124 |         case "blocked": return "Refused: \(run.reason)"
+    |                                            |   |- note: provide a default value to avoid this warning
+    |                                            |   `- note: use 'String(describing:)' to silence this warning
+    |                                            `- warning: string interpolation produces a debug description for an optional value; did you mean to make this explicit?
+125 |         case "partially_completed": return "Ran, but the outcome is \(run.verdict)."
+126 |         default: return "Ended \(run.state)."
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/TodayView.swift:92:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 90 |         .task { await reload() }
+ 91 |         .refreshable { await reload() }
+ 92 |         .onChange(of: captureStore.items) { _ in refreshCapture() }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+ 93 |         .onReceive(NotificationCenter.default.publisher(for: .vantageGoogleDidChange)) { _ in
+ 94 |             // A write on the Google screen (or a flow step) makes this screen's
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/VoiceOperatorV2View.swift:184:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+182 |             Task { await chat.refreshCapability() }
+183 |         }
+184 |         .onChange(of: voice.liveTranscript) { live in
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+185 |             // Mirror the in-progress transcript so a long sentence is visible
+186 |             // as it is heard, not only at the end.
+
+/Users/abhijeetmiskin/AppData/v27-product/macos/Vantage/Sources/Views/VoiceOperatorV2View.swift:191:10: warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+189 |             }
+190 |         }
+191 |         .onChange(of: voice.errorMessage) { message in
+    |          `- warning: 'onChange(of:perform:)' was deprecated in macOS 14.0: Use `onChange` with a two or zero parameter action closure instead. [#DeprecatedDeclaration]
+192 |             // A transcription error is a final outcome too: without this the
+193 |             // screen would sit in Transcribing with nothing left to wait for.
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+backend up on 64989  (home /var/folders/d5/ntnmmx2d13qfwk5xk4f7bnd40000gn/T/tmp.7EhLGQhcJQ/home)
+
+=== V27 NATIVE-INTERACTION CHECK ===
+backend port: 64989   home: /var/folders/d5/ntnmmx2d13qfwk5xk4f7bnd40000gn/T/tmp.7EhLGQhcJQ/home
+boundary: real view-model/service + APIClient objects; NOT a GUI click
+
+PASS  send: a reply was returned   [reply=This needs your confirmation before I run it.
+  Will do: wri]
+PASS  send: a real session id was adopted from the backend   [session_id=SESS-f74e7f855920]
+PASS  send: the turn parked awaiting approval   [awaitingApproval=Optional(true)]
+PASS  send: no error recorded   [lastError=nil]
+PASS  confirmation: the backend minted a real pending confirmation for this turn   [pending=1 ids=[CONF-5c54104f41197700be462202cb162c21]]
+PASS  confirmation: it is in state pending   [state=pending  id=CONF-5c54104f41197700be462202cb162c21]
+PASS  approval: the backend accepted the resolution   [decision=EXECUTE  reply=Created v27ix_75412_698629.txt (26 bytes), read it back and it matches.]
+PASS  approval: it left the pending list   [still_pending=false  pending_now=0]
+PASS  approval: the approved write landed on disk   [path=/private/var/folders/d5/ntnmmx2d13qfwk5xk4f7bnd40000gn/T/tmp.7EhLGQhcJQ/ws/v27ix_75412_698629.txt]
+PASS  approval: the file holds the approved content   [content=interaction harness proof]
+PASS  attention: the backend reports the seeded item   [items=1  ref=VT-cc0633d40b4e]
+PASS  attention: the item carries an ack_key   [ack_key=task_overdue:VT-cc0633d40b4e]
+PASS  attention: it starts unacknowledged   [acknowledged=Optional(false)]
+PASS  attention ack: the backend accepted the acknowledgement   [acknowledged=Optional(true)  at=2026-11-21T08:22:59.713391+00:00]
+PASS  attention ack: the item now reports acknowledged   [acknowledged=Optional(true)  ack_at=2026-11-21T08:22:59.713391+00:00]
+PASS  attention ack: the backend counted it   [acknowledged_count=1  count=1]
+
+===== ALL INTERACTION CHECKS PASSED =====

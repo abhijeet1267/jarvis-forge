@@ -54,6 +54,21 @@ class MemoryBody(BaseModel):
     content: str
     scope: str = "long_term"
     project: Optional[str] = None
+    #: Who the memory came from. Defaults to "user" — the overwhelmingly common
+    #: case — but a card that saves an answer needs to say "assistant", or the
+    #: store records what Vantage said as if the person had written it. Verified
+    #: before adding: the field was ignored, and a memory posted with
+    #: source="assistant" came back as "user".
+    source: str = "user"
+    #: One of the store's categories, or empty for "not categorised".
+    #:
+    #: Without it a memory created through this route stored `category = ''`, so it
+    #: appeared under no category tab in the Memory Centre while the tabs filtered
+    #: by category on the server. Found by writing three personal memories through
+    #: the packaged backend and asking for `category=personal`, which returned none.
+    #: The value is validated by the store (`_norm_category`), not here, so this
+    #: cannot invent a category the store does not know.
+    category: str = ""
 
     @field_validator("content")
     @classmethod
@@ -84,4 +99,52 @@ class VoiceTextBody(BaseModel):
         return value.strip()
 
 
-__all__ = ["CommandBody", "MemoryBody", "BootstrapBody", "VoiceTextBody"]
+class DeviceMessageBody(BaseModel):
+    """A message the Mac sends to one paired phone."""
+
+    device_id: str
+    kind: str = "note"
+    body: str
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, value: str) -> str:
+        if value not in ("note", "notification", "mission_result"):
+            raise ValueError(
+                "kind must be note, notification or mission_result")
+        return value
+
+    @field_validator("body")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("body must not be empty")
+        # Matched to the phone's own limit so a body that would be truncated in
+        # transit is refused here, where the sender learns why.
+        if len(value) > 2000:
+            raise ValueError("body must be 2000 characters or fewer")
+        return value.strip()
+
+class DeviceCollectBody(BaseModel):
+    """What the phone reports while collecting its own queue."""
+
+    limit: int = 20
+    #: Free-form device facts (battery, charging, model). Passed through as
+    #: reported; absent means the device has not said, which is not zero.
+    report: Dict[str, Any] = {}
+
+class ClipboardCaptureBody(BaseModel):
+    """Text the Mac's pasteboard observer wants recorded.
+
+    `change_count` is optional: the observer has it, but the server also keeps
+    its own seen-counter, so a caller that omits it still cannot cause the same
+    text to be stored twice -- deduplication is `capture_if_changed`'s job.
+    """
+
+    text: str = ""
+    #: The pasteboard changeCount the observer saw, when it supplies one.
+    change_count: Optional[int] = None
+
+__all__ = ["CommandBody", "MemoryBody", "BootstrapBody", "VoiceTextBody",
+           "ClipboardCaptureBody",
+           "DeviceMessageBody", "DeviceCollectBody"]

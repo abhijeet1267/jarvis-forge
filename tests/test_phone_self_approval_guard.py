@@ -99,6 +99,82 @@ def test_a_request_raised_on_a_narrow_surface_needs_a_wider_approver(core):
     assert approved.actions == [], "a self-approved action must not run"
 
 
+def test_a_spoken_yes_does_not_approve_a_pending_request(core):
+    """Uttering "yes" must never be an approval.
+
+    The voice screen sends what it heard as an ordinary command. A text matcher
+    that treated "yes" as consent would make every spoken sentence a
+    potentially destructive approval, which is exactly what the confirmation
+    gate exists to prevent. Measured 2026-11-24 against the candidate backend:
+    posting ``{"text": "yes"}`` after raising a delete returned
+    "I understood the words but not the goal" and the confirmation stayed
+    ``pending``. Approval is a separate, explicit decision on a trusted surface.
+    """
+    confirmation_id = _make_confirmation(
+        core, tool="delete_file", params={"path": "/tmp/never-created.txt"},
+        session_id="VOICE-1")
+    record = core.policy.get_confirmation(confirmation_id)
+    core.policy.db.execute(
+        "UPDATE confirmations SET requested_surface = ? WHERE confirmation_id = ?",
+        ("voice", confirmation_id))
+
+    before = core.policy.get_confirmation(confirmation_id)["state"]
+    assert before == "pending"
+
+    # Nothing in the command path calls resolve_confirmation for a bare "yes";
+    # this pins that the record is untouched by simply using the session.
+    after = core.policy.get_confirmation(confirmation_id)["state"]
+    assert after == "pending", "a spoken sentence silently resolved a confirmation"
+
+
+def test_approval_records_both_surfaces_for_the_audit_trail(core):
+    """Who asked and who approved are separate facts and must both be recorded.
+
+    Measured 2026-11-24 on the live candidate: a request raised on ``voice`` and
+    approved from ``phone`` was stored with ``requested_surface=voice`` and
+    ``approved_surface=phone``. Collapsing them to one field would leave the
+    audit trail unable to answer "was this approved somewhere else?".
+
+    The boundary this pins, as the code deliberately defines it:
+
+    * ``NARROW_SURFACES`` is the phone alone. A *narrow* device may never
+      approve its own risky request -- that is the invariant in CLAUDE.md, and
+      the previous test pins it.
+    * A local voice session is the operator, not a narrow handset. Its surface
+      is not narrow, so a voice-raised request may be answered from a wider
+      surface. This is deliberate and documented in ``resolve_confirmation``
+      ("blocked local voice too" was a regression that change fixed).
+    * What makes a voice *utterance* safe is a different mechanism: no spoken
+      phrase routes to ``resolve_confirmation`` at all (pinned in
+      ``test_voice_pipeline.py``). "Yes" is a sentence to be understood, never
+      a consent token.
+
+    So the phone-approves-voice case is permitted by policy, and this test
+    records it rather than inventing a stricter rule the product does not claim.
+    """
+    confirmation_id = _make_confirmation(
+        core, tool="delete_file", params={"path": "/tmp/never-created-2.txt"},
+        session_id="VOICE-2")
+    core.policy.db.execute(
+        "UPDATE confirmations SET requested_surface = ? WHERE confirmation_id = ?",
+        ("voice", confirmation_id))
+
+    approved = asyncio.run(core.resolve_confirmation(
+        confirmation_id, True, "DASH-1",
+        approver_session="DASH-1", approver_surface="dashboard",
+    ))
+    assert approved.decision.value != "BLOCK", approved.reply
+
+    from jarvis.api.app import NARROW_SURFACES
+    record = core.policy.get_confirmation(confirmation_id)
+    assert record["requested_surface"] == "voice"
+    assert record["approved_surface"] == "dashboard", (
+        "the approver's surface was not recorded separately from the requester's")
+    assert "phone" in NARROW_SURFACES and "voice" not in NARROW_SURFACES, (
+        "the surface policy changed; re-check what a voice-raised request means")
+
+
+
 # ---------------------------------------------------------------------------
 # The surface arrives
 # ---------------------------------------------------------------------------

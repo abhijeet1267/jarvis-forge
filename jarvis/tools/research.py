@@ -122,6 +122,186 @@ async def search_papers(
     )
 
 
+async def write_research_brief(ctx: ToolContext, project_id: str = "",
+                              title: str = "") -> Any:
+    """Save a real brief artifact from the papers this project has.
+
+    Every line comes from stored metadata -- `compare_papers` and
+    `identify_gaps` read what the papers themselves declare. Nothing here asks a
+    model to summarise, so the brief cannot invent a citation, a method or a
+    finding, and a paper marked unverified is labelled as such rather than
+    presented as fact.
+
+    The brief is a real file in the artifact store, so it survives a restart and
+    appears in the same place as every other artifact -- which is what turns
+    "research produced something" into something a person can open later.
+    """
+    from ..design.assets import DesignAssetStore
+    from ..research.brief import compare_papers, identify_gaps
+
+    store = _store()
+    # The project this brief belongs to.
+    #
+    # With no `project_id` the store searched *every* paper on the machine, so a
+    # brief made while a project was open quietly drew on other projects' papers
+    # and recorded no association.
+    #
+    # Resolution order, with the same rule the mission scope and `_anchored` use:
+    #
+    #   1. an explicit `project_id` argument wins, if it resolves;
+    #   2. the project the person has SELECTED for this request wins next. This
+    #      is what makes "write a research brief for this project" work while
+    #      several are open -- the case selection exists for. The id is context,
+    #      not authority, so it is resolved against the registry and an id that
+    #      is no longer open is ignored rather than trusted;
+    #   3. exactly one open project is that project;
+    #   4. several open with nothing selected is genuinely ambiguous: refuse and
+    #      ask, because a brief that silently mixes projects' papers is worse
+    #      than one that asks;
+    #   5. none open at all: a global brief over every paper is intentional.
+    if not project_id:
+        selected = str(getattr(ctx, "workspace_id", "") or "").strip()
+        open_workspaces = []
+        selection_refusal = ""
+        try:
+            from ..coding.workspace import get_workspace_registry
+
+            registry = get_workspace_registry()
+            open_workspaces = registry.all()
+            if selected:
+                picked = registry.resolve(selected)
+                if picked is not None:
+                    project_id = picked.workspace_id
+                else:
+                    # Same rule as the file route: a project named but no longer
+                    # open is a refusal, not a reason to write a brief for every
+                    # project. Silently broadening a stale selection would put
+                    # other projects' papers into a brief nobody asked for.
+                    selection_refusal = (
+                        f"The project you selected ({selected}) is not open any more, "
+                        "so I will not guess which project this brief is for. Reopen "
+                        "it, or pick another project, and ask again."
+                    )
+        except Exception:
+            open_workspaces = open_workspaces or []
+        if selection_refusal:
+            return fail("write_research_brief", selection_refusal, device=ctx.device_id)
+        if not project_id:
+            if len(open_workspaces) == 1:
+                project_id = open_workspaces[0].workspace_id
+            elif len(open_workspaces) > 1:
+                names = ", ".join(w.display for w in open_workspaces)
+                return fail(
+                    "write_research_brief",
+                    f"More than one project is open ({names}) and none is selected. "
+                    "Tell me which one this brief is for.",
+                    device=ctx.device_id,
+                )
+
+    papers = store.all(project_id=project_id or None)
+    if not papers:
+        return fail(
+            "write_research_brief",
+            "There are no stored papers for this project, so a brief would have "
+            "nothing behind it. Add or search for papers first.",
+            device=ctx.device_id,
+        )
+
+    comparison = compare_papers(papers)
+    gaps = identify_gaps(papers)
+    notes = []
+    for paper in papers:
+        if not getattr(paper, "verified", False):
+            notes.append(paper)
+
+    lines = []
+    heading = title.strip() or "Research brief"
+    lines.append(f"# {heading}")
+    lines.append("")
+    lines.append(f"{comparison['count']} paper(s) from stored metadata.")
+    if comparison.get("year_range"):
+        low, high = comparison["year_range"]
+        lines.append(f"Years: {low}-{high}.")
+    lines.append("")
+    for row in comparison["papers"]:
+        marker = "" if row["verified"] else " (unverified reference)"
+        lines.append(f"## {row['title']}{marker}")
+        if row.get("venue") or row.get("year"):
+            lines.append(f"{row.get('venue') or 'unknown venue'}, {row.get('year') or 'n.d.'}")
+        for label, key in (("Methods", "methods"), ("Datasets", "datasets"),
+                           ("Limitations", "limitations")):
+            values = row.get(key) or []
+            if values:
+                lines.append(f"- {label}: " + "; ".join(str(v) for v in values))
+        lines.append("")
+
+    lines.append("## Declared limitations")
+    if gaps["declared_limitations"]:
+        for item in gaps["declared_limitations"]:
+            lines.append(f"- [{item['paper_id']}] {item['limitation']}")
+    else:
+        lines.append("- None declared by the stored papers.")
+    if gaps["open_questions"]:
+        lines.append("")
+        lines.append("## Open questions from notes")
+        for question in gaps["open_questions"]:
+            lines.append(f"- {question}")
+    if notes:
+        lines.append("")
+        lines.append(f"{len(notes)} reference(s) are unverified and marked above. "
+                     "This brief repeats what was stored; it does not vouch for it.")
+
+    body = "\n".join(lines)
+    asset = DesignAssetStore().save(
+        heading, "documentation", body, format="markdown",
+        project_id=project_id or None,
+        # The mission that asked for this brief, when the command became one.
+        # The store already supports the link; without it the artifact had a
+        # project but no record of which piece of work produced it.
+        mission_id=str(getattr(ctx, "mission_id", "") or ""),
+        summary=f"{comparison['count']} stored paper(s)")
+    # Ask the filesystem, not the save call. `save()` writes the file and the
+    # row, but returning its id alone left the reply at "I could not verify it
+    # happened" for a brief that was sitting on disk -- the same
+    # success-without-observation the rest of this codebase avoids. The path is
+    # reported too, so the sentence can be checked against something.
+    from pathlib import Path as _Path
+
+    on_disk = ""
+    try:
+        from ..design.assets import DesignAssetStore as _Store
+
+        candidate = _Store().directory / asset.filename
+        if candidate.exists() and candidate.stat().st_size > 0:
+            on_disk = str(candidate)
+    except Exception:
+        on_disk = ""
+
+    if on_disk:
+        return ok(
+            "write_research_brief",
+            f"Wrote a brief from {comparison['count']} stored paper(s): "
+            f"{asset.filename}, and read it back from disk.",
+            device=ctx.device_id,
+            asset_id=asset.asset_id,
+            filename=asset.filename,
+            path=on_disk,
+            papers=comparison["count"],
+            gaps=gaps["gap_count"],
+            verified=True,
+        )
+    return ok(
+        "write_research_brief",
+        f"I saved the brief record ({asset.filename}) but could not find the "
+        "file on disk afterwards, so I cannot report it as written.",
+        device=ctx.device_id,
+        asset_id=asset.asset_id,
+        filename=asset.filename,
+        papers=comparison["count"],
+        gaps=gaps["gap_count"],
+        verified=False,
+    )
+
 async def list_papers(ctx: ToolContext, project_id: str = "", query: str = "") -> Any:
     """List stored references.
 
@@ -532,6 +712,25 @@ SPECS = [
 
         ),
         list_papers,
+    ),
+    (
+        ToolSpec(
+            name="write_research_brief",
+            description=("Save a brief from the stored papers, built only from "
+                         "their own metadata -- it invents no citations."),
+            agent="research",
+            # LOW, not READ: it writes a file. It is not EXTERNAL like
+            # `write_file` because the caller names no path -- the destination
+            # is the artifact store and the filename comes from `safe_filename`,
+            # so it cannot overwrite an unrelated file. That is the same shape
+            # as `add_paper`, which is LOW and needs no confirmation. Leaving it
+            # at READ claimed a mutation-free operation while persisting state.
+            risk=RiskLevel.LOW,
+            allowed_devices=["laptop_main"],
+            parameters={"project_id": "string", "title": "string"},
+            tags=["research", "artifact", "write"],
+        ),
+        write_research_brief,
     ),
     (
         ToolSpec(

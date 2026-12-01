@@ -24,3 +24,10 @@ pillow>=10.0
 # Attachment pipeline — PDF text extraction (pure-Python; /ai/process-attachments
 # extracts real text from uploaded PDFs and reports encrypted/unreadable truthfully)
 pypdf>=5.0
+
+# Document/deck generation — real .docx and .pptx output (jarvis/design/docs.py,
+# jarvis/design/deck.py). Without these the generators cannot produce files; the
+# outline/HTML fallbacks still work but no real Word/PowerPoint artifact can.
+python-docx>=1.2.0
+python-pptx>=1.0.2
+openpyxl>=3.1.0

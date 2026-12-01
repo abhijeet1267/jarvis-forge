@@ -383,3 +383,55 @@ def test_a_non_http_endpoint_is_refused():
     text = source.read_text(encoding="utf-8")
     assert '@app.put("/mcp/config")' in text
     assert 'parsed.scheme not in ("http", "https")' in text
+
+# -- an MCP tool as a mission step is gated, not trusted -------------------
+
+def test_an_allowlisted_mcp_tool_registers_as_a_gated_tool() -> None:
+    """Mission participation rests on this: the tool must be EXTERNAL and need
+    a person, exactly like any other consequential action.
+
+    An MCP server is remote and its result is data, so nothing about it earns
+    trust. If the registration ever defaulted to a lower tier or to
+    `requires_confirmation=False`, an MCP step would run inside a mission without
+    anyone approving it -- and the transport tests would still all pass.
+    """
+    from jarvis.core.models import RiskLevel
+    from jarvis.integrations import mcp_client
+    from jarvis.tools.mcp_tools import specs_for
+
+    config = mcp_client.MCPConfig(
+        name="stub", url="http://127.0.0.1:1/mcp", allowed_tools=("echo",))
+    specs = specs_for(mcp_client.MCPConnector(config))
+
+    assert len(specs) == 1, "an allowlisted tool must produce exactly one spec"
+    spec, handler = specs[0]
+    assert spec.name == "mcp__stub__echo"
+    assert int(spec.risk) == int(RiskLevel.EXTERNAL), (
+        "an MCP call acts on a remote system; it cannot be a read")
+    assert spec.requires_confirmation is True, (
+        "an MCP tool must be approved by a person before it runs")
+    assert spec.reversible is False, (
+        "a remote call cannot be undone locally, so it must not claim to be")
+    assert callable(handler)
+
+def test_no_mcp_tools_register_when_nothing_is_configured() -> None:
+    """An unconfigured server contributes nothing -- not an empty tool to fail on."""
+    from jarvis.integrations import mcp_client
+    from jarvis.tools.mcp_tools import specs_for
+
+    empty = mcp_client.MCPConfig(name="", url="", allowed_tools=())
+    assert specs_for(mcp_client.MCPConnector(empty)) == []
+
+def test_discovery_does_not_widen_the_allowlist() -> None:
+    """The server naming a tool is not the same as the user approving it."""
+    from jarvis.integrations import mcp_client
+    from jarvis.tools.mcp_tools import specs_for
+
+    config = mcp_client.MCPConfig(
+        name="stub", url="http://127.0.0.1:1/mcp",
+        # What the server advertises is irrelevant; only this list registers.
+        allowed_tools=("echo",))
+    names = {spec.name for spec, _ in specs_for(mcp_client.MCPConnector(config))}
+
+    assert names == {"mcp__stub__echo"}
+    assert not any("danger" in n for n in names)

@@ -80,6 +80,12 @@ enum APIModels {
         let branch: String?
         let source_root: String?
         let python: String?
+        /// The data home (profile) the answering backend is serving, collapsed
+        /// to `~` by the server. `source_root` names the *checkout*, which two
+        /// launches of the same checkout share even when they were given
+        /// different `JARVIS_HOME` values; this field is the one that tells
+        /// them apart. Absent from a build that predates it (older backend).
+        let profile: String?
     }
 
     /// The backend's own verdict on whether its running code is older than the
@@ -187,12 +193,31 @@ enum APIModels {
         /// like "explain the second part" had nothing to refer to. The session id
         /// is what the backend uses to scope a conversation, to thread history
         /// to the model, and to keep two conversations apart.
-        init(text: String, sessionId: String? = nil) {
+        /// `workspaceId` is the project the person has selected app-wide.
+        ///
+        /// It travels as command context so the backend can attach the work to
+        /// that project. Without it a mission created while several projects
+        /// were open carried no project at all -- the backend only attributed
+        /// work automatically when exactly one was open, and declined otherwise.
+        /// `source` says which surface the words came from, and the backend uses
+        /// it to decide whether a bare "yes" may resolve a pending confirmation.
+        ///
+        /// It was hardcoded `"native"`, which made every spoken turn
+        /// indistinguishable from a typed one -- so a person who said "yes" to an
+        /// approval had it read as an unrecognised command while the approval
+        /// stayed parked. Only the voice surface is allowed to resolve by
+        /// utterance; a typed "yes" still has to go through the approval UI.
+        init(text: String, sessionId: String? = nil, workspaceId: String? = nil,
+             source: String = "native") {
             self.text = text
             self.session_id = sessionId
             self.device_id = "laptop_main"
-            self.source = "native"
-            self.context = [:]
+            self.source = source
+            var context: [String: String] = [:]
+            if let workspaceId, !workspaceId.isEmpty {
+                context["workspace_id"] = workspaceId
+            }
+            self.context = context
         }
     }
 
@@ -234,6 +259,99 @@ enum APIModels {
         let duration_ms: Int?
         let session_id: String?
         let blocked_reason: String?
+
+        // --- Mission identity ---------------------------------------------
+        //
+        // The server records the command as a mission and names it here. It
+        // carries no verdict: the record it names is read separately
+        // (`GET /missions/{mission_id}`), and its `state`/`verdict` are the
+        // structured answer to "did it work". Without this field the app
+        // could not even ask.
+        let mission_id: String?
+        /// True only when the backend cannot say what happened — a
+        /// deduplicated command whose original outcome was never recorded.
+        /// Distinct from a failure (known) and from "in progress" (has an
+        /// owner), so it maps to its own phase rather than to `failed`.
+        let unknown: Bool?
+        /// What long-term memory was actually placed in this turn's prompt.
+        ///
+        /// Field names come from a live response, not from the class. The
+        /// interesting part is `retrieved`: metadata for each memory that
+        /// reached the model — id, scope, category, source type, score —
+        /// deliberately without the memory's text. That distinction is what
+        /// makes the inspector honest: it can name and link the source without
+        /// re-displaying personal text the person did not ask to see again.
+        ///
+        /// Absent for a rule-routed answer, because memory is only retrieved on
+        /// the model path. A surface must therefore treat `nil` as "no model
+        /// turn" and an empty `retrieved` as "a model turn that recalled
+        /// nothing" — two different things that would both be wrong to show as
+        /// "no memory used".
+        let memory_context: MemoryContextSummary?
+    }
+
+    /// The part of `memory_context` the interface actually shows.
+    ///
+    /// Everything the server sends is optional here: a backend that predates
+    /// this field, or one whose retrieval was disabled, must decode cleanly.
+    struct MemoryContextSummary: Codable, Equatable {
+        struct Retrieved: Codable, Identifiable, Equatable {
+            let memory_id: String
+            let scope: String?
+            let category: String?
+            let source_type: String?
+            let project_id: String?
+            let conversation_id: String?
+            let score: Double?
+            let pinned: Bool?
+
+            var id: String { memory_id }
+        }
+
+        /// How retrieval was configured for the turn: off/light/balanced/deep.
+        let mode: String?
+        /// Metadata for every memory that was included in the prompt.
+        let retrieved: [Retrieved]?
+        /// How many candidates the search considered before ranking.
+        let considered: Int?
+        /// How many were dropped for the context budget.
+        let dropped_for_budget: Int?
+        /// Size of the memory block that was sent.
+        let chars: Int?
+        let estimated_tokens: Int?
+    }
+
+    // MARK: - Response preferences
+
+    /// One enumerated response setting, as `/ai/response-preferences` returns it.
+    ///
+    /// `pinned_by_environment` is the important field: when an operator variable
+    /// fixes the value, the picker is disabled and names the variable. Showing a
+    /// live-looking control that cannot take effect is the failure this prevents.
+    struct ResponsePreference: Codable, Identifiable, Equatable {
+        let key: String
+        let value: String
+        let stored: String?
+        let `default`: String?
+        let values: [String]
+        let awaiting_restart: Bool?
+        let pinned_by_environment: Bool?
+        let pinned_by: String?
+
+        var id: String { key }
+    }
+
+    struct ResponsePreferenceList: Codable {
+        let choices: [ResponsePreference]
+    }
+
+    struct ResponsePreferenceSaveReply: Codable {
+        let saved: Bool?
+        let choice: ResponsePreference?
+    }
+
+    struct ResponsePreferenceWrite: Codable {
+        let value: String
     }
 
     // MARK: - Confirmations
@@ -261,7 +379,13 @@ enum APIModels {
         let created_at: String?
         let resolved_at: String?
         let requested_by_session: String?
+        /// Which surface raised it, and which mission owns it when a mission
+        /// step did. Both come from the backend; the screen uses them to send a
+        /// mission step to Mission Control instead of offering an Approve button
+        /// the backend would refuse.
         let requested_surface: String?
+        let mission_id: String?
+        let mission_step: String?
         let approved_by_session: String?
         let approved_surface: String?
 
@@ -297,6 +421,35 @@ enum APIModels {
     /// The server sends ``type``, ``owner``, ``platform``, ``trust_level``,
     /// ``online`` and ``auth_state``, so every device rendered as "unknown"
     /// and the type-specific icon in ``DevicesView`` never matched.
+    /// One message queued for a paired device.
+    ///
+    /// `delivered` and `acknowledged` are separate because they are separate
+    /// facts: the device having the bytes is not the device having shown them.
+    struct DeviceMessage: Codable {
+        let message_id: String
+        let device_id: String?
+        let kind: String
+        let body: String
+        let created_at: Double?
+        let delivered: Bool?
+        let acknowledged: Bool?
+    }
+
+    /// What the Mac posts to queue a message.
+    struct DeviceMessageRequest: Codable {
+        let device_id: String
+        let kind: String
+        let body: String
+    }
+
+    /// The queueing answer. `state` is "accepted" -- nothing has reached the
+    /// device yet, and the card says so rather than implying delivery.
+    struct DeviceMessageAck: Codable {
+        let ok: Bool?
+        let state: String?
+        let message: DeviceMessage?
+    }
+
     struct Device: Codable, Identifiable {
         let device_id: String
         /// The kind of device: "computer", "phone", "tablet".
@@ -310,22 +463,94 @@ enum APIModels {
         let paired_at: String?
         let last_seen: String?
         let is_host: Bool?
+        /// Whether this Mac can prove the device is reachable *now*:
+        /// "connected" | "unreachable" | "unknown" | "revoked", derived
+        /// server-side from the age of the last authenticated request.
+        ///
+        /// Deliberately separate from `online`, which is the policy engine's
+        /// eligibility flag -- set at pairing and never cleared. Rendering
+        /// `online` as "Connected" claimed a live session with a phone that
+        /// had not been heard from since it paired.
+        let reachability: String?
+        /// Whether the gateway holds a live session token for this device:
+        /// "valid" | "expired" | "revoked" | "unknown".
+        ///
+        /// A third question, separate from trust (`auth_state`) and reachability
+        /// (`reachability`). Trust says the device is allowed; reachability says
+        /// the Mac heard from it recently; this says there is a credential the
+        /// device can still use. A phone that paired yesterday, sent a command
+        /// an hour ago and then signed out is paired, unreachable and expired --
+        /// all three at once, and none of them implies another.
+        let session_state: String?
+        /// Seconds left on that session, when one is live.
+        let session_seconds_left: Int?
+        /// Server-side details the device reports about itself. `device_name`
+        /// is the name the companion sent when it redeemed its pairing code;
+        /// `gateway_client` is where it connected from.
+        let metadata: [String: String]?
+        /// Messages queued for this device that it has not collected.
+        ///
+        /// Non-zero on a device with no live session is a stranded queue: the
+        /// messages will not be collected, because a re-pair mints a new device
+        /// id. The UI says so rather than leaving "queued" to read as "on its
+        /// way".
+        let queued_messages: Int?
 
         var id: String { device_id }
 
         /// What to show as the device's name.
         ///
-        /// The server has no display name for a device -- it has an owner and
-        /// a type. Inventing a name would be a fabrication; the device id is
-        /// the truth the server actually holds.
+        /// This used to return the id unconditionally, on the reasoning that
+        /// the server had no display name. That stopped being true: a paired
+        /// companion reports its own name and the registry stores it in
+        /// `metadata.device_name`. Showing "phone_c6ea4582" while the server
+        /// holds "sdk_gphone64_arm64" is not honesty, it is ignoring the
+        /// answer. The id remains the fallback, because a device that never
+        /// reported a name genuinely has none.
         var displayName: String {
-            device_id
+            if let name = metadata?["device_name"]?.trimmingCharacters(in: .whitespaces),
+               !name.isEmpty {
+                return name
+            }
+            return device_id
         }
 
         /// The device's type, as the server names it.
         var deviceType: String {
             type ?? "unknown"
         }
+    }
+
+    /// The companion gateway, as the backend that owns it reports it.
+    ///
+    /// Read from `GET /companion/status`, which answers from the managed
+    /// subprocess rather than from a guess that the port is up.
+    struct CompanionStatus: Codable {
+        let running: Bool
+        let port: Int
+        let lan_mode: Bool
+        let detail: String
+
+        /// How the gateway is reachable, in the words that matter for security.
+        ///
+        /// The distinction is the whole point of the loopback default: a
+        /// loopback gateway can only be reached from this Mac or through a
+        /// transport like `adb reverse`, while a LAN gateway accepts
+        /// connections from the network.
+        var bindDescription: String {
+            lan_mode ? "All interfaces (\(port))" : "This Mac only (\(port))"
+        }
+    }
+
+    /// A short-lived pairing code, minted on the Mac and redeemed by the device.
+    ///
+    /// The code is single-use and expires; the fingerprint is what the device
+    /// pins, so it can refuse an impostor before sending anything.
+    struct PairingCode: Codable {
+        let code: String
+        let certificate_fingerprint: String
+        let expires_in_seconds: Int
+        let companion_port: Int
     }
 
     struct PairingRequest: Codable, Identifiable {
@@ -335,6 +560,89 @@ enum APIModels {
         let requested_at: String?
 
         var id: String { pairing_id }
+    }
+
+    // MARK: - This Mac
+
+    // `BackendIdentityResponse` / `BackendIdentity` / `BackendCodeFreshness`
+    // already live near the top of this file, for the backend-recovery screen.
+    // The Devices workspace reads the same route and uses the same models --
+    // a second `BackendIdentity` here was an invalid redeclaration, and a
+    // second shape for one response would be the drift this file exists to
+    // avoid.
+
+    // MARK: - Audit
+
+    /// One row of the ledger, as `GET /audit` returns it.
+    ///
+    /// `device` is the device the action was attributed to, which is what makes
+    /// a per-device activity list possible without a second log.
+    struct AuditRecord: Codable, Identifiable {
+        let log_id: String
+        let request_id: String?
+        let device: String?
+        let intent: String?
+        let tool: String?
+        let target: String?
+        let risk: String?
+        let result: String?
+        let detail: AnyCodable?
+        let prev_hash: String?
+
+        var id: String { log_id }
+
+        /// One line for the activity row: what was attempted and what happened.
+        var summary: String {
+            let what = (intent?.isEmpty == false ? intent! : tool) ?? "activity"
+            let outcome = result?.isEmpty == false ? result! : "recorded"
+            return "\(what) — \(outcome)"
+        }
+    }
+
+    // MARK: - Capabilities
+
+    /// A tool the policy engine can evaluate, from `GET /tools`.
+    struct ToolInfo: Codable, Identifiable {
+        let name: String
+        let agent: String?
+        let risk: Int?
+        let risk_label: String?
+        let requires_confirmation: Bool?
+        let description: String?
+        let aliases: [String]?
+
+        var id: String { name }
+
+        /// The risk tier in the engine's own words. The ints are the server's
+        /// `RiskLevel` (0 read … 4 physical); anything unrecognised is reported
+        /// as unknown rather than guessed down to "read".
+        var riskName: String {
+            risk_label ?? "unknown"
+        }
+
+        /// Whether granting this could change the world on its own. Drives the
+        /// warning shown before a grant, so the owner is not asked to approve a
+        /// destructive capability as if it were a read.
+        var isConsequential: Bool {
+            (risk ?? 0) >= 2
+        }
+    }
+
+    // MARK: - Permission rows
+
+    /// An explicit grant or denial, from `GET /permissions/policy`.
+    ///
+    /// `device` null means the row applies with no device named, which the
+    /// engine reads differently in each direction (see `_latest_permission`).
+    struct PermissionRow: Codable, Identifiable {
+        let tool: String
+        let device: String?
+        let granted: Int?
+        let granted_at: String?
+        let revoked_at: String?
+
+        var id: String { "\(tool)|\(device ?? "*")" }
+        var isGranted: Bool { (granted ?? 0) == 1 && revoked_at == nil }
     }
 
     // MARK: - Tasks
@@ -428,6 +736,20 @@ enum APIModels {
 
     // MARK: - Memory
 
+    /// One row of the conversation sidebar. Metadata only -- opening a
+    /// conversation fetches its messages, so the list stays cheap however long
+    /// the retained history grows.
+    struct ConversationSummary: Codable, Identifiable {
+        let id: String
+        let title: String?
+        let last_activity: String?
+        let preview: String?
+        let project_id: String?
+        let pinned: Bool?
+        let archived: Bool?
+        let message_count: Int?
+    }
+
     struct MemoryItem: Codable, Identifiable {
         let id: String?
         let content: String?
@@ -435,6 +757,25 @@ enum APIModels {
         let project_id: String?
         let created_at: String?
         let updated_at: String?
+        // Provenance. Optional because a record written before these fields
+        // existed decodes without them -- an old memory is not an error.
+        // `source_type` is what distinguishes a fact the person stated from one
+        // the assistant inferred; `status` says whether it is still current.
+        let category: String?
+        let source_type: String?
+        let status: String?
+        let confidence: Double?
+        //: The server sends a number (0.5). Declared `String?` here, so every
+        //: decode failed with "items.Index 0.importance has an unexpected type"
+        //: and the whole Memory screen showed an error instead of the list.
+        //: Verified against a live payload: `importance :: float :: 0.5`.
+        let importance: Double?
+        let pinned: Bool?
+        let summary: String?
+        let conversation_id: String?
+        let source_message_id: String?
+        let supersedes_id: String?
+        let last_recalled_at: String?
 
         var identifier: String { id ?? UUID().uuidString }
     }
@@ -442,6 +783,12 @@ enum APIModels {
     struct MemoryResponse: Codable {
         let stats: [String: AnyCodable]?
         let items: [MemoryItem]?
+        /// Total the same filters would return, and the page that was served.
+        /// Optional because an older backend answers without them; the list then
+        /// falls back to "all items fetched" rather than inventing a total.
+        let total: Int?
+        let limit: Int?
+        let offset: Int?
     }
 
     struct CreateMemoryRequest: Codable {
@@ -770,12 +1117,83 @@ enum APIModels {
     }
     struct AgentList: Codable { let agents: [AgentSummary]? }
 
+    struct CodingBackend: Codable, Identifiable, Equatable {
+        let id: String
+        let label: String
+        let available: Bool
+        let detail: String?
+    }
+
     struct CodingAvailability: Codable {
         let available: Bool
         let agent: String?
         let detail: String?
         let requires_approval: Bool?
+        /// Each coding path this machine can run, with its own state. `available`
+        /// above is true when *any* of these is — so a screen can say which one
+        /// to use instead of "coding is unavailable" while a provider is fine.
+        let backends: [CodingBackend]?
     }
+    /// A fix the model proposed for one file. `diff` is what a person reviews;
+/// nothing has been written when this arrives.
+    struct CodingProposalResult: Codable {
+        let path: String
+        let diff: String
+        let summary: String?
+        let applies: Bool?
+        let reason: String?
+        /// The exact pair the model proposed. Applying re-proposes this pair, so a
+        /// stale `old` is refused rather than written over newer content.
+        let old: String?
+        let new: String?
+        let change: ProposalChange?
+        /// The server-owned proposal the proposer persisted. The client keeps its id
+        /// and sends that back on apply; the patch itself is read from the row.
+        let proposal: CodingProposalRecord?
+        /// The server's digest of the stored patch, for display and approval binding.
+        let proposal_digest: String?
+    }
+
+    /// The change object the proposer returns alongside the diff.
+    struct ProposalChange: Codable {
+        let path: String?
+        let relative: String?
+        let old: String?
+        let new: String?
+        let proposal_digest: String?
+    }
+
+    /// The server's answer to a review decision, carrying the settled proposal.
+    struct CodingProposalDecision: Codable {
+        let ok: Bool?
+        let proposal: CodingProposalRecord?
+    }
+
+    /// A proposal the SERVER created. The patch here is the stored one; the client
+    /// never supplies patch content when applying.
+    struct CodingProposalRecord: Codable {
+        let proposal_id: String?
+        let workspace_id: String?
+        let path: String?
+        let old: String?
+        let new: String?
+        let diff: String?
+        let proposal_digest: String?
+        let status: String?
+        let created_at: String?
+        let expires_at: String?
+        let decision: String?
+    }
+
+    /// The result of applying a fix: a backup path on success, an error otherwise.
+    struct CodingApplyOutcome: Codable {
+        let ok: Bool
+        let backup: String?
+        let error: String?
+        let path: String?
+        let replacements: Int?
+    }
+
     struct CodingTaskResult: Codable {
         let ok: Bool
         let job_id: String?
@@ -908,6 +1326,71 @@ enum APIModels {
     }
     struct PublishingBoundary: Codable { let supported: Bool?; let reason: String? }
 
+    // MARK: - Selection transform (POST /context/transform)
+
+    /// The body of `POST /context/transform`, exactly as
+    /// `jarvis/api/context_routes.py` reads it: `text` (the explicitly-selected
+    /// passage), `action`, and an optional `target_language` that only the
+    /// translate action consumes.
+    ///
+    /// The selection travels in the body because that is the route's privacy
+    /// boundary: it never reads the clipboard, the focused window or the
+    /// accessibility tree. The caller supplies the passage.
+    struct ContextTransformRequest: Codable {
+        let text: String
+        let action: String
+        let target_language: String?
+
+        init(text: String, action: String, targetLanguage: String? = nil) {
+            self.text = text
+            self.action = action
+            self.target_language = targetLanguage
+        }
+    }
+
+    /// What `/context/transform` answers.
+    ///
+    /// Success (`jarvis/context/selected.py` `_json_result`): `{"ok": true,
+    /// "action", "output", "untrusted", "truncated", "characters"}`. A `200`
+    /// with `ok: false` is the backend saying no model answered — the reason
+    /// is in `error` and there is no `output`; showing it as an empty answer
+    /// would present a refused transform as a silent one. Refusals the route
+    /// raises as 4xx (empty selection, unknown action, oversized passage)
+    /// never reach this decoder: `APIError.httpError` carries the server's
+    /// `detail` sentence.
+    struct ContextTransformResponse: Codable {
+        let ok: Bool
+        let action: String
+        let output: String?
+        let error: String?
+        /// Always `true` from this route: the selection is fenced as untrusted
+        /// data. Kept so the interface can say so rather than assume.
+        let untrusted: Bool?
+        /// True when the passage exceeded the backend's 20,000-character limit
+        /// and only the leading part was transformed.
+        let truncated: Bool?
+        let characters: Int?
+    }
+
+    /// The five transforms the backend implements (`ACTIONS` in
+    /// `jarvis/context/selected.py`). Raw values are the wire strings; an
+    /// unknown action is refused by the route with a 422.
+    enum ContextAction: String, CaseIterable, Identifiable {
+        case explain, summarize, rewrite, translate, extract
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .explain: return "Explain"
+            case .summarize: return "Summarize"
+            case .rewrite: return "Rewrite"
+            case .translate: return "Translate"
+            case .extract: return "Extract facts"
+            }
+        }
+    }
+
 }
 
 /// A type-erased Codable value for flexible JSON fields.
@@ -1036,7 +1519,7 @@ extension APIModels {
             if let value = try? single.decode(String.self) { self = .string(value); return }
             // An array or object in a tool param is rare but legal; keep it as
             // text rather than failing the whole mission list over it.
-            self = .string(String(describing: try single.decode(JSONValue.self)))
+            self = .string(try single.decode(JSONValue.self).text)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -1063,14 +1546,59 @@ extension APIModels {
     }
 
     /// Any JSON value, used only to keep an unexpected shape as text.
+    ///
+    /// The fallback above promises to keep an array or object "as text rather
+    /// than failing the whole mission list", but it only ever decoded a
+    /// `String`, so the very shapes it was written for threw instead. Measured
+    /// 2026-11-29: Mission Control showed "Unexpected response format:
+    /// /missions: missions.Index 0.steps.Index 1." with one live mission whose
+    /// S2 carried `"modifiers": ["cmd"] -- a shortcut's required list of
+    /// modifier keys. One legal step param blinded the entire screen, and the
+    /// approval it was waiting on could not be reached from the Mac at all.
     indirect enum JSONValue: Codable {
         case value(String)
+        case array([JSONValue])
+        case object([String: JSONValue])
+        case number(Double)
+        case bool(Bool)
+        case null
+
         init(from decoder: Decoder) throws {
-            self = .value(String(describing: try decoder.singleValueContainer().decode(String.self)))
+            let single = try decoder.singleValueContainer()
+            if single.decodeNil() { self = .null; return }
+            if let b = try? single.decode(Bool.self) { self = .bool(b); return }
+            if let n = try? single.decode(Double.self) { self = .number(n); return }
+            if let s = try? single.decode(String.self) { self = .value(s); return }
+            if let a = try? single.decode([JSONValue].self) { self = .array(a); return }
+            if let o = try? single.decode([String: JSONValue].self) { self = .object(o); return }
+            self = .value("<undecodable>")
         }
+
         func encode(to encoder: Encoder) throws {
             var single = encoder.singleValueContainer()
-            if case .value(let text) = self { try single.encode(text) }
+            switch self {
+            case .value(let text): try single.encode(text)
+            case .array(let items): try single.encode(items)
+            case .object(let map): try single.encode(map)
+            case .number(let n): try single.encode(n)
+            case .bool(let b): try single.encode(b)
+            case .null: try single.encodeNil()
+            }
+        }
+
+        /// Compact JSON-ish text for a row that just needs to show the value.
+        var text: String {
+            switch self {
+            case .value(let text): return text
+            case .number(let n):
+                return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
+            case .bool(let b): return b ? "true" : "false"
+            case .null: return ""
+            case .array(let items): return "[" + items.map(\.text).joined(separator: ", ") + "]"
+            case .object(let map):
+                return "{" + map.sorted { $0.key < $1.key }
+                    .map { "\($0.key): \($0.value.text)" }.joined(separator: ", ") + "}"
+            }
         }
     }
 
@@ -1574,9 +2102,60 @@ extension APIModels {
         /// so a mission from an older backend still decodes.
         let plan_revision: Int?
 
+        /// The confirmation the mission is waiting on right now, if any.
+        ///
+        /// Computed by the backend from the parked step. The app used to find
+        /// this by scanning step details for "confirmation " and taking the
+        /// first, which returns a *spent* id once an earlier step has been
+        /// approved and run -- so a mission that parked on S2 and then on S3
+        /// resumed with S2's id, the runner refused it, and Run put the mission
+        /// back to waiting. Optional so a mission from an older backend still
+        /// decodes; empty means "nothing to approve".
+        let parked_confirmation: String?
+
+        /// Whether the parked approval can still be answered, and for how long.
+        ///
+        /// A confirmation expires after `confirm_timeout` (300 s by default).
+        /// Without this the app offered Allow for a card that was already
+        /// dead, and pressing it ran the mission with a spent id -- which the
+        /// runner correctly refused by moving the mission to BLOCKED. The
+        /// button was the problem, not the rule.
+        let parked_approval: ParkedApproval?
+
         var id: String { mission_id }
 
         var revision: Int { plan_revision ?? 0 }
+    }
+
+    /// The backend's own verdict on the parked confirmation.
+    struct ParkedApproval: Codable {
+        let confirmation_id: String?
+        let state: String?
+        let expires_in_seconds: Int?
+        let can_approve: Bool?
+
+        /// True only when the backend says the id is pending and unexpired.
+        var isAnswerable: Bool { can_approve == true }
+
+        /// A person-facing sentence for a card that can no longer be answered.
+        var expiredNote: String? {
+            guard !isAnswerable else { return nil }
+            switch (state ?? "").lowercased() {
+            case "expired":
+                return "This approval expired before it was answered, so it can "
+                    + "no longer authorize the step. The mission is parked; run it "
+                    + "again to be asked afresh."
+            case "approved", "denied":
+                return "This approval was already answered, so it cannot be "
+                    + "submitted again."
+            case "":
+                return "The backend is not reporting this approval, so this app "
+                    + "will not offer to submit it."
+            default:
+                return "This approval is no longer pending (\(state ?? "unknown")), "
+                    + "so it cannot authorize the step."
+            }
+        }
     }
 
     struct MissionCondition: Codable, Identifiable {
@@ -1599,8 +2178,20 @@ extension APIModels {
         /// The tool call this step makes, as the server recorded it. Optional so
         /// a step written by an older server still decodes.
         let params: ToolParams?
+        /// Steps that must finish before this one may start.
+        ///
+        /// The backend has always sent this (`MissionStep.to_dict` carries
+        /// `depends_on`); the app simply did not decode it, so a step waiting on
+        /// another looked identical to one that was free to run -- which is the
+        /// difference between "the mission is stuck" and "the mission is
+        /// working". Optional so a step from an older server still decodes.
+        let depends_on: [String]?
 
         var id: String { step_id }
+
+        /// Names of the steps this one waits on, empty when it is immediately
+        /// eligible.
+        var dependencies: [String] { depends_on ?? [] }
     }
 
     struct MissionList: Codable {
@@ -1983,6 +2574,69 @@ extension APIModels {
         let evidence_id: String?
     }
 
+    /// `GET /missions/{id}/receipt` — the portable Outcome Receipt.
+    ///
+    /// Every field mirrors `jarvis.core.proofgraph.outcome_receipt` one for one.
+    /// The receipt reports a *plan*, not a row count (`plan_revision` vs
+    /// `record_version`), and it admits citations it could not resolve
+    /// (`unresolvable_evidence`) instead of dropping them. Conditions here omit
+    /// the verifier that `MissionCondition.to_dict` carries — a receipt is a
+    /// record of what was observed, so nothing is invented to fill that gap.
+    struct MissionReceipt: Codable {
+        let receipt_version: Int
+        let mission_id: String
+        let objective: String
+        let request: String
+        let state: String
+        let verdict: String
+        let plan_revision: Int
+        let record_version: Int
+        let conditions: [ReceiptCondition]
+        let steps: [ReceiptStep]
+        let recovery_attempts: Int
+        let evidence_references: [ReceiptEvidenceReference]
+        let unresolvable_evidence: [String]
+        let evidence_integrity: String
+        /// The receipt's own statement of what it does not establish.
+        let honesty: String
+
+        var id: String { mission_id }
+    }
+
+    struct ReceiptCondition: Codable, Identifiable {
+        let condition_id: String
+        let statement: String
+        let status: String
+        /// What the observer saw, when it ran. Optional so a condition that was
+        /// never observed (the honest "unknown") still decodes.
+        let observation: String?
+        let evidence: [String]
+
+        var id: String { condition_id }
+    }
+
+    struct ReceiptStep: Codable, Identifiable {
+        let step_id: String
+        let title: String
+        /// Optional, as `MissionStep` already treats these two: a step the
+        /// planner left without a tool must not fail the whole receipt.
+        let tool: String?
+        let status: String
+        let detail: String?
+
+        var id: String { step_id }
+    }
+
+    struct ReceiptEvidenceReference: Codable, Identifiable {
+        /// The condition this observation was recorded against. The same
+        /// evidence can back more than one condition, so the pair is the id.
+        let condition_id: String
+        let evidence_id: String
+        let observation: String
+
+        var id: String { condition_id + ":" + evidence_id }
+    }
+
     // MARK: - ParallelWorld
 
     struct FileOperation: Codable, Hashable {
@@ -2036,6 +2690,31 @@ extension APIModels {
         let applied: Bool
         let results: [FileApplyEntry]
         let rolled_back: [String]?
+        /// What `apply` wrote, so `/files/undo` can reverse exactly those files.
+        ///
+        /// The backend's undo takes this object back verbatim and refuses where a
+        /// file changed since. It was being decoded away, which is why the undo
+        /// route had no caller: the client could apply but never reverse.
+        ///
+        /// Kept opaque deliberately. The entries carry `original_b64`, which is
+        /// the entire previous file content encoded -- large, and nothing the UI
+        /// has any business reading. Passing it through unchanged is both the
+        /// smaller decode and the one that cannot misrepresent what undo would do.
+        let journal: JSONValue?
+    }
+
+    /// The caller-held record of what an apply wrote, passed back unchanged.
+    struct FileUndoRequest: Codable {
+        let journal: JSONValue
+        /// Undo is a write. The backend refuses without an explicit approval,
+        /// so this is not a default that can be forgotten.
+        let approved: Bool
+    }
+
+    struct FileUndoResult: Codable {
+        let undone: Bool
+        let refused: String?
+        let results: [FileApplyEntry]
     }
 
     struct FileApplyEntry: Codable {
@@ -2461,6 +3140,10 @@ extension APIModels {
 
     struct MissionApproval: Codable {
         let confirmation_id: String
+        /// Empty when the step it authorizes names no file resource, so no
+        /// lease could apply. The backend's `/run` does not attach a lease
+        /// service today, so an empty value is the honest answer rather than a
+        /// lease minted to satisfy a shape.
         let lease_id: String
     }
 
@@ -3078,5 +3761,207 @@ extension APIModels {
             default: return nil
             }
         }
+    }
+}
+
+extension APIModels {
+
+    /// `GET /design/assets` — an artifact the backend actually stored.
+    ///
+    /// Every field mirrors `DesignAsset.as_dict()` one for one. The screen that
+    /// shows these must not invent an entry: an artifact is a file on disk with
+    /// a row pointing at it, and anything that cannot name its `filename` is not
+    /// one. `missionId` is empty for artifacts made outside a mission, which is
+    /// a normal state rather than a missing link.
+    struct DesignAsset: Codable, Identifiable {
+        let asset_id: String
+        let title: String
+        let kind: String
+        let format: String
+        let filename: String
+        let created_by: String
+        let project_id: String?
+        /// Absent in responses from a backend older than the column, so it is
+        /// optional rather than required — a decode failure would hide the whole
+        /// artifact list behind one missing key.
+        let mission_id: String?
+        let summary: String
+        let added_at: String?
+
+        var id: String { asset_id }
+
+        /// The mission that produced this, or nil. Empty and absent both mean
+        /// "no mission", and neither is an error.
+        var missionID: String? {
+            guard let value = mission_id, !value.isEmpty else { return nil }
+            return value
+        }
+
+        var projectID: String? {
+            guard let value = project_id, !value.isEmpty else { return nil }
+            return value
+        }
+    }
+
+    /// The counts `DesignAssetStore.stats()` returns. Typed rather than a free
+    /// dictionary because the shape is fixed and a wrong decode would blank the
+    /// whole list, not just the footer.
+    struct DesignAssetStats: Codable {
+        let assets: Int
+        let by_kind: [String: Int]?
+        let directory: String?
+    }
+
+    /// `GET /design/assets` envelope. `stats` is the backend's own count, kept
+    /// separate from `assets.count` so a paged list cannot be shown as the whole
+    /// library.
+    struct DesignAssetList: Codable {
+        let stats: DesignAssetStats?
+        let assets: [DesignAsset]
+    }
+}
+
+extension APIModels {
+
+    /// One mission the project has left unfinished, as
+    /// `project_continuation` reports it.
+    ///
+    /// `association` is the difference that matters: `"workspace"` means the
+    /// mission carries this project's id in its scope, and `"mentioned"` means
+    /// it only mentions the path in its request text. Resuming on a text match
+    /// would run work the project does not demonstrably own, so the screen must
+    /// show which one it is rather than treating both as "resume this".
+    struct UnfinishedMission: Codable, Identifiable {
+        let mission_id: String
+        let state: String
+        let request: String
+        let reason: String?
+        let association: String
+        let open_steps: [UnfinishedStep]
+
+        var id: String { mission_id }
+
+        /// Whether this project authoritatively owns the work.
+        var isLinkedToProject: Bool { association == "workspace" }
+    }
+
+    struct UnfinishedStep: Codable {
+        let title: String
+        let tool: String
+        let status: String
+    }
+
+    /// `GET /missions/continuation` — the read-only project report.
+    struct ProjectContinuation: Codable {
+        let ok: Bool
+        let message: String?
+        let workspace_id: String?
+        let project: String?
+        let root: String?
+        let available: Bool?
+        let unfinished_missions: [UnfinishedMission]
+        let next_step: String?
+    }
+}
+
+extension APIModels {
+    /// `GET /workspaces` — the coding projects currently open.
+    ///
+    /// A wrapper object rather than a bare array, which is what the route
+    /// returns. Typed here so a shape change is a compile error instead of a
+    /// silently empty selector.
+    struct OpenWorkspaceList: Codable {
+        let workspaces: [WorkspaceInfo]
+    }
+}
+
+// MARK: - Capability presets
+
+extension APIModels {
+    /// One preset, as `GET /permissions/presets` describes it.
+    ///
+    /// The counts come from the backend's own tool registry, so the screen shows
+    /// what the engine will actually do rather than a number this app computed
+    /// from a second copy of the rules.
+    struct PresetDescription: Codable, Identifiable {
+        let preset: String
+        let summary: String
+        let groups: [String]?
+        let group_labels: [String: String]?
+        let tool_count: Int
+        let denied_count: Int
+        let denied_by_group: [String: Int]?
+        let denied_tools: [String]?
+
+        var id: String { preset }
+
+        var displayName: String {
+            preset.prefix(1).uppercased() + preset.dropFirst()
+        }
+
+        /// The groups this preset allows, in the backend's own words.
+        var groupNames: [String] {
+            (groups ?? []).compactMap { group_labels?[$0] ?? $0 }.sorted()
+        }
+    }
+
+    /// The result of applying a preset.
+    struct PresetApplyResult: Codable {
+        let preset: String
+        let previous_preset: String?
+        let device: String?
+        let denied_count: Int
+        let written: [String]?
+        let preserved_manual_denials: [String]?
+        let granted_anything: Bool?
+    }
+
+    /// One capability and the state that decides it, from
+    /// `GET /devices/{id}/permissions`.
+    struct EffectiveCapability: Codable, Identifiable {
+        let tool: String
+        let group: String
+        let group_label: String?
+        let risk: String
+        let state: String
+        let reason: String
+        let requires_confirmation: Bool
+
+        var id: String { tool }
+
+        /// The state in words a person can act on. The raw values are the
+        /// server's, and several of them are close enough to confuse in a list
+        /// ("denied_manually" vs "restricted_by_preset"), which is precisely the
+        /// difference that tells someone how to fix it.
+        var stateLabel: String {
+            switch state {
+            case "allowed": return "Allowed"
+            case "confirmation_required": return "Asks first"
+            case "restricted_by_preset": return "Preset limit"
+            case "denied_manually": return "You denied"
+            case "denied_globally": return "Denied everywhere"
+            default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+            }
+        }
+
+        var stateKind: StatusKind {
+            switch state {
+            case "allowed": return .connected
+            case "confirmation_required": return .pending
+            case "restricted_by_preset", "denied_globally": return .idle
+            case "denied_manually": return .error
+            default: return .idle
+            }
+        }
+    }
+
+    /// Everything `GET /devices/{id}/permissions` reports.
+    struct EffectivePermissions: Codable {
+        let device_id: String
+        let preset: String
+        let preset_summary: String
+        let tool_count: Int
+        let states: [String: Int]
+        let capabilities: [EffectiveCapability]
     }
 }

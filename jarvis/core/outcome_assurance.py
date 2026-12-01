@@ -52,6 +52,14 @@ KINDS: Tuple[str, ...] = (
     "process_running",   # a process name is present in the process table
     "port_listening",    # a local TCP port accepts a connection
     "app_frontmost",     # macOS: the frontmost application is (or is not) a name
+    "desktop_element",   # macOS: an AX element is present, and optionally enabled
+    # macOS: an AX element's own value equals (or contains) an expected string.
+    # Distinct from `desktop_element`, which only answers "is it there". A note
+    # mission's whole point is the text, so presence cannot verify it: measured
+    # 2026-11-29, a mission that opened TextEdit, created a document and wrote
+    # the text reported `executed-but-unverifiable` because no condition could
+    # read the value back.
+    "desktop_text",
 )
 
 #: The only argv a ``command_output`` observer will run. An observer that runs
@@ -226,35 +234,85 @@ def observe_command(key: str, *, needle: str = "", args: Sequence[str] = (),
     return _run()
 
 
-def observe_process(name: str, *, absent: bool = False, timeout: float = DEFAULT_TIMEOUT_S) -> Observation:
+def _basename(path: str) -> str:
+    """The last path component of ``path``, without a trailing slash."""
+    return (path or "").strip().rstrip("/").rsplit("/", 1)[-1]
+
+
+def _names_match(candidate_path: str, needle: str, *, exact: bool = True) -> bool:
+    """Whether one row of ``ps -axo comm=`` names the process ``needle``.
+
+    ``ps`` emits the full executable path, so a substring test over the whole
+    row answers "yes" for ``Calculator`` whenever ``CalculatorHelper`` is the
+    only thing running. That is a false positive, and it is the difference
+    between a mission claiming VERIFIED about the process it asked for and
+    claiming it about a different one. The precise test compares the executable
+    basename for equality, case-insensitively (the macOS filesystem is). A
+    ``needle`` that is itself a path is reduced to its basename the same way, so
+    naming the absolute path still matches. ``exact=False`` reinstates the old
+    substring test for a caller that genuinely wants it.
+    """
+    candidate = (candidate_path or "").strip()
+    want = (needle or "").strip()
+    if not candidate or not want:
+        return False
+    if not exact:
+        return want.lower() in candidate.lower()
+    return _basename(candidate).lower() == _basename(want).lower()
+
+
+def observe_process(name: str, *, absent: bool = False, timeout: float = DEFAULT_TIMEOUT_S,
+                    grace: float = 0.0, exact: bool = True) -> Observation:
     """Report whether a process named ``name`` is in the process table.
 
     ``ps`` is used rather than a library so this reads the same table a person
     would. A read that fails is UNKNOWN, never "not running" -- an unread table
     is not evidence of absence.
+
+    Matching is exact by default: the executable's basename must equal ``name``
+    (case-insensitively), so ``Calculator`` does not match ``CalculatorHelper``.
+    ``exact=False`` restores the historical substring test for a caller that
+    really means "any process whose path contains this".
+
+    ``grace`` is a bounded wait used only for the *absent* case. A quit is
+    asynchronous: an application asked to close may still be exiting when the
+    check runs, so a single immediate look reports "still running" about a
+    process that is already on its way out. Measured: `close Calculator` quit the
+    app, and verification one moment later said "calculator is still running",
+    failing a condition that had in fact been satisfied. Waiting up to ``grace``
+    seconds for the process to disappear is still an observation -- it reads the
+    table again rather than assuming -- and it cannot turn absence into a false
+    pass, because the wait only ever ends on the process actually being gone.
     """
     def _run() -> Observation:
         import subprocess
+        import time as _time
 
-        try:
-            proc = subprocess.run(["/bin/ps", "-axo", "comm="], capture_output=True,
-                                  text=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return Observation(_UNKNOWN, f"the process table could not be read: {exc}")
-        if proc.returncode != 0:
-            return Observation(_UNKNOWN, "the process table could not be read")
-        table = proc.stdout or ""
-        needle = (name or "").strip()
-        if not needle:
-            return Observation(_UNKNOWN, "the condition names no process")
-        present = needle.lower() in table.lower()
-        if absent:
+        deadline = _time.monotonic() + max(0.0, float(grace))
+        while True:
+            try:
+                proc = subprocess.run(["/bin/ps", "-axo", "comm="], capture_output=True,
+                                      text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return Observation(_UNKNOWN, f"the process table could not be read: {exc}")
+            if proc.returncode != 0:
+                return Observation(_UNKNOWN, "the process table could not be read")
+            table = proc.stdout or ""
+            needle = (name or "").strip()
+            if not needle:
+                return Observation(_UNKNOWN, "the condition names no process")
+            present = any(_names_match(line, needle, exact=exact)
+                          for line in table.splitlines())
+            if absent:
+                if not present:
+                    return Observation(_VERIFIED, f"{needle} is no longer running")
+                if _time.monotonic() >= deadline:
+                    return Observation(_FAILED, f"{needle} is still running")
+                _time.sleep(0.25)
+                continue
             if present:
-                return Observation(_FAILED, f"{needle} is still running")
-            return Observation(_VERIFIED, f"{needle} is no longer running")
-        if present:
-            return Observation(_VERIFIED, f"{needle} is running")
-        return Observation(_FAILED, f"{needle} is not in the process table")
+                return Observation(_VERIFIED, f"{needle} is running")
+            return Observation(_FAILED, f"{needle} is not in the process table")
 
     return _run()
 
@@ -369,7 +427,9 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
             return None
         return lambda: observe_process(
             name, absent=bool(parsed.get("absent")),
-            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
+            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S),
+            grace=float(parsed.get("grace") or 0.0),
+            exact=bool(parsed.get("exact", True)))
     if kind == "port_listening":
         try:
             port = int(parsed.get("port"))
@@ -385,8 +445,168 @@ def observer_for_spec(spec: str) -> Optional[Callable[[], Observation]]:
         return lambda: observe_app_frontmost(
             name, absent=bool(parsed.get("absent")),
             timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
+    if kind == "desktop_element":
+        app = str(parsed.get("application") or "")
+        keyword = str(parsed.get("keyword") or "")
+        if not keyword:
+            return None
+        # A desktop step's own act-then-verify: the element it pressed is read
+        # back afterwards. `role` narrows an otherwise ambiguous name; `absent`
+        # inverts it for a step whose point is that the element went away.
+        return lambda: observe_desktop_element(
+            app, keyword, role=str(parsed.get("role") or ""),
+            absent=bool(parsed.get("absent")),
+            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
+    if kind == "desktop_text":
+        app = str(parsed.get("application") or "")
+        keyword = str(parsed.get("keyword") or "")
+        expected = str(parsed.get("expected") or "")
+        role = str(parsed.get("role") or "")
+        # Named by keyword OR role: a document's text area has no name of its
+        # own, so requiring a keyword made every note mission unobservable.
+        if not app or not (keyword or role) or not expected:
+            return None
+        return lambda window_id=0: observe_desktop_text(
+            app, keyword, expected, role=role, window_id=window_id,
+            timeout=float(parsed.get("timeout") or DEFAULT_TIMEOUT_S))
     return None
 
+
+def _window_ids(application: str) -> list:
+    """Every open window id for an application, newest first is not guaranteed."""
+    try:
+        from ..desktop import executor
+
+        found = executor.windows(application)
+    except Exception:  # noqa: BLE001 - a broken observer is a failed check
+        return []
+    rows = found.get("windows") if isinstance(found, dict) else None
+    return [int(r.get("window_id") or 0) for r in (rows or []) if int(r.get("window_id") or 0)]
+
+
+def observe_desktop_text(application: str, keyword: str, expected: str, *,
+                         role: str = "", window_id: int = 0,
+                         timeout: float = DEFAULT_TIMEOUT_S) -> "Observation":
+    """Read an Accessibility element's own value and compare it with ``expected``.
+
+    This is the observer a write mission needs. `observe_desktop_element` can say
+    *the element is there*, which is true of an empty document too -- so a note
+    mission driven by it would report a verification it never made. This reads
+    the value back and compares it with what the person asked for.
+
+    **Which document.** With a ``window_id`` the read is rooted at that window
+    and nowhere else; a window that is gone answers UNKNOWN rather than falling
+    back to another document. Without one, every open window of the application
+    is searched and the mission verifies only when **exactly one** holds the
+    expected text. Zero leaves it unverified, and more than one is ambiguous and
+    also unverified -- a check that cannot tell two documents apart must not
+    claim the one it was asked about.
+
+    Reading the frontmost document instead was the earlier behaviour, and it
+    would confirm a note the mission never wrote whenever another window
+    happened to contain the same words.
+
+    The comparison is on the **observed** prefix: the executor caps a reported
+    value at 300 characters, so a longer payload is compared against the same
+    number of characters rather than failing on a truncation this side did not
+    cause.
+    """
+    try:
+        from ..desktop import executor
+    except Exception as exc:  # noqa: BLE001
+        return Observation("unknown", f"observer error: {type(exc).__name__}: {exc}")
+
+    def read(window: int) -> str:
+        try:
+            found = executor.read_element(application, keyword, role=role,
+                                          window_id=window)
+        except Exception:  # noqa: BLE001
+            return ""
+        element = found.get("element") if isinstance(found, dict) else None
+        return str((element or {}).get("value") or "")
+
+    # The executor reports at most the first VALUE_CAP characters of a value, so
+    # a note longer than that can only be confirmed on its prefix. Below the cap
+    # the comparison is exact -- and a *shorter* observation than the expected
+    # text is a mismatch, not a prefix match, which is what makes "different
+    # text" fail.
+    VALUE_CAP = 300
+    want = expected
+    truncated = len(expected) > VALUE_CAP
+
+    if window_id:
+        actual = read(window_id)
+        if not actual:
+            return Observation(
+                "unknown",
+                f"the intended document (window {window_id}) is no longer readable "
+                f"in {application}")
+        if (actual == want) or (truncated and actual == want[:VALUE_CAP]):
+            return Observation(
+                "verified",
+                f"window {window_id} of {application} -- the document this mission "
+                "created -- holds exactly the requested text")
+        return Observation(
+            "failed",
+            f"window {window_id} of {application} holds {actual[:80]!r}, not the "
+            "requested text")
+
+    # No recorded window: verify against content, and only when it is unique.
+    matches, seen = [], 0
+    for wid in _window_ids(application):
+        seen += 1
+        actual = read(wid)
+        if actual and (actual == want or (truncated and actual == want[:VALUE_CAP])):
+            matches.append(wid)
+    if len(matches) == 1:
+        return Observation(
+            "verified",
+            f"exactly one {application} window holds the requested text")
+    if len(matches) > 1:
+        return Observation(
+            "unknown",
+            f"{len(matches)} {application} windows hold that text, so the intended "
+            "one cannot be identified")
+    return Observation(
+        "failed",
+        f"none of the {seen} {application} window(s) holds the requested text")
+
+
+def observe_desktop_element(application: str, keyword: str, *, role: str = "",
+                            absent: bool = False,
+                            timeout: float = DEFAULT_TIMEOUT_S) -> Observation:
+    """Observe whether an Accessibility element is present (and enabled).
+
+    This is the honest half of a desktop action: the action reports only that
+    the OS accepted it, and this reads back whether the element the person
+    aimed at is really there afterwards. It never opens, presses or types --
+    it reads -- so it is safe to run after any step.
+
+    Absence is reported as a value rather than an error so a "the dialog went
+    away" condition can be satisfied without treating a missing element as a
+    failure of the check itself.
+    """
+    try:
+        from ..desktop import executor  # imported lazily: the observer must not
+        # require a desktop on import, only when a desktop condition runs.
+        found = executor.read_element(application, keyword, role=role)
+    except Exception as exc:  # noqa: BLE001 - a broken observer is a failed check
+        return Observation(_UNKNOWN, f"observer error: {type(exc).__name__}: {exc}")
+    element = found.get("element") if isinstance(found, dict) else None
+    present = bool(element)
+    # Absence is a real observation about the world, not a failure of the check:
+    # a "the dialog went away" condition is satisfied by it.
+    if absent:
+        return (Observation(_VERIFIED, f"{keyword!r} is absent")
+                if not present
+                else Observation(_FAILED, f"{keyword!r} is still present"))
+    if not present:
+        return Observation(_FAILED, f"{keyword!r} not found in {application}")
+    enabled = bool(element.get("enabled", True)) if isinstance(element, dict) else True
+    return Observation(
+        _VERIFIED,
+        f"{keyword!r} is present in {application}"
+        + ("" if enabled else " but disabled"))
 
 def verifier_from_spec(spec: str, condition_id: str):
     """A ``Verifier`` for the mission runner, backed by an assurance observer.
@@ -403,12 +623,76 @@ def verifier_from_spec(spec: str, condition_id: str):
                 "this build has no observer for that condition",
             ).to_verification(condition_id)
         try:
-            return observation().to_verification(condition_id)
+            # A step that created a window records it in its detail; the
+            # observer is pointed at that document rather than at whichever one
+            # happens to be in front. Read here, at verification time, because
+            # the id does not exist until the step has run.
+            #
+            # A *target* window counts too, and it is the only one some
+            # missions record: `cmd+n` makes a new window only when the
+            # application has none, and with a document already open it writes
+            # into the one in front instead, which the shortcut step records as
+            # `[target_window:N]`. Binding on `created_window` alone left those
+            # missions unbound, and the unbound observer searches *every*
+            # document -- so a decoy holding the same text could answer for the
+            # intended one. Measured 2026-11-29: identical missions bound and
+            # verified through window 6339 when the tag was `created_window`,
+            # and the same window's write was reported "none of the 10 TextEdit
+            # window(s) holds the requested text" when the tag was
+            # `target_window` -- the write was really there, read back through
+            # the element; only the verification had lost its binding.
+            bound = _created_window(mission) or _target_window(mission)
+            if bound:
+                try:
+                    obs = observation(window_id=bound)
+                except TypeError:
+                    # An observer that does not take a window can only describe
+                    # the application, so a window-bound mission falls back to
+                    # its own unbound check rather than failing outright.
+                    obs = observation()
+            else:
+                obs = observation()
+            return obs.to_verification(condition_id)
         except Exception as exc:  # an observer must never crash a verification pass
             return Observation(_UNKNOWN, f"the observer raised: {exc}").to_verification(
                 condition_id)
 
     return verify
+
+
+def _created_window(mission) -> int:
+    """The window id a mission's steps recorded creating, or 0.
+
+    Only a step whose tool reported one carries it, and only the newest is
+    used: a mission that makes two documents is verified against the second,
+    which is the one a later "the note you made" refers to.
+    """
+    return _last_tagged_window(mission, "created_window")
+
+
+def _target_window(mission) -> int:
+    """The window id the mission's *next* step is aimed at, or 0.
+
+    ``created_window`` says what a step made; this reads the window a later step
+    was pointed at (``[target_window:N]``). The distinction matters when a write
+    follows a create: the write must go into the document the mission made, and
+    with several text areas open a role-only lookup has no way to tell them
+    apart -- measured, it answered ``target_ambiguous`` and wrote nothing.
+    """
+    return _last_tagged_window(mission, "target_window")
+
+
+def _last_tagged_window(mission, tag: str) -> int:
+    import re as _re
+
+    found = 0
+    pattern = _re.compile(r"\[" + tag + r":(\d+)\]")
+    for step in getattr(mission, "steps", None) or []:
+        detail = str(getattr(step, "detail", "") or "")
+        m = pattern.search(detail)
+        if m:
+            found = int(m.group(1))
+    return found
 
 
 def supported_kinds() -> List[Dict[str, Any]]:
@@ -426,4 +710,10 @@ def supported_kinds() -> List[Dict[str, Any]]:
          "carries": "a loopback connect"},
         {"kind": "app_frontmost", "question": "is this application in front (or not)?",
          "carries": "one System Events query, permission-gated"},
+        {"kind": "desktop_element",
+         "question": "is this UI element present in the application (or gone)?",
+         "carries": "one Accessibility read through the desktop executor"},
+        {"kind": "desktop_text",
+         "question": "does this element hold exactly this text?",
+         "carries": "one Accessibility read through the desktop executor"},
     ]

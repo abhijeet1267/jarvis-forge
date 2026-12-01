@@ -176,6 +176,24 @@ class EmailProvider(ABC):
     def send(self, draft: EmailDraft) -> Dict[str, Any]:
         """Send a message. Callers must have confirmed first."""
 
+    def supports_move(self) -> bool:
+        """Whether this backend can file a message into another folder.
+
+        Not abstract on purpose: a backend that cannot move must still work for
+        reading, and answering False is how it says so honestly instead of
+        raising something a caller has to guess about.
+        """
+        return False
+
+    def folders(self) -> List[str]:
+        """The folders this backend can file into. Empty when it cannot move."""
+        return []
+
+    def move(self, uid: str, destination: str, *, source: str = "inbox") -> Dict[str, Any]:
+        """File one message into ``destination``. Verify-and-report, not fire-and-forget."""
+        return {"ok": False, "backend": self.name,
+                "message": "This mail backend cannot file messages."}
+
     def describe(self) -> Dict[str, Any]:
         return {"provider": self.name, "available": self.available(), "remote": self.is_remote}
 
@@ -401,12 +419,74 @@ class LocalMailProvider(EmailProvider):
             ),
         }
 
+    # -- organize ------------------------------------------------------------
+    def supports_move(self) -> bool:
+        return True
+
+    def folders(self) -> List[str]:
+        """Every folder that currently holds messages, plus the usual filing targets."""
+        found = {p.name for p in self.root.iterdir() if p.is_dir()} if self.root.exists() else set()
+        return sorted(found | {"inbox", "archive", "drafts", "sent"})
+
+    def move(self, uid: str, destination: str, *, source: str = "inbox") -> Dict[str, Any]:
+        """Move a real .eml between folders, then read both folders back.
+
+        The readback is the point: a move that reports success without the file
+        being where it was sent is exactly the "did it work?" problem this
+        returns an answer to. Only a message that left the source AND arrived in
+        the destination counts as done.
+        """
+        target = (destination or "").strip()
+        if not target or "/" in target or ".." in target:
+            return {"ok": False, "backend": self.name,
+                    "message": f"{destination!r} is not a usable folder name."}
+        src = self.folder(source) / f"{uid}.eml"
+        if not src.exists():
+            return {"ok": False, "backend": self.name, "moved": False,
+                    "message": f"No message {uid} in {source}."}
+        dest_dir = self.folder(target)
+        dest = dest_dir / f"{uid}.eml"
+        if dest.exists():
+            return {"ok": False, "backend": self.name, "moved": False,
+                    "message": f"{target} already holds a message with that name; nothing was changed."}
+        try:
+            src.rename(dest)
+        except OSError as exc:
+            return {"ok": False, "backend": self.name, "moved": False,
+                    "message": f"Could not file the message: {exc}"}
+        # Independent verification: re-read both folders from disk.
+        left_source = not src.exists()
+        arrived = dest.exists()
+        if not (left_source and arrived):
+            return {"ok": False, "backend": self.name, "moved": False,
+                    "verified": False,
+                    "message": "The file did not move cleanly; check your mail folder."}
+        for sidecar in ("read",):
+            old_marker = src.with_suffix(f".{sidecar}")
+            if old_marker.exists():
+                try:
+                    old_marker.replace(dest.with_suffix(f".{sidecar}"))
+                except OSError:
+                    pass
+        return {
+            "ok": True,
+            "backend": self.name,
+            "moved": True,
+            "verified": True,
+            "uid": uid,
+            "from": source,
+            "to": target,
+            "message": f"Moved {uid} from {source} to {target} — confirmed in both folders.",
+        }
+
     def describe(self) -> Dict[str, Any]:
         base = super().describe()
         base.update(
             {
                 "root": str(self.root),
                 "inbox_count": len(self._messages("inbox")),
+                "can_move": self.supports_move(),
+                "folders": self.folders(),
                 "note": "Local maildir — real .eml files, no account required.",
             }
         )

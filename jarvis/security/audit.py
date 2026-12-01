@@ -133,9 +133,24 @@ class AuditLog:
         return record
 
     def last_hash(self) -> str:
-        """Hash of the most recent record, or the genesis hash."""
+        """Hash of the most recent record, or the genesis hash.
+
+        "Most recent" means the last one *appended*, which is what ``rowid``
+        records and what ``record()`` does. Ordering by ``created_at`` here was
+        a defect: it is a TEXT column, and two rows holding the same instant
+        sort differently depending on their format. ``record()`` writes
+        microsecond-precision ISO (`...:10.823084+00:00`) while a caller that
+        stamps its own row writes second precision (`...:10+00:00`); '.' sorts
+        below '+', so the second-precision row orders *before* the microsecond
+        one it followed. The chain then linked to the wrong predecessor, and
+        verify_chain() reported a previous-hash mismatch at that position.
+
+        Verified: a row inserted with the second-precision format, followed by a
+        normal record(), produced exactly that break. rowid has no such
+        ambiguity -- it is monotonically assigned by SQLite on append.
+        """
         rows = self.db.query(
-            "SELECT record_hash FROM action_logs ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            "SELECT record_hash FROM action_logs ORDER BY rowid DESC LIMIT 1"
         )
         return (rows[0]["record_hash"] or GENESIS) if rows else GENESIS
 
@@ -182,8 +197,12 @@ class AuditLog:
             if not force:
                 return 0
 
+        # Same append order as verify_chain, or sealing writes one sequence and
+        # the verifier checks another. With a legacy row present (a 2020
+        # timestamp and a high rowid) the two orders disagree, and sealing left
+        # the chain still broken: measured checked=1 after a full reseal.
         rows = self.db.query(
-            "SELECT * FROM action_logs ORDER BY created_at ASC, rowid ASC"
+            "SELECT * FROM action_logs ORDER BY rowid ASC"
         )
         previous = GENESIS
         for row in rows:
@@ -240,10 +259,10 @@ class AuditLog:
         """
         total_rows = self.db.query("SELECT COUNT(*) AS n FROM action_logs")[0]["n"]
         if limit is None:
-            rows = self.db.query("SELECT * FROM action_logs ORDER BY created_at ASC, rowid ASC")
+            rows = self.db.query("SELECT * FROM action_logs ORDER BY rowid ASC")
         else:
             rows = self.db.query(
-                "SELECT * FROM action_logs ORDER BY created_at ASC, rowid ASC LIMIT ?", (limit,)
+                "SELECT * FROM action_logs ORDER BY rowid ASC LIMIT ?", (limit,)
             )
         previous = GENESIS
         checked = 0
@@ -301,10 +320,23 @@ class AuditLog:
         except OSError as exc:  # pragma: no cover - disk issues only
             log.info("audit file write failed", extra_fields={"error": str(exc)})
 
-    def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
-        rows = self.db.query(
-            "SELECT * FROM action_logs ORDER BY created_at DESC LIMIT ?", (limit,)
-        )
+    def recent(self, limit: int = 50, device: str = "") -> List[Dict[str, Any]]:
+        """The newest ledger rows, optionally only those attributed to one device.
+
+        `device` exists for the Devices workspace: a device detail has to be
+        able to show what *that* device did, and filtering in the route would
+        otherwise mean reading a global window and losing older rows for a
+        quiet device behind a noisy one.
+        """
+        if device:
+            rows = self.db.query(
+                "SELECT * FROM action_logs WHERE device = ? "
+                "ORDER BY created_at DESC LIMIT ?", (device, limit)
+            )
+        else:
+            rows = self.db.query(
+                "SELECT * FROM action_logs ORDER BY created_at DESC LIMIT ?", (limit,)
+            )
         out: List[Dict[str, Any]] = []
         for row in rows:
             item = dict(row)

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -45,6 +46,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from .selfhealing import GoalObservation, observe_file, observe_http
 
@@ -74,6 +76,34 @@ MAX_DETAIL_LENGTH = 500
 #: How many recent looks one goal keeps. Enough to show a break and its repair;
 #: small enough that a goal checked every minute for a year stays a small file.
 MAX_HISTORY = 50
+
+#: How many times one goal may be recovered in a row before the monitor stops
+#: trying. A service that has to be restarted forever is not recovering, and an
+#: unbounded restart loop is how "self-healing" becomes a machine that fights a
+#: person. Three attempts covers a transient crash; a fourth failure is
+#: something the monitor cannot fix and should say so.
+DEFAULT_MAX_RECOVERIES = 3
+
+#: The recovery kinds this build can execute:
+#:
+#:   restart_command -- run an argv list verbatim. No shell, so a target cannot
+#:     inject one through the stored document.
+#:   start_command   -- same execution, for a service that is merely stopped
+#:     rather than one that needs stopping first.
+#:
+#: Both mean "run this exact argv", never "restart whatever is called X": the
+#: monitor has to be told what to do, not left to guess what a service is.
+RECOVERY_KINDS: tuple = ("restart_command", "start_command")
+
+#: Recovery backs off. Attempt n may not run until this long after the previous
+#: attempt; without it a fast observation interval turns a crash loop into a
+#: restart loop, and a restart loop makes the failure harder to see.
+RECOVERY_BACKOFF_SECONDS: tuple = (0.0, 30.0, 120.0)
+
+#: How long a launched recovery command must survive before it counts as
+#: started. A failing exec fails in milliseconds; this only has to be long
+#: enough to catch that, not to wait for a daemon that never exits.
+RECOVERY_STARTUP_GRACE_SECONDS = 2.0
 
 
 class GoalStoreError(ValueError):
@@ -116,6 +146,25 @@ class Goal:
     #: failure followed by a recovery leaves no evidence the failure happened.
     #: Bounded by ``MAX_HISTORY`` so the file cannot grow without limit.
     history: List[Dict[str, Any]] = field(default_factory=list)
+    #: What the person authorized this monitor to DO about a failure. Empty
+    #: means observe only: the goal reports and never acts. This is the whole
+    #: difference between monitoring and autonomous recovery, and it is opt-in
+    #: per goal rather than a global switch, because authorizing a repair for
+    #: one service must not authorize it for any other.
+    #:
+    #: Shape: ``{"kind": "restart_command"|"start_command",
+    #: "command": [...], "allow_pid": int|0}``.
+    recovery: Dict[str, Any] = field(default_factory=dict)
+    #: How many times this goal may be recovered in a row before the monitor
+    #: stops trying and reports a persisting failure. A service that has to be
+    #: restarted forever is not recovering.
+    max_recoveries: int = DEFAULT_MAX_RECOVERIES
+    #: Recoveries performed so far, and when the last one ran. ``last_recovery_at``
+    #: is what the backoff is measured from.
+    recovery_count: int = 0
+    last_recovery_at: float = 0.0
+    #: Why the last recovery did or did not happen, in words a person can read.
+    last_recovery_detail: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -133,6 +182,11 @@ class Goal:
             "run_count": self.run_count,
             "consecutive_failures": self.consecutive_failures,
             "history": [dict(item) for item in self.history],
+            "recovery": dict(self.recovery),
+            "max_recoveries": self.max_recoveries,
+            "recovery_count": self.recovery_count,
+            "last_recovery_at": self.last_recovery_at,
+            "last_recovery_detail": self.last_recovery_detail,
         }
 
     def public(self) -> Dict[str, Any]:
@@ -163,6 +217,15 @@ def _goal_from_dict(raw: Dict[str, Any]) -> Goal:
         consecutive_failures=int(raw.get("consecutive_failures") or 0),
         history=[dict(item) for item in (raw.get("history") or [])
                  if isinstance(item, dict)][-MAX_HISTORY:],
+        # An older goals file has no recovery block, and "no recovery" is the
+        # correct reading of that: the person never authorized one. Defaulting
+        # to something executable here would turn every pre-existing monitor
+        # into an actor on upgrade.
+        recovery=dict(raw.get("recovery") or {}),
+        max_recoveries=int(raw.get("max_recoveries") or DEFAULT_MAX_RECOVERIES),
+        recovery_count=int(raw.get("recovery_count") or 0),
+        last_recovery_at=_as_float(raw.get("last_recovery_at"), 0.0),
+        last_recovery_detail=str(raw.get("last_recovery_detail") or ""),
     )
 
 
@@ -312,6 +375,17 @@ class GoalStore:
         if not goal_id:
             goal_id = f"goal-{uuid.uuid4().hex[:12]}"
 
+        recovery = _validate_recovery(raw.get("recovery"))
+
+        raw_max = raw.get("max_recoveries", DEFAULT_MAX_RECOVERIES)
+        try:
+            max_recoveries = int(raw_max)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"max_recoveries must be an integer, got {raw_max!r}") from None
+        if max_recoveries < 0:
+            raise ValueError("max_recoveries cannot be negative")
+
         with self._lock:
             data = self._read()
             block = self._block(data)
@@ -328,6 +402,8 @@ class GoalStore:
                 interval_seconds=interval,
                 enabled=bool(raw.get("enabled", True)),
                 created_at=time.time(),
+                recovery=recovery,
+                max_recoveries=max_recoveries,
             )
             block[goal_id] = entry.to_dict()
             data["version"] = 1
@@ -419,6 +495,62 @@ class GoalStore:
             self._claimed[goal_id] = max(moment, self._claimed.get(goal_id, 0.0))
             return _goal_from_dict(entry)
 
+    def record_recovery(self, goal_id: str, *, attempted: bool, ok: bool,
+                        detail: str = "", now: Optional[float] = None) -> Goal:
+        """Store the result of one recovery attempt and return the updated goal.
+
+        A refused attempt (``attempted=False``) is recorded but does **not**
+        spend budget or start a backoff: nothing ran, so there is nothing to
+        space out and no attempt to count. Only an action that actually
+        executed counts, which is what makes ``max_recoveries`` mean "three
+        restarts", not "three times a gate said no".
+        """
+        moment = float(now) if now is not None else time.time()
+
+        with self._lock:
+            data = self._read()
+            block = self._block(data)
+            entry = block.get(goal_id)
+            if not isinstance(entry, dict):
+                raise KeyError(f"no goal with id {goal_id!r}")
+
+            entry["last_recovery_detail"] = str(detail or "")[:MAX_DETAIL_LENGTH]
+            if attempted:
+                entry["recovery_count"] = int(entry.get("recovery_count") or 0) + 1
+                entry["last_recovery_at"] = moment
+
+            history = entry.get("history")
+            if not isinstance(history, list):
+                history = []
+            history.append({"result": "recovery" if attempted else "recovery-refused",
+                            "detail": str(detail or "")[:MAX_DETAIL_LENGTH],
+                            "ok": bool(ok), "at": moment})
+            entry["history"] = history[-MAX_HISTORY:]
+
+            block[goal_id] = entry
+            data["goals"] = block
+            self._write(data)
+            return _goal_from_dict(entry)
+
+    def reset_recovery_budget(self, goal_id: str) -> Goal:
+        """Clear the attempt count after a person has looked at a stuck goal.
+
+        Kept separate from ``enable``: re-enabling monitoring is not the same
+        decision as deciding the service deserves three more attempts.
+        """
+        with self._lock:
+            data = self._read()
+            block = self._block(data)
+            entry = block.get(goal_id)
+            if not isinstance(entry, dict):
+                raise KeyError(f"no goal with id {goal_id!r}")
+            entry["recovery_count"] = 0
+            entry["last_recovery_at"] = 0.0
+            block[goal_id] = entry
+            data["goals"] = block
+            self._write(data)
+            return _goal_from_dict(entry)
+
     # -- reading ------------------------------------------------------------
 
     def list(self) -> List[Goal]:
@@ -477,6 +609,298 @@ def _observe(goal: Goal) -> GoalObservation:
             goal_id=goal.goal_id, observer=goal.kind, target=goal.target,
             expected="", actual=f"observer error: {str(exc)[:200]}",
             result="unknown")
+
+def _observe_for_monitor(goal: Goal) -> GoalObservation:
+    """One look, with a dead local service read as down rather than unreachable.
+
+    `observe_http` is right to call an unreachable endpoint UNKNOWN: as a
+    *verifier* it must not manufacture a failure out of a network condition, and
+    a timeout or an unresolvable name genuinely says nothing about the service.
+    A *monitor* asks a different question -- "should I act?" -- and for a local
+    endpoint there is one answer it can act on: the address refused the
+    connection, so something on this machine is not serving where the person
+    said it would be.
+
+    Only a refusal is reclassified. A timeout, a DNS failure or a remote host
+    stays UNKNOWN, because none of them says the service is down; treating them
+    as failures would let a network blip trigger a restart. The distinction is
+    made here, at the monitor, rather than in the observer, so the verifier's
+    contract is unchanged.
+    """
+    observation = _observe(goal)
+    if observation.result != "unknown" or goal.kind != "http":
+        return observation
+    if not _is_local_target(goal.target):
+        return observation
+    if "refused" not in (observation.actual or "").lower():
+        return observation
+    return GoalObservation(
+        goal_id=observation.goal_id, observer=observation.observer,
+        target=observation.target, expected=observation.expected,
+        actual=observation.actual, result="failed", at=observation.at)
+
+def _is_local_target(url: str) -> bool:
+    """Whether a goal points at this machine, where a refusal means 'down'."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+
+
+def _validate_recovery(raw: Any) -> Dict[str, Any]:
+    """Accept a recovery block only when it says exactly what to run.
+
+    Stored recovery is executable, so it is validated as strictly as the goal
+    itself. An empty or absent block is not an error -- it means "observe only",
+    which is what every goal written before recovery existed meant.
+    """
+    if raw in (None, {}, ""):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"recovery must be an object, got {type(raw).__name__}")
+
+    kind = str(raw.get("kind") or "").strip().lower()
+    if kind not in RECOVERY_KINDS:
+        raise ValueError(
+            f"{kind!r} is not a recovery kind. Known: {', '.join(RECOVERY_KINDS)}.")
+
+    command = raw.get("command")
+    if isinstance(command, str) or not isinstance(command, (list, tuple)):
+        # A string would have to be split to become argv, and splitting a string
+        # into a command line is how a stored value becomes shell injection. The
+        # caller states the argv it means.
+        raise ValueError(
+            "recovery.command must be a list of arguments (an argv), not a "
+            "string; a string would have to be split into one, and that is "
+            "where a stored value turns into shell injection")
+    argv = [str(part) for part in command]
+    if not argv:
+        raise ValueError("recovery.command cannot be empty")
+    if not argv[0].strip():
+        raise ValueError("recovery.command[0] must name the program to run")
+
+    allow_pid = raw.get("allow_pid", 0)
+    try:
+        allow_pid = int(allow_pid or 0)
+    except (TypeError, ValueError):
+        raise ValueError(f"allow_pid must be an integer, got {allow_pid!r}") from None
+    if allow_pid < 0:
+        raise ValueError("allow_pid cannot be negative")
+
+    return {"kind": kind, "command": argv, "allow_pid": allow_pid}
+
+def _pid_command_line(pid: int) -> Optional[str]:
+    """The command line of a live process, or None when no process has that pid.
+
+    Used to prove the pid the person authorized still belongs to the process
+    they meant. Killing by pid alone is not safe: pids are reused, so a stored
+    number can name a completely different program by the time a failure fires.
+    """
+    if pid <= 0:
+        return None
+    try:
+        completed = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    line = (completed.stdout or "").strip()
+    return line or None
+
+def _tail_of(path: Path, limit: int = 200) -> str:
+    """The last line a recovery command wrote, for a detail a person can read.
+
+    Best effort by design: a missing or unreadable log says nothing about the
+    recovery, so it returns "" rather than raising into the caller's gate.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    last = text.splitlines()[-1].strip()
+    return last[:limit]
+
+def _recovery_backoff_remaining(goal: Goal, now: float) -> float:
+    """Seconds still to wait before this goal's next attempt may run, or 0."""
+    if not goal.last_recovery_at:
+        return 0.0
+    index = min(goal.recovery_count, len(RECOVERY_BACKOFF_SECONDS) - 1)
+    wait = float(RECOVERY_BACKOFF_SECONDS[max(0, index - 1)])
+    return max(0.0, (goal.last_recovery_at + wait) - now)
+
+def attempt_recovery(goal: Goal, *, now: Optional[float] = None) -> Dict[str, Any]:
+    """Run the goal's authorized recovery once, if and only if it is allowed to.
+
+    Every refusal here is a real gate, not a formality:
+
+    * no ``recovery`` block -> nothing was authorized, so nothing runs;
+    * the attempt budget is spent -> a service that keeps dying is not being
+      fixed, and a fourth restart would only hide that;
+    * backoff not yet elapsed -> a fast interval must not become a restart loop;
+    * ``allow_pid`` names a live process whose command line is not the one the
+      person authorized -> the pid was reused or repurposed, and it is refused.
+
+    The action itself is an argv list executed without a shell. Returns a dict
+    describing what happened; the caller records it. This function never runs
+    the observer -- verification is separate and independent on purpose.
+    """
+    moment = float(now) if now is not None else time.time()
+
+    def refuse(why: str) -> Dict[str, Any]:
+        return {"goal_id": goal.goal_id, "attempted": False, "ok": False,
+                "detail": why, "at": moment}
+
+    if not goal.recovery:
+        return refuse("no recovery was authorized for this goal; it observes only")
+    if not goal.enabled:
+        return refuse("the goal is disabled, so its recovery does not run")
+
+    if goal.recovery_count >= goal.max_recoveries:
+        return refuse(
+            f"recovery budget spent ({goal.recovery_count}/{goal.max_recoveries}); "
+            "the service is not staying up, so this needs a person")
+
+    remaining = _recovery_backoff_remaining(goal, moment)
+    if remaining > 0:
+        return refuse(f"backing off for another {remaining:.0f}s before retrying")
+
+    allow_pid = int(goal.recovery.get("allow_pid") or 0)
+    if allow_pid:
+        line = _pid_command_line(allow_pid)
+        if line is not None:
+            authorized = " ".join(goal.recovery.get("command") or [])
+            if line != authorized:
+                # The pid is alive but is not the program this recovery was
+                # written for. Refusing is the only safe answer: the number has
+                # been reused, or someone else's process now holds it.
+                return refuse(
+                    f"pid {allow_pid} is running {line!r}, not the authorized "
+                    f"{authorized!r}; refusing to act on a process this goal "
+                    "was not authorized to touch")
+
+    argv = list(goal.recovery.get("command") or [])
+    # A recovery command is normally a daemon launch -- "start this service" --
+    # and such a program does not exit. Waiting on it for its exit code meant
+    # every recovery blocked until its 30s deadline and then reported failure
+    # even when the service had come up perfectly: measured 2026-11-24. So it is
+    # started detached, with its output to a log file, and the *program being
+    # alive* is what "ran" means here. Whether the service actually works is
+    # decided afterwards by the observer, never by this return code.
+    log_path = Path(tempfile.gettempdir()) / f"vantage-recovery-{goal.goal_id}.log"
+    try:
+        with open(log_path, "ab") as sink:
+            started = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=sink,
+                stderr=subprocess.STDOUT, start_new_session=True)
+    except FileNotFoundError:
+        return refuse(f"the recovery command {argv[0]!r} does not exist")
+    except OSError as exc:
+        return refuse(f"the recovery command could not run: {exc}")
+
+    # A start command that dies immediately (a typo, a missing config) is a
+    # refusal worth reporting now rather than after the next observation. A
+    # short grace period is enough: a failing exec fails in milliseconds, and a
+    # healthy daemon is still running at the end of it.
+    try:
+        exit_code = started.wait(timeout=RECOVERY_STARTUP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        exit_code = None
+
+    if exit_code not in (None, 0):
+        tail = _tail_of(log_path)
+        return refuse(
+            f"the recovery command exited {exit_code} straight away"
+            + (f": {tail}" if tail else ""))
+
+    detail = (f"started pid {started.pid}"
+              + ("" if exit_code is None else f" (exited {exit_code})")
+              + (f"; {_tail_of(log_path)}" if _tail_of(log_path) else ""))
+    return {"goal_id": goal.goal_id, "attempted": True, "ok": True,
+            "detail": detail[:MAX_DETAIL_LENGTH], "exit_code": exit_code,
+            "pid": started.pid, "at": moment}
+
+
+def run_due_recoveries(store: GoalStore, *,
+                       now: Optional[float] = None,
+                       require_consecutive_failures: int = 1) -> List[Dict[str, Any]]:
+    """Observe due goals, and recover the ones that failed and are authorized to be.
+
+    The whole authorized-recovery journey in one place:
+
+        observe -> failure detected -> the goal's own authorization checked ->
+        bounded, backed-off recovery runs -> the world is observed AGAIN, by the
+        goal's own verifier, and only that second look decides whether it worked.
+
+    Two rules make this honest rather than merely automatic:
+
+    * The recovery's own exit code is never the verdict. A restart command that
+      exits 0 proves a process was spawned, not that the service answers. The
+      post-recovery observation is what gets recorded as the outcome, and it is
+      the same observer that detected the failure.
+    * A goal with no ``recovery`` is observed and reported, exactly as before.
+      Monitoring never escalates into acting on its own.
+
+    ``require_consecutive_failures`` is the debounce: with 1, one bad look is
+    enough to act; a higher number makes the monitor wait for the failure to
+    persist so a single network blip does not trigger a restart.
+
+    Returns one dict per goal observed, each carrying what was seen and, where
+    one ran, what the recovery did and what it changed.
+    """
+    moment = float(now) if now is not None else time.time()
+    outcomes: List[Dict[str, Any]] = []
+
+    for goal in store.due(moment):
+        if not goal.enabled:
+            continue
+
+        observation = _observe_for_monitor(goal)
+        store.record_observation(goal.goal_id, result=observation.result,
+                                 detail=observation.actual, now=moment)
+        record: Dict[str, Any] = {
+            "goal_id": goal.goal_id,
+            "result": observation.result,
+            "detail": observation.actual,
+        }
+
+        if observation.result != "failed" or not goal.recovery:
+            outcomes.append(record)
+            continue
+        if goal.consecutive_failures + 1 < max(1, require_consecutive_failures):
+            # Not yet persistent enough to act on. The observation is recorded;
+            # the next look decides.
+            outcomes.append(record)
+            continue
+
+        attempt = attempt_recovery(goal, now=moment)
+        store.record_recovery(goal.goal_id, attempted=bool(attempt["attempted"]),
+                              ok=bool(attempt["ok"]),
+                              detail=str(attempt["detail"]),
+                              now=float(attempt["at"]))
+
+        record["recovery_attempted"] = bool(attempt["attempted"])
+        record["recovery_detail"] = attempt["detail"]
+
+        if not attempt["attempted"]:
+            outcomes.append(record)
+            continue
+
+        # The verdict is what the world looks like now, not what the command
+        # said. Observed through the same path that called it broken.
+        after = _observe(goal)
+        store.record_observation(goal.goal_id, result=after.result,
+                                 detail=after.actual, now=moment)
+        record["recovered"] = after.result == "verified"
+        record["after_recovery"] = after.actual
+        outcomes.append(record)
+
+    return outcomes
 
 
 def run_due_observations(store: GoalStore, *,

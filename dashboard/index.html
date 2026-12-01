@@ -1240,6 +1240,12 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
       // memory only -- never localStorage -- so the credential dies with the tab, and a
       // page reload is what renews it.
       let TOKEN = "";
+      // One conversation id per tab, memory only - like TOKEN, it dies with the
+      // tab. Every /command sends it, so follow-ups ("read this page", "click
+      // submit") resolve the SAME controllable browser session the previous
+      // command opened, instead of each request starting a fresh SESS-…
+      const CONVERSATION_ID =
+        "CONV-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
       const BOOTSTRAP =
         (document.querySelector('meta[name="jarvis-bootstrap"]') || {})
           .content || "";
@@ -2328,7 +2334,7 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           const res = await fetch(API + "/command", {
             method: "POST",
             headers: authHeaders(POST_JSON),
-            body: JSON.stringify({ text: sentence, source: "dashboard" }),
+            body: JSON.stringify({ text: sentence, source: "dashboard", session_id: CONVERSATION_ID }),
           });
           const data = await res.json().catch(() => ({}));
           // A confirmation is not an effect. Saying "done" here would be the exact lie this
@@ -2614,7 +2620,7 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           const res = await fetch(API + "/command", {
             method: "POST",
             headers: authHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ text, source: "dashboard" }),
+            body: JSON.stringify({ text, source: "dashboard", session_id: CONVERSATION_ID }),
           });
           if (res.status === 401)
             throw new Error(

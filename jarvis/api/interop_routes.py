@@ -1,0 +1,324 @@
+"""Interop connection status and test: the backend door for the native surface.
+
+V38's optional integrations (AI Studio, ActionMesh) already exist as thin
+clients (``jarvis/interop/ai_studio.py``, ``actionmesh.py``) and a read-only
+discovery module (``service_discovery.py``), but none of it had an HTTP surface:
+the Settings/Devices views had nothing to ask "is this thing reachable, and is
+it asking for a credential?" This router is that surface.
+
+What it does **not** do, deliberately:
+
+* It never sends a credential and never accepts one. There is no secure store
+  for an interop credential yet, so a route that took one would have nowhere
+  safe to keep it. ``POST /interop/test`` refuses any body field that looks like
+  a credential (``422``) rather than silently forwarding it.
+* It never claims authenticated success. A ``401``/``403`` from the service is
+  reported as :data:`REACHABLE_AUTH_REQUIRED` — *reachable, but we could not
+  prove we may talk to it* — never as success. The only "positive" state this
+  module can produce is :data:`REACHABLE`, which means "an HTTP responder
+  answered", and the record always carries ``authenticated: False``.
+* It is loopback-only. A configured address whose host is not a loopback name
+  is refused before anything is opened, and discovery is inherently loopback
+  (``service_discovery`` hardcodes ``127.0.0.1``). Redirects are disabled on
+  both probes, so a loopback target cannot bounce the request off the machine.
+
+Three routes, mounted like the sibling routers (``build_router(require_auth)``):
+
+* ``GET /interop/services`` — non-invasive discovery of the known local
+  services (LM Studio ``:1234``, AI Studio ``:17801``, ActionMesh's default
+  port). Identifies each by response fingerprint; a port is never trusted by
+  number.
+* ``GET /interop/status`` — for AI Studio and ActionMesh: is an endpoint
+  configured, and does it answer at all? Never sends a credential.
+* ``POST /interop/test`` — the same probe for one named service, on demand.
+"""
+
+from __future__ import annotations
+
+import os
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+
+from ..interop import service_discovery
+
+#: Per-request budget for every probe. Short: an optional side service that does
+#: not answer promptly must not stall the UI.
+PROBE_TIMEOUT_SECONDS = 0.75
+
+#: The read-only discovery path both integration contracts declare.
+DISCOVERY_PATH = "/vantage/v1/discover"
+
+#: Honest states for a reachability probe. ``REACHABLE`` means "an HTTP
+#: responder answered"; it is NOT availability and NOT authentication.
+NOT_CONFIGURED = "NOT_CONFIGURED"
+UNREACHABLE = "UNREACHABLE"
+REACHABLE_AUTH_REQUIRED = "REACHABLE_AUTH_REQUIRED"
+REACHABLE = "REACHABLE"
+
+#: Body fields that look like a credential. The test route refuses the whole
+#: request if any is present, so a caller cannot mistake it for a place to put
+#: one. ``service`` is the only field this route reads.
+_CREDENTIAL_FIELDS = frozenset({
+    "credential", "credentials", "token", "bearer", "authorization", "auth",
+    "api_key", "apikey", "password", "secret", "key", "session",
+})
+
+#: Known local integrations. ``default_port`` and ``url_env`` are discovery
+#: hints only — identity comes from ``service_discovery``'s fingerprinting, not
+#: from the port. ``auth_required_hint`` is a static expectation shown to the
+#: user (both apps are observed to protect their endpoints); it is not proof.
+KNOWN_SERVICES: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "lm_studio",
+        "display_name": "LM Studio",
+        "default_port": 1234,
+        "url_env": "",
+        "auth_required_hint": False,
+    },
+    {
+        "name": "ai_studio",
+        "display_name": "AI Studio",
+        "default_port": 17801,
+        "url_env": "JARVIS_AI_STUDIO_URL",
+        "auth_required_hint": True,
+    },
+    {
+        "name": "actionmesh",
+        "display_name": "ActionMesh",
+        "default_port": 57121,
+        "url_env": "JARVIS_ACTIONMESH_URL",
+        "auth_required_hint": True,
+    },
+)
+
+#: Services for which ``/interop/status`` and ``/interop/test`` apply. LM Studio
+#: is discovery-only: Vantage has no contract client for it, so it is reported
+#: as discovered, not as a configured integration.
+STATUS_SERVICES: Tuple[str, ...] = ("ai_studio", "actionmesh")
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"})
+
+
+def _spec(name: str) -> Optional[Dict[str, Any]]:
+    for spec in KNOWN_SERVICES:
+        if spec["name"] == name:
+            return spec
+    return None
+
+
+def _resolve_base_url(spec: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """Resolve a service's base URL. Returns ``(url_or_None, reason)``.
+
+    The URL comes from the service's env override when set, else from the
+    built-in loopback default. A URL that is not ``http(s)://<loopback>`` with
+    no path is refused here — before any socket is opened — because a
+    credential-less probe must never leave the machine.
+    """
+    env_name = spec.get("url_env") or ""
+    configured = (os.environ.get(env_name) or "").strip() if env_name else ""
+    if configured:
+        raw, source = configured, env_name
+    else:
+        raw = f"http://127.0.0.1:{spec['default_port']}"
+        source = None
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None, f"the configured address is not an http(s) URL; refusing to probe it"
+    if parsed.hostname.lower() not in _LOOPBACK_HOSTS:
+        return None, ("the configured address is not a loopback address; "
+                      "this probe refuses to leave the machine")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None, ("the configured address must be an origin (scheme, host and "
+                      "port); a path is not accepted")
+    return raw.rstrip("/"), (source or f"built-in loopback default :{spec['default_port']}")
+
+
+def _port_of(url: str, fallback: int) -> int:
+    try:
+        return urlparse(url).port or fallback
+    except ValueError:
+        return fallback
+
+
+def _no_redirect_opener() -> urllib.request.OpenerDirector:
+    """An opener that refuses to follow redirects.
+
+    A loopback service answering ``302 -> http://elsewhere`` must not turn this
+    probe into a fetch of a remote target; the 3xx surfaces as ``HTTPError``.
+    """
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    return urllib.request.build_opener(_NoRedirect())
+
+
+def _probe_base_url(base_url: str, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[Dict[str, Any]]:
+    """Send at most two **non-authenticated** GETs to a loopback base URL.
+
+    Returns ``{"status": <http status>}`` when the service answered, or ``None``
+    when nothing answered at all. No ``Authorization`` header and no cookie is
+    ever attached — there is no parameter to supply one.
+
+    The discovery path is tried first; when it 404/405s (a service that simply
+    does not implement the contract path) the root is tried once, so a live
+    service is not reported unreachable merely because the contract path is
+    absent.
+    """
+    opener = _no_redirect_opener()
+    request_headers = {"Accept": "application/json"}
+
+    def _one(path: str) -> Optional[Dict[str, Any]]:
+        request = urllib.request.Request(base_url + path, method="GET",
+                                         headers=request_headers)
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return {"status": int(getattr(response, "status", 200))}
+        except urllib.error.HTTPError as exc:
+            return {"status": int(exc.code)}
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+
+    answer = _one(DISCOVERY_PATH)
+    if answer is None:
+        return None
+    if answer["status"] in (404, 405):
+        root = _one("/")
+        if root is not None:
+            answer["status"] = root["status"]
+            answer["probed_path"] = "/"
+    return answer
+
+
+def _classify(answer: Optional[Dict[str, Any]]) -> Tuple[str, int, str]:
+    """Map a probe answer to an honest (state, http_status, detail)."""
+    if answer is None:
+        return (UNREACHABLE, 0,
+                "no HTTP answer on the loopback address; nothing is listening "
+                "or the connection was refused")
+    status = int(answer.get("status") or 0)
+    if status in (401, 403):
+        return (REACHABLE_AUTH_REQUIRED, status,
+                f"the service answered HTTP {status}; it is reachable but "
+                "requires a credential this probe does not have")
+    if 200 <= status < 400:
+        return (REACHABLE, status,
+                f"the service answered HTTP {status}; reachability only -- "
+                "authentication and contract compatibility are not proven")
+    return (REACHABLE, status,
+            f"the service answered HTTP {status}; reachable, but that path did "
+            "not answer usefully")
+
+
+def _status_record(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Probe one integration and build its honest status record."""
+    url, reason = _resolve_base_url(spec)
+    port = spec["default_port"] if url is None else _port_of(url, spec["default_port"])
+    record: Dict[str, Any] = {
+        "name": spec["name"],
+        "port": port,
+        "configured": url is not None,
+        # There is no credential anywhere in this flow, so authentication can
+        # never be true. Stated explicitly so no caller can misread the record.
+        "authenticated": False,
+    }
+    if url is None:
+        record.update({"state": NOT_CONFIGURED, "http_status": 0, "detail": reason})
+        return record
+    state, http_status, detail = _classify(_probe_base_url(url))
+    record.update({"state": state, "http_status": http_status, "detail": detail})
+    return record
+
+
+def _discovery_probe(request: Request):
+    """The injectable discovery probe (tests / the app may set one on state)."""
+    state = getattr(getattr(request, "app", None), "state", None)
+    return getattr(state, "interop_discovery_probe", None) if state is not None else None
+
+
+def build_router(require_auth) -> APIRouter:
+    # Every route is authenticated exactly like the sibling routers: interop
+    # status reveals what is running on this machine, so it is not a public
+    # surface. (The probes themselves authenticate to *nothing*.)
+    router = APIRouter(prefix="/interop", tags=["interop"],
+                       dependencies=[Depends(require_auth)])
+
+    @router.get("/services")
+    async def list_services(request: Request) -> Dict[str, Any]:
+        """Non-invasive discovery of the known local services.
+
+        Loopback-only, no credential sent, one bounded probe per port. Each
+        entry is ``{name, port, alive, kind, configured, auth_required_hint}``;
+        ``kind`` is what the fingerprint says the service *is*, never what the
+        port number suggests.
+        """
+        resolved: List[Tuple[Dict[str, Any], Optional[str], int]] = []
+        ports: List[int] = []
+        for spec in KNOWN_SERVICES:
+            url, _ = _resolve_base_url(spec)
+            port = spec["default_port"] if url is None else _port_of(url, spec["default_port"])
+            resolved.append((spec, url, port))
+            if port not in ports:
+                ports.append(port)
+
+        discovered = {
+            record["port"]: record
+            for record in service_discovery.discover_local_services(
+                ports, probe=_discovery_probe(request), timeout=PROBE_TIMEOUT_SECONDS)
+        }
+
+        services: List[Dict[str, Any]] = []
+        for spec, url, port in resolved:
+            record = discovered.get(port) or {}
+            services.append({
+                "name": spec["name"],
+                "port": port,
+                "alive": bool(record.get("alive", False)),
+                "kind": str(record.get("kind", "unknown")),
+                "configured": url is not None,
+                "auth_required_hint": bool(spec["auth_required_hint"]),
+            })
+        return {"services": services}
+
+    @router.get("/status")
+    async def interop_status() -> Dict[str, Any]:
+        """Configured + reachable for AI Studio and ActionMesh, no credential.
+
+        ``state`` is one of ``NOT_CONFIGURED`` / ``UNREACHABLE`` /
+        ``REACHABLE_AUTH_REQUIRED`` / ``REACHABLE``. A ``401`` is the second of
+        those that names auth — reachable, unauthenticated — never success.
+        """
+        records = [_status_record(_spec(name)) for name in STATUS_SERVICES]
+        return {"services": records}
+
+    @router.post("/test")
+    async def test_connection(body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Probe one named service now. Never accepts or sends a credential.
+
+        Body: ``{"service": "ai_studio" | "actionmesh"}``. An unknown service,
+        a missing name, or any credential-like field is refused with ``422``
+        and nothing is probed.
+        """
+        body = body or {}
+        offending = sorted(k for k in body if str(k).lower() in _CREDENTIAL_FIELDS)
+        if offending:
+            raise HTTPException(
+                status_code=422,
+                detail=("this route does not accept credentials "
+                        f"({', '.join(offending)}); it only probes reachability"))
+        name = body.get("service")
+        if not isinstance(name, str) or not name.strip():
+            raise HTTPException(status_code=422, detail="a service name is required")
+        name = name.strip()
+        if name not in STATUS_SERVICES:
+            raise HTTPException(
+                status_code=422,
+                detail=(f"unknown service {name!r}; expected one of "
+                        f"{', '.join(STATUS_SERVICES)}"))
+        return _status_record(_spec(name))
+
+    return router

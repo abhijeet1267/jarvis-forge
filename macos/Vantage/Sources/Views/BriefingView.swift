@@ -15,8 +15,9 @@ struct BriefingView: View {
     @ObservedObject private var preferences = PreferenceRuntime.shared.store
 
     @State private var briefing: Briefing?
-    @State private var isLoading = true
+    @State private var isLoading = false
     @State private var isRefreshing = false
+    @State private var startupPhase: StartupPhase = .waiting
     @State private var lastLoaded: Date?
     @State private var completing: String?
     @State private var pendingComplete: APIModels.PlannerTask?
@@ -38,19 +39,44 @@ struct BriefingView: View {
                         LoadingRow(text: "Reading your day…")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, V.Space.xxl)
-                    } else if let briefing {
-                        headlineCard(briefing)
-                        if briefing.allSourcesFailed {
-                            Notice(kind: .error,
-                                   message: "Every source failed to load, so this is not a clear "
-                                     + "day. Check that the backend is running, then refresh.",
-                                   actionTitle: "Refresh") { Task { await load() } }
+                    } else if case .waiting = startupPhase {
+                        // The bundled backend takes seconds to bind its port on a
+                        // cold launch. Reading before it is ready is what put
+                        // "Could not connect to the server" in every section.
+                        LoadingRow(text: "Starting Vantage… waiting for the backend to be ready.")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, V.Space.xxl)
+                    } else if case .failed(let message) = startupPhase {
+                        Notice(kind: .error, message: message, actionTitle: "Retry") {
+                            retryStartup()
                         }
-                        ForEach(orderedSections(briefing)) { section in
-                            sectionCard(section)
+                    } else {
+                        if let backendError {
+                            // Ready when we loaded, but the backend has since
+                            // reported a real problem (unauthorized, refused
+                            // identity, supervision exhausted). Say it instead
+                            // of letting the next read fail section by section.
+                            Notice(kind: .warning, message: backendError,
+                                   actionTitle: "Refresh") { Task { await load(refresh: true) } }
                         }
-                        suggestionsCard(briefing)
-                        footer(briefing)
+                        if let briefing {
+                            headlineCard(briefing)
+                            if briefing.allSourcesFailed {
+                                Notice(kind: .error,
+                                       message: "Every source failed to load, so this is not a clear "
+                                         + "day. Check that the backend is running, then refresh.",
+                                       actionTitle: "Refresh") { Task { await load() } }
+                            }
+                            ForEach(orderedSections(briefing)) { section in
+                                sectionCard(section)
+                            }
+                            suggestionsCard(briefing)
+                            footer(briefing)
+                        } else {
+                            LoadingRow(text: "Reading your day…")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, V.Space.xxl)
+                        }
                     }
                 }
                 .padding(.horizontal, V.Space.gutter)
@@ -60,11 +86,18 @@ struct BriefingView: View {
             }
         }
         .background(V.background)
-        .task { await load() }
+        // Cold start: do NOT read yet. The read runs when readiness turns true
+        // (`.onChange` below), so a launch never races the bundled backend's
+        // port bind. When the app is already connected, readiness is true on
+        // first evaluation and the load happens at once.
+        .task { bootIfReady() }
+        .onChange(of: backend.isReadyForOperations) { ready in
+            if ready { bootIfReady() }
+        }
         .onReceive(capture.objectWillChange) { _ in
             // The inbox is local and cheap: a capture added in the palette shows
             // up here without a full refresh.
-            if !isLoading { Task { await load() } }
+            if !isLoading, startupPhase == .loaded { Task { await load() } }
         }
         .vConfirm("Mark this task complete?",
                   message: pendingComplete.map {
@@ -349,6 +382,110 @@ struct BriefingView: View {
     private var currentTasks: [APIModels.PlannerTask] { tasksCache }
 
     @State private var tasksCache: [APIModels.PlannerTask] = []
+
+    /// Where the briefing is in its wait for the backend.
+    private enum StartupPhase: Equatable {
+        /// Not ready yet; the plain wait, well within the timeout.
+        case waiting
+        /// The 45s window elapsed without a ready backend (or it died before
+        /// we could read). `message` names the likely causes.
+        case failed(String)
+        /// A ready backend was reached and the first read completed.
+        case loaded
+    }
+
+    /// Bounded wait for the backend before we give up and explain. 45s is a
+    /// little over the manager's own 15s spawn timeout plus a recovery
+    /// backoff, so a genuinely slow-but-working start is not called a failure.
+    private static let startupTimeout: TimeInterval = 45
+
+    /// A real backend problem worth showing even after a successful load. We
+    /// surface the manager's own error sentence rather than restating it; a
+    /// `.running` state is not an error (a stale warning is informational and
+    /// shown in the footer/connection card, not here).
+    private var backendError: String? {
+        if case .error(let message) = backend.state { return message }
+        return nil
+    }
+
+    /// Kick the startup wait on first evaluation. If the backend is already
+    /// ready the load starts immediately; otherwise an arm-once deadline runs
+    /// and the `.onChange` starts the load when readiness arrives.
+    private func bootIfReady() {
+        // Already loaded (or loading): nothing to arm. `.task` re-runs when
+        // the view is rebuilt, and reloading over a good briefing on every
+        // appearance is the manual-Refresh behaviour we are replacing.
+        guard startupPhase != .loaded, !isLoading else { return }
+        if backend.isReadyForOperations {
+            // Also reached from a late recovery: if the backend turns up
+            // after the timeout, the briefing loads without a Retry.
+            Task { await beginLoadedRead() }
+        } else if case .waiting = startupPhase {
+            armStartupDeadline()
+        }
+    }
+
+    /// One deadline per wait. It never starts a load; it only converts an
+    /// over-long wait into an explanation. The `.onChange` remains the single
+    /// trigger for the actual read.
+    @State private var deadlineTask: Task<Void, Never>?
+
+    private func armStartupDeadline() {
+        deadlineTask?.cancel()
+        deadlineTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(Self.startupTimeout * 1_000_000_000))
+            // Cancelled (readiness arrived and the load ran) — say nothing.
+            guard !Task.isCancelled, startupPhase == .waiting else { return }
+            startupPhase = .failed(timeoutMessage(for: backend.state))
+        }
+    }
+
+    /// The sentence shown when the backend is not ready within the window.
+    /// It names the three causes a person can actually act on, plus where to
+    /// look, instead of a bare "could not connect".
+    private func timeoutMessage(for state: BackendManager.State) -> String {
+        let causes = "Port \(backend.port) may be held by another process, "
+            + "the backend may have exited during startup, or its identity could not be "
+            + "verified (wrong profile or an older build)."
+        switch state {
+        case .error(let message):
+            return "Vantage is not ready to read your day: \(message)"
+        case .starting, .recovering:
+            return "Vantage's backend is still starting after \(Int(Self.startupTimeout))s. \(causes) "
+                + "See Diagnostics for the startup trace."
+        case .stopped(let reason):
+            return "The backend is stopped (\(reason)), so there is nothing to read. "
+                + "Start it, then Retry."
+        case .unknown, .checking:
+            return "No backend became ready within \(Int(Self.startupTimeout))s. \(causes) "
+                + "See Diagnostics for the startup trace."
+        case .running:
+            // Ready by state but identity/health not yet accepted.
+            return "A backend is answering but has not been verified as this app's "
+                + "backend yet (wrong profile or an older build). \(causes)"
+        }
+    }
+
+    private func retryStartup() {
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        // Clear the failure and re-wait; `bootIfReady` either loads now (the
+        // backend came up while the message was on screen) or re-arms the
+        // deadline — deliberately the same path as a cold start.
+        startupPhase = .waiting
+        bootIfReady()
+    }
+
+    private func beginLoadedRead() async {
+        // `.task` and `.onChange` can both decide to boot in the same runloop;
+        // only one read may start. The flag is the point of the "once" promise
+        // this replaces the old unconditional `.task { await load() }` with.
+        guard !isLoading else { return }
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        await load()
+        if briefing != nil { startupPhase = .loaded }
+    }
 
     private func load(refresh: Bool = false) async {
         if refresh { isRefreshing = true } else if briefing == nil { isLoading = true }

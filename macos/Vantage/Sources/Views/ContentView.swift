@@ -18,7 +18,39 @@ struct ContentView: View {
     @ObservedObject private var flows = FlowStore.shared
     @ObservedObject private var engine = FlowRuntime.shared.engine
     @ObservedObject private var control = MacControlCoordinator.shared
-    @State private var selection: NavItem = .home
+    /// Observed here as well as in the scene.
+    ///
+    /// This is what makes a theme change visible. The colour tokens are resolved
+    /// eagerly from the stored preference, so AppKit has nothing to invalidate on
+    /// its own, and the scene re-running is not enough: SwiftUI skips this body
+    /// when nothing it *observes* changed. Measured, with the scene observing
+    /// only: switching Aurora ↔ Classic White moved the checkmark and left three
+    /// sampled background pixels byte-identical.
+    ///
+    /// Observing it here invalidates this body, and SwiftUI re-evaluates the
+    /// subtree beneath it, so every `V.*` token resolves again. Unlike `.id()`,
+    /// it keeps view identity — a live Command Center conversation, the Settings
+    /// tab, and the scroll position all survive.
+    @ObservedObject private var appearance = VantageAppearance.shared
+    /// The screen the detail pane shows — **read from the history, never a copy**.
+    ///
+    /// This used to be `@State private var selection: NavItem = .home`, with the
+    /// saved destination written to `NavigationHistory` and never read back, so
+    /// every launch showed Home no matter what the person had been looking at.
+    /// Seeding a second `@State` from the history would have left two places
+    /// that can disagree; reading `history.current` makes the restored entry the
+    /// single source of truth, so creation, window recreation and a full relaunch
+    /// all restore the same way for the same reason.
+    ///
+    /// `NavigationHistory.shared` is initialised from `LastDestination.read()`,
+    /// so a fresh process starts on the saved screen; an invalid saved value
+    /// decodes to `nil` and falls back to Home.
+    private var selection: NavItem { history.current.destination }
+    /// Back/Forward over every destination change, however it arrived — a
+    /// sidebar click, a palette handoff, or a mission opened from a briefing.
+    /// `selection` stays the thing the detail pane switches on; the history is
+    /// what makes ⌘[ / ⌘] mean "the screen I was just looking at".
+    @StateObject private var history = NavigationHistory.shared
     /// A request the global palette handed to the full window. Held here so the
     /// Command Center opens on the right text instead of the palette quietly
     /// answering something it should not.
@@ -32,17 +64,35 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VantageSidebar(selection: $selection, backend: backend)
-                .frame(width: 208)
+            VantageSidebar(selection: selection, backend: backend) { item in
+                navigate(to: NavLocation(destination: item))
+            }
+            .frame(width: 208)
 
             Rectangle()
                 .fill(V.divider)
                 .frame(width: 1)
                 .ignoresSafeArea()
 
-            detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(V.background)
+            VStack(spacing: 0) {
+                VantageToolbar(
+                    title: selection.title,
+                    canGoBack: history.canGoBack,
+                    canGoForward: history.canGoForward,
+                    backend: backend,
+                    onBack: goBack,
+                    onForward: goForward,
+                    onSearch: { AnywhereController.shared.show() },
+                    onFocus: { destination in
+                        navigate(to: NavLocation(destination: destination))
+                    })
+
+                Rectangle().fill(V.divider).frame(height: 1)
+
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(V.background)
+            }
         }
         .background(V.background)
         .sheet(item: Binding(get: { control.pendingForPalette.map(PaletteApproval.init) },
@@ -51,20 +101,29 @@ struct ContentView: View {
                 Task { await control.confirmPalettePending() }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageGoBack)) { _ in
+            goBack()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageGoForward)) { _ in
+            goForward()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .vantageOpenSearch)) { _ in
+            AnywhereController.shared.show()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .anywhereAskConversation)) { note in
             let text = (note.userInfo?["text"] as? String)
                 ?? (note.userInfo?["prefill"] as? String) ?? ""
             if !text.isEmpty {
                 handedOff = HandedOff(text: text)
-                selection = .command
+                navigate(to: NavLocation(destination: .command))
             } else {
-                selection = .command
+                navigate(to: NavLocation(destination: .command))
             }
         }
         .onChange(of: engine.pendingApproval) { pending in
             // A flow the palette started paused on a protected step: show the
             // person exactly that step in the screen that can approve it.
-            if pending != nil { selection = .flows }
+            if pending != nil { navigate(to: NavLocation(destination: .flows)) }
         }
         .onReceive(navigation.$request) { request in
             guard let request else { return }
@@ -73,26 +132,91 @@ struct ContentView: View {
             if let draft = request.flowDraft { flowDraftHandoff = draft }
             if request.captureID != nil { CaptureInboxView.pendingFocus = request.captureID }
             if let flowID = request.flowID { FlowsView.pendingFocus = flowID }
+            if let missionID = request.missionID { MissionControlView.pendingFocus = missionID }
+            if let artifactID = request.artifactID { ArtifactsView.pendingFocus = artifactID }
             if let prefill = request.prefill { AnywhereController.shared.pendingPrefill = prefill }
-            V.animate { selection = request.destination }
+            navigate(to: NavLocation(destination: request.destination,
+                                     missionID: request.missionID,
+                                     artifactID: request.artifactID,
+                                     captureID: request.captureID,
+                                     flowID: request.flowID,
+                                     prefill: request.prefill))
             navigation.consume()
         }
         .task {
-            FlowRuntime.shared.attach { selection = .flows }
-            await backend.connect()
+            FlowRuntime.shared.attach { navigate(to: NavLocation(destination: .flows)) }
+            // A scene appearance, not a person's request: if they disconnected
+            // before this view was rebuilt, `connect` refuses and reports the
+            // stopped state rather than starting a backend they just stopped.
+            await backend.connect(intent: .sceneAppearing)
             // The footer can only say "Older backend — upgrade available" if
             // the script's verdict has been read. Status is a read-only
             // question, so asking at launch is safe and changes nothing.
             await backend.refreshLifecycle()
         }
+        // The lifecycle verdict is what produces the footer's recovery button
+        // ("Start Backend" / "Restart Backend…"), and it was read exactly once
+        // here at launch. A backend that later exited left that verdict stale,
+        // so `recoveryTitle` stayed nil: the footer said the backend had died
+        // and offered nothing to bring it back. Re-read it whenever the
+        // connection changes — including on the way back to `.running`, or the
+        // "Start Backend" button stays on screen after the backend it started
+        // is already answering. This only reads status; it never signals
+        // anything.
+        .onChange(of: backend.state) { _ in
+            Task { await backend.refreshLifecycle() }
+        }
         // No .onDisappear { disconnect() }: this app is a service monitor.
         // Teardown happens once, on quit, in VantageApp.applicationWillTerminate.
     }
 
+    // MARK: - Navigation history
+
+    /// The single place a navigation is recorded. Every path that changes the
+    /// screen calls this instead of assigning `selection`, so Back reaches it.
+    /// The pane follows `history.current`, so recording the move *is* showing it.
+    private func navigate(to location: NavLocation) {
+        guard history.navigate(to: location) else { return }
+        // No animation call here: the pane's own `.animation(..., value: selection)`
+        // drives the crossfade declaratively, and `navigate` only returns true for
+        // a real change, so it fires exactly when there is something to animate.
+        LastDestination.write(location.destination)
+    }
+
+    private func goBack() {
+        guard let location = history.goBack() else { return }
+        apply(location)
+    }
+
+    private func goForward() {
+        guard let location = history.goForward() else { return }
+        apply(location)
+    }
+
+    /// Show a location that came from the stack. It is deliberately NOT pushed
+    /// again — that is what would turn Back into a loop between two screens.
+    private func apply(_ location: NavLocation) {
+        // Re-issue only the payloads the destination screens consume as
+        // one-shot focus requests. A mission id is applied through the same
+        // typed request the forward path uses, so returning to a mission and
+        // opening it fresh behave identically.
+        if location.destination == .missions, let id = location.missionID {
+            MissionControlView.pendingFocus = id
+        }
+        if location.destination == .artifacts, let id = location.artifactID {
+            ArtifactsView.pendingFocus = id
+        }
+        if location.destination == .capture, let id = location.captureID {
+            CaptureInboxView.pendingFocus = id
+        }
+        if location.destination == .flows, let id = location.flowID {
+            FlowsView.pendingFocus = id
+        }
+        LastDestination.write(location.destination)
+    }
+
     @ViewBuilder
     private var detailPane: some View {
-        // `.id` restarts a screen's own `.task` when you navigate back to it, so a
-        // screen holding a stale error refreshes instead of keeping it.
         Group {
             switch selection {
             case .today:        TodayView()
@@ -113,6 +237,10 @@ struct ContentView: View {
             case .desktopOperator: DesktopOperatorView()
             case .goals:        GoalGuardView()
             case .doctor:       ProjectDoctorView()
+            case .vantageDoctor: DoctorView()
+            case .clipboard:    ClipboardView()
+            case .createStudio: CreateStudioView()
+            case .developerTeam: DeveloperTeamView()
             case .planner:      PlannerView()
             case .operator_:    OperatorView()
             case .control:      MacControlView()
@@ -130,10 +258,87 @@ struct ContentView: View {
             case .mcp:          MCPView()
             case .automation:   N8NView()
             case .command:      CommandCenterView(handoff: $handedOff)
+            case .voiceOperator: VoiceOperatorV2View()
+            case .research:      ResearchView()
+            case .artifacts:     ArtifactsView()
+            case .browser:       BrowserView()
+            case .codingWorkflow: CodingWorkflowHost(
+                loadAvailability: {
+                    let a = try await APIClient.shared.codingAvailability()
+                    // The view's own model wants a status; adapt the shared one
+                    // rather than defining a second representation of the same
+                    // endpoint. `backends` is flattened into the detail line so the
+                    // screen can say WHICH path is ready.
+                    let perPath = (a.backends ?? []).map { "\($0.label): \($0.available ? "ready" : "unavailable")" }
+                    let detail = ([a.detail ?? ""] + perPath).filter { !$0.isEmpty }.joined(separator: " · ")
+                    return CodingBackendStatus(available: a.available,
+                                               detail: detail,
+                                               agent: a.agent,
+                                               requiresApproval: a.requires_approval ?? true,
+                                               workspaces: [])
+                },
+                propose: { workspacePath, goal in
+                    // The backend addresses workspaces by id, not path. Open (or
+                    // find) the workspace for this path first, then propose.
+                    let ws = try await APIClient.shared.openWorkspace(path: workspacePath)
+                    let r = try await APIClient.shared.proposeCodeFix(
+                        workspaceID: ws.workspace_id, goal: goal)
+                    // The server persisted this patch and returned its id. From here
+                    // the client holds an IDENTIFIER, not patch content -- apply
+                    // sends the id and the server reads its own row, so no client
+                    // can substitute a different change for the reviewed one.
+                    let rec = r.proposal
+                    return CodingProposal(id: rec?.proposal_id ?? r.path,
+                                          path: rec?.path ?? r.path,
+                                          diff: rec?.diff ?? r.diff,
+                                          summary: r.summary,
+                                          applies: (rec != nil),
+                                          reason: r.reason,
+                                          old: rec?.old ?? "",
+                                          new: rec?.new ?? "",
+                                          proposalDigest: rec?.proposal_digest ?? "",
+                                          proposalID: rec?.proposal_id ?? "",
+                                          workspaceID: ws.workspace_id)
+                },
+                apply: { proposal in
+                    // Apply acts on the server-owned proposal: approve records a
+                    // decision against its id, then apply names the same id and the
+                    // server reads its own row. `proposal.path` is the file WITHIN
+                    // the workspace, so the workspace is addressed by the id captured
+                    // when it was opened -- never re-derived from a file path.
+                    do {
+                        if proposal.workspaceID.isEmpty || proposal.proposalID.isEmpty {
+                            return CodingApplyResult(ok: false, message: nil,
+                                                     error: "this proposal has no server id to apply; re-propose the fix",
+                                                     backup: nil, changedFiles: [])
+                        }
+                        // Approve first -- an approval is a decision recorded against
+                        // the proposal, not a flag on this request.
+                        _ = try await APIClient.shared.decideProposal(
+                            workspaceID: proposal.workspaceID,
+                            proposalID: proposal.proposalID,
+                            approve: true)
+                        let r = try await APIClient.shared.applyProposal(
+                            workspaceID: proposal.workspaceID,
+                            proposalID: proposal.proposalID)
+                        return CodingApplyResult(ok: r.ok,
+                                                 message: r.backup.map { "Applied. Backup: \($0)" },
+                                                 error: r.ok ? nil : "the change did not apply",
+                                                 backup: r.backup,
+                                                 changedFiles: [proposal.path])
+                    } catch {
+                        return CodingApplyResult(ok: false,
+                                                 message: nil,
+                                                 error: error.localizedDescription,
+                                                 backup: nil,
+                                                 changedFiles: [])
+                    }
+                })
             case .providers:    ProviderTabsView()
             case .capabilities: CapabilityRoutingView()
             case .devices:      DevicesView()
             case .approvals:    ApprovalsView()
+            case .attentionCenter: AttentionCenterView()
             case .activity:     ActivityView()
             case .memory:       MemoryView()
             case .settings:     SettingsView()
@@ -152,24 +357,60 @@ struct ContentView: View {
 // MARK: - Sidebar
 
 private struct VantageSidebar: View {
-    @Binding var selection: NavItem
+    /// The current screen, read-only. A row click goes through `onNavigate` so
+    /// the shell records history; a binding here would be a second writer that
+    /// could bypass it.
+    let selection: NavItem
     @ObservedObject var backend: BackendManager
+    /// Called for a click on a row. The shell records history; the sidebar does
+    /// not own navigation state.
+    let onNavigate: (NavItem) -> Void
+    /// The project every screen follows. Shown at the top so the answer to
+    /// "which project am I working in" is never a guess.
+    @ObservedObject private var navigation = AppNavigation.shared
+    @State private var projects: [APIModels.WorkspaceInfo] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brand
+            projectSelector
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: V.Space.m) {
-                    group("Workspace", [.today, .home, .briefing, .planner, .workspaces, .command])
-                    group("Capture & Documents", [.capture, .documents])
-                    group("Connections", [.connections, .google, .mcp, .automation])
-                    group("Mac", [.desktop, .desktopOperator, .reality, .control, .tower, .missions, .recovery, .flows, .studio, .shadow, .steer, .operator_])
-                    group("Automate", [.skills, .evolution, .passports])
-                    group("People & Work", [.work, .people])
-                    group("Configure", [.providers, .capabilities, .devices, .preferences, .settings])
-                    group("Trust & Privacy", [.safety, .egress, .autonomy])
-                    group("Oversight", [.assurance, .undo, .approvals, .activity, .memory])
+                    // Ten primary areas, in the order a person works through
+                    // them: what is happening now, talk to it, work in a
+                    // project, watch the work, then the surfaces underneath.
+                    //
+                    // Everything that was here is still here. Diagnostics moved
+                    // into their own group rather than being removed -- a
+                    // working screen a person relies on is not clutter, and
+                    // hiding it would be a regression dressed as tidying.
+                    // Aurora grouping: what is happening (WORKSPACE), what Vantage knows and
+                    // produces (INTELLIGENCE), working in code (DEVELOPMENT), the
+                    // machine and its safety (MAC OPERATOR), personal tools
+                    // (PRODUCTIVITY), then SYSTEM. Every screen that was here is
+                    // still here — this is a re-grouping, not a cull. Screens a
+                    // person opens only when auditing stay in Diagnostics rather
+                    // than being removed.
+                    group("Workspace", [.today, .home, .briefing])
+                    group("Command Centre", [.command, .voiceOperator, .planner])
+                    group("Projects & Missions", [.developerTeam, .codingWorkflow, .workspaces, .doctor,
+                                                  .missions, .approvals, .attentionCenter,
+                                                  .steer])
+                    group("Intelligence", [.memory, .research, .artifacts, .browser,
+                                           .capture, .documents])
+                    group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
+                                           .smartfiles, .parallelworld, .tower,
+                                           .safety, .autonomy])
+                    group("Productivity", [.createStudio, .clipboard, .work, .people, .activity, .automation,
+                                           .flows, .studio, .skills, .goals])
+                    group("System", [.providers, .capabilities, .devices, .connections,
+                                     .google, .mcp, .preferences, .settings])
+
+                    // Not part of the daily workflow: internals a person opens
+                    // when something is wrong or when they want to audit.
+                    group("Diagnostics", [.vantageDoctor, .assurance, .undo, .egress, .recovery,
+                                          .evolution, .passports, .shadow, .operator_])
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
@@ -179,6 +420,77 @@ private struct VantageSidebar: View {
             StatusFooter(backend: backend)
         }
         .background(V.sidebar)
+    }
+
+    /// Which project the app is working in, chosen once and followed everywhere.
+    ///
+    /// It reads the open projects from the backend rather than keeping a list of
+    /// its own: the registry is authoritative, and a sidebar list that drifted
+    /// from it would offer a project the backend does not have open.
+    ///
+    /// "No project" is stated plainly rather than shown as an empty menu. Every
+    /// project-scoped screen then works globally, which is a real mode -- not a
+    /// missing selection the person has to discover.
+    private var projectSelector: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("PROJECT")
+                .font(V.Font.caption)
+                .foregroundColor(V.textTertiary)
+            Menu {
+                Button("No project (global)") {
+                    navigation.selectProject(nil)
+                }
+                if !projects.isEmpty {
+                    Divider()
+                    ForEach(projects) { project in
+                        Button(project.name ?? project.workspace_id) {
+                            navigation.selectProject(project)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(navigation.selectedProject?.name ?? "None selected")
+                        .font(V.Font.caption)
+                        .foregroundColor(navigation.selectedProject == nil
+                                         ? V.textTertiary : V.text)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8))
+                        .foregroundColor(V.textTertiary)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .padding(.horizontal, V.Space.m)
+        .padding(.bottom, V.Space.s)
+        .task { await loadProjects() }
+    }
+
+    private func loadProjects() async {
+        do {
+            let reply: APIModels.OpenWorkspaceList =
+                try await APIClient.shared.get("/workspaces")
+            projects = reply.workspaces
+            // A selection that is no longer open is stale, and must be dropped
+            // rather than kept. The backend already ignores an id that is not
+            // open when it scopes a mission, so keeping it would not corrupt
+            // anything -- but the sidebar would go on saying "projB" while every
+            // request was scoped to nothing, which is a lie the person cannot
+            // see through.
+            if let selected = navigation.selectedProject,
+               !projects.contains(where: { $0.workspace_id == selected.workspace_id }) {
+                navigation.selectProject(nil)
+            }
+        } catch {
+            // A failed read is not evidence the project closed. Clearing the
+            // selection here would drop a valid choice because the network
+            // hiccuped, so the list is emptied and the selection is left alone:
+            // the selector shows what is known, and the next successful read
+            // decides.
+            projects = []
+        }
     }
 
     private var brand: some View {
@@ -217,9 +529,7 @@ private struct VantageSidebar: View {
                 .padding(.bottom, V.Space.xs)
             ForEach(items, id: \.self) { item in
                 SidebarRow(item: item, isSelected: selection == item) {
-                    if selection != item {
-                        V.animate { selection = item }
-                    }
+                    onNavigate(item)
                 }
             }
         }
@@ -270,123 +580,181 @@ private struct SidebarRow: View {
     }
 }
 
+// MARK: - Toolbar
+
+/// The strip above every screen: history controls, where you are, and the two
+/// things you should never have to hunt for — search and connection state.
+///
+/// It stays thin on purpose. A toolbar that grows a control per feature becomes
+/// a second navigation; anything secondary belongs in the screen's own header
+/// or in the palette.
+private struct VantageToolbar: View {
+    let title: String
+    let canGoBack: Bool
+    let canGoForward: Bool
+    @ObservedObject var backend: BackendManager
+    let onBack: () -> Void
+    let onForward: () -> Void
+    let onSearch: () -> Void
+    let onFocus: (NavItem) -> Void
+
+    var body: some View {
+        HStack(spacing: V.Space.s) {
+            historyButton("chevron.backward", help: "Back (⌘[)",
+                          enabled: canGoBack, action: onBack)
+            historyButton("chevron.forward", help: "Forward (⌘])",
+                          enabled: canGoForward, action: onForward)
+
+            Rectangle().fill(V.border).frame(width: 1, height: 16)
+                .padding(.horizontal, V.Space.xs)
+
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(V.text)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: V.Space.m)
+
+            Button(action: onSearch) {
+                HStack(spacing: V.Space.xs) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("Search")
+                        .font(V.Font.caption)
+                    Text("⌘K")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(V.textTertiary)
+                }
+                .foregroundStyle(V.textSecondary)
+                .padding(.horizontal, V.Space.s + 2)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .fill(V.surfaceAlt)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .strokeBorder(V.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Search screens and commands (⌘K)")
+            .accessibilityLabel("Search")
+
+            connectionState
+        }
+        .padding(.horizontal, V.Space.l)
+        .frame(height: 44)
+        .background(V.surface)
+    }
+
+    /// Back/Forward keep their space when disabled so the title does not jump
+    /// sideways as you move through history.
+    private func historyButton(_ symbol: String, help: String,
+                               enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(enabled ? V.textSecondary : V.textDisabled)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    /// The state says what the backend actually proved. "Listening on a port"
+    /// is not "connected": the app only claims a live link once an
+    /// authenticated request has succeeded, and it distinguishes a rejected
+    /// token from an absent server because those need different fixes.
+    @ViewBuilder
+    private var connectionState: some View {
+        let presentation = ConnectionPresentation(backend: backend)
+        HStack(spacing: V.Space.xs) {
+            Circle()
+                .fill(presentation.colour)
+                .frame(width: 6, height: 6)
+            Text(presentation.shortLabel)
+                .font(V.Font.caption)
+                .foregroundStyle(V.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.leading, V.Space.s)
+        .help(presentation.help)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Backend \(presentation.label). \(presentation.help)")
+    }
+}
+
 private struct StatusFooter: View {
     @ObservedObject var backend: BackendManager
 
-    /// Set when the person asks for the recovery the footer offers, so the
-    /// confirmation is anchored to the same control that named the problem.
-    @State private var confirmingRecovery = false
-
-    private var isLegacy: Bool {
-        backend.lifecycleState?.kind == .legacy
-    }
-
-    /// The recovery this state permits, or nil when nothing is offered. Mirrors
-    /// the Settings rule: only a provably-ours stale backend, or a proven-legacy
-    /// one, or a free port may be acted on. A foreign owner, another checkout or
-    /// an unknown state shows none — those need a person, not a button.
-    private var recoveryTitle: String? {
-        guard let status = backend.lifecycleState else { return nil }
-        switch status.kind {
-        case .ours where status.stale == true: return "Restart Backend…"
-        case .legacy where status.migratable: return "Upgrade Backend…"
-        case .free: return "Start Backend"
-        default: return nil
-        }
-    }
-
-    private var kind: StatusKind {
-        // An older Vantage backend from this checkout is serving traffic but
-        // predates /health/identity: usable, but an upgrade is available, so
-        // amber "pending" rather than the red of a dead backend.
-        if isLegacy { return .pending }
-        // A stale backend is connected but running older code than is on
-        // disk. It is usable, so the dot is amber (pending) — but the text
-        // must not read plain "Backend connected", which is how a stale
-        // process went unnoticed.
-        if backend.stale && backend.state == .running { return .pending }
-        switch backend.state {
-        case .running: return .connected
-        case .starting, .checking, .unknown: return .pending
-        case .error: return .error
-        case .stopped: return .idle
-        }
-    }
-
-    private var text: String {
-        if isLegacy { return "Older backend — upgrade available" }
-        if backend.stale && backend.state == .running { return "Connected — restart needed" }
-        switch backend.state {
-        case .unknown, .checking: return "Checking…"
-        case .running: return "Backend connected"
-        case .starting: return "Starting…"
-        case .stopped(let reason): return reason.isEmpty ? "Disconnected" : reason
-        case .error(let message): return message.isEmpty ? "Error" : message
-        }
+    private var presentation: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.xs) {
             Rectangle().fill(V.divider).frame(height: 1)
             HStack(spacing: V.Space.s) {
-                Image(systemName: kind.symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(kind.colour)
-                Text(text)
+                Circle()
+                    .fill(presentation.colour)
+                    .frame(width: 6, height: 6)
+                Text(presentation.shortLabel)
                     .font(V.Font.caption)
                     .foregroundStyle(V.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            // The recovery gets its own row: the sidebar is 208pt, and sharing
-            // one row with the status truncated the sentence this control
-            // exists to explain ("Conn…eeded") and squeezed the button into a
-            // wrapped two-line stub.
-            if let title = recoveryTitle {
-                Button(title) {
-                    if backend.lifecycleState?.kind == .free {
-                        // Starting nothing is a no-op: no confirmation.
-                        Task { await backend.migrateOrRestart() }
-                    } else {
-                        confirmingRecovery = true
-                    }
-                }
-                .buttonStyle(VSecondaryButtonStyle())
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(backend.isLifecycleBusy)
-                .help("Uses backend_lifecycle.py, which acts only on a backend it can prove is this checkout's.")
-            }
+            // The same recovery surface the rest of the app shows. It renders
+            // only while something needs attention, so a healthy backend leaves
+            // the footer to its one status line.
+            BackendRecoveryCard(backend: backend)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, V.Space.l)
         .padding(.vertical, V.Space.s + 2)
         .background(V.sidebar)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Backend status: \(text)")
-        .vConfirm(
-            recoveryTitle ?? "",
-            message: "Vantage stops the backend it can prove is this checkout's, waits for the "
-                + "port to close, then starts the current build and checks its identity. "
-                + "Nothing else on the machine is signalled.",
-            confirm: "Continue",
-            isPresented: $confirmingRecovery,
-            destructive: false
-        ) {
-            Task { await backend.migrateOrRestart() }
-        }
+        .accessibilityLabel("Backend status: \(presentation.label)")
     }
 }
 
 // MARK: - Navigation model
 
 enum NavItem: String, Identifiable, CaseIterable {
-    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
+    case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, developerTeam, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
-         activity, memory, settings
+         activity, memory, settings, attentionCenter
     // Phase 3
     case briefing, capture, documents, preferences
+
+    /// V26: the optional voice surface. A case of its own rather than a mode of
+    /// Command Center, so the existing screen is untouched when it is not used.
+    case voiceOperator
+
+    /// V28.1: the provider-backed coding workflow.
+    case codingWorkflow
+
+    /// V28.9: the research library. The paper tools existed only through
+    /// conversation; this is the screen that makes them visible and operable.
+    case research
+
+    /// V32: what the work actually produced. The artifact store, its project
+    /// association and its mission link all existed in the backend with no way
+    /// to see them from this application.
+    case artifacts
+
+    /// The controllable browser session. Seven tools existed (`browser_open`,
+    /// `_read`, `_page_info`, `_click`, `_type`, `_close`, `_save`) reachable
+    /// only by typing a sentence, with no screen showing what page Vantage had
+    /// actually opened. This is that screen — it drives the same `/command`
+    /// route (and therefore the same permission gate) rather than calling a
+    /// tool directly, because there is deliberately no such route.
+    case browser
 
     var id: String { rawValue }
 
@@ -410,7 +778,17 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .reality: return "Reality HUD"
         case .goals: return "GoalGuard"
         case .doctor: return "Project Doctor"
+        // Distinct from Project Doctor, which inspects one repository. This one
+        // asks whether the installed app actually works.
+        case .vantageDoctor: return "Vantage Doctor"
+        case .clipboard: return "Clipboard"
+        case .createStudio: return "Create Studio"
+        case .developerTeam: return "Developer Team"
         case .planner: return "Planner"
+        case .codingWorkflow: return "Coding"
+        case .research: return "Research"
+        case .artifacts: return "Artifacts"
+        case .browser: return "Browser"
         case .operator_: return "Operator"
         case .control: return "Control Mac"
         case .workspaces: return "Workspaces"
@@ -427,10 +805,12 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .mcp: return "MCP"
         case .automation: return "Automation"
         case .command: return "Command Center"
+        case .voiceOperator: return "Voice Operator"
         case .providers: return "AI Providers"
         case .capabilities: return "Capabilities"
         case .devices: return "Devices"
         case .approvals: return "Approvals"
+        case .attentionCenter: return "Attention Center"
         case .activity: return "Activity"
         case .memory: return "Memory"
         case .settings: return "Settings"
@@ -461,7 +841,15 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .reality: return "rectangle.inset.filled.on.rectangle"
         case .goals: return "eye"
         case .doctor: return "stethoscope"
+        case .vantageDoctor: return "cross.case"
+        case .clipboard: return "doc.on.clipboard"
+        case .createStudio: return "sparkles"
+        case .developerTeam: return "person.3.sequence.fill"
         case .planner: return "calendar.day.timeline.left"
+        case .codingWorkflow: return "chevron.left.forwardslash.chevron.right"
+        case .research: return "books.vertical"
+        case .artifacts: return "square.stack.3d.up"
+        case .browser: return "globe"
         case .operator_: return "rectangle.on.rectangle"
         case .control: return "slider.horizontal.3"
         case .workspaces: return "square.grid.2x2.fill"
@@ -478,10 +866,12 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .mcp: return "puzzlepiece.extension.fill"
         case .automation: return "point.3.connected.trianglepath.dotted"
         case .command: return "bubble.left.and.bubble.right.fill"
+        case .voiceOperator: return "waveform.circle.fill"
         case .providers: return "key.fill"
         case .capabilities: return "sparkles.rectangle.stack"
         case .devices: return "macbook.and.iphone"
         case .approvals: return "checkmark.shield.fill"
+        case .attentionCenter: return "bell.badge.fill"
         case .activity: return "clock.arrow.circlepath"
         case .memory: return "brain.head.profile"
         case .settings: return "gearshape.fill"

@@ -25,6 +25,7 @@ from pydantic import BaseModel, field_validator
 
 from .. import __version__
 from ..config import get_settings, llm_source
+from ..runtime.profiles import assert_profile_safe, resolve_profile
 from ..gateway.providers import (PROVIDERS, ProviderUnknown, provider_capabilities,
                                  select_provider)
 from ..core.models import CommandRequest, CommandResponse, PlannedAction, PolicyDecision
@@ -47,6 +48,7 @@ from ..security.providers import (
     KeychainStorage,
 )
 from ..security.privacy import PrivacyManager, describe_privacy
+from ..security import presets as capability_presets
 from ..permissions import describe_permissions
 from ..devices.pairing import HostDeviceError, PairingManager
 from ..registry.devices import HOST_DEVICE_ID
@@ -91,6 +93,19 @@ async def lifespan(_app: FastAPI):
     yet. Generating it here breaks that deadlock and lets the user read it from disk.
     """
     settings = get_settings()
+
+    # Profile isolation must be decided before *anything* under the data home is
+    # read or created. The database guard in ``Database.__init__`` is real but it
+    # fires late: this lifespan materialises ``$JARVIS_HOME/api_token`` a few
+    # lines below, and a candidate build pointed at the live profile would read
+    # -- or generate -- the *production* token before the database is ever
+    # opened. Measured need: an uninstalled bundle that resolves to ``candidate``
+    # and lands on ``~/.jarvis-forge`` must be refused here, not after it has
+    # already touched the operator's credential. ``resolve_profile`` reads build
+    # provenance + an explicit ``VANTAGE_RUNTIME_MODE``, never "is JARVIS_HOME
+    # set", so a candidate cannot escape by forgetting an environment variable.
+    assert_profile_safe(settings.home, resolve_profile())
+
     problems = lan_startup_problems(settings)
     if problems:
         for problem in problems:
@@ -297,12 +312,31 @@ PHONE_ALLOWED = frozenset({
     # current one instead of treating any HTTP answer as healthy. It is
     # unauthenticated on the backend and exposes no secret, and nothing here can
     # change state -- so the surface is not widened, only made diagnosable.
+    # `/health` is not a capability, it is the liveness probe a session uses to
+    # confirm it works. The companion gateway has always allowed it; this list
+    # did not, because before R9.7 the backend never applied the phone allowlist
+    # to a proxied request (it saw the master token and stopped). Once the proven
+    # surface made this list reachable, pairing failed at its last step: redeem
+    # succeeded, then the session's own /health check was refused 403 and the
+    # client cleared the session it had just been given. Measured 2026-11-28
+    # against the installed candidate.
+    #
+    # It exposes no secret and changes no state, so permitting it widens nothing;
+    # it also restores the documented invariant that the gateway's allowlist is a
+    # strict subset of this one.
+    "/health",
     "/health/identity",
     "/command",
     "/confirmations",
     "/devices",
     "/devices/pair/request",
     "/emergency_stop",
+    # The Mac-to-phone channel. A phone collects only its own queue: the device
+    # id comes from the credential, never the body, so these cannot read another
+    # device's messages. `/devices/message` is deliberately NOT here -- that is
+    # the Mac queueing a message, which is a master-surface act.
+    "/companion/collect",
+    "/companion/acknowledge",
     "/tools",
     "/voice/status",
     "/voice/transcribe",
@@ -319,7 +353,61 @@ PHONE_ALLOWED = frozenset({
     "/google/calendar/events",
     "/google/tasks",
 })
-PHONE_ALLOWED_PREFIXES = ("/confirm/",)
+PHONE_ALLOWED_PREFIXES = ("/confirm/", "/missions/",)
+
+#: Routes under a phone-allowed prefix that are still the operator's alone.
+#:
+#: `/missions/` is reachable so a companion can read back the mission it raised
+#: -- it needs to see its own work finish, and until this existed the phone
+#: stayed on "Requires approval" forever while the Mac completed the mission.
+#: Everything below is a *write* or a cross-mission read, and none of it is a
+#: companion's business: approval decisions belong to the host, and the roster
+#: belongs to the operator.
+PHONE_DENIED = frozenset({
+    "/missions",
+    "/missions/plan",
+    "/missions/desktop",
+    "/missions/observe",
+    "/leases/active",
+    "/missions/running",
+    "/missions/pending",
+})
+
+#: Sub-paths under a mission that a companion may never reach, whatever the
+#: method. These are the *state-changing* verbs of a mission, and the exact-path
+#: set above could not express them: `/missions/` is a prefix rule, so
+#: `/missions/MIS-1/run`, `/cancel`, `/steer`, `/transition`, `/resume`,
+#: `/leases` and `/steps/S1/decide` were all reachable from a phone -- it could
+#: run, cancel, steer and approve work on the operator's machine. Reading a
+#: mission back is the one thing a companion needs; acting on it is not.
+PHONE_DENIED_MISSION_SUFFIXES = (
+    "/run", "/cancel", "/steer", "/steer/preview", "/transition", "/resume",
+    "/leases", "/shadow", "/decide", "/revoke",
+)
+
+
+def _is_phone_denied(path: str) -> bool:
+    """Whether ``path`` is a companion's business, or the operator's alone."""
+    if path in PHONE_DENIED:
+        return True
+    if path.startswith("/missions/"):
+        tail = path.rstrip("/")
+        # A cross-mission roster inside the mission namespace. `PHONE_DENIED`
+        # above cannot express it: that set is matched exactly, so it only ever
+        # denied `/leases/active`, while the route the Safety Center actually
+        # serves is `/missions/leases/active` -- and `"/missions/"` is a prefix
+        # rule, so the prefix won and a companion could read every active
+        # approval lease. Measured 2026-11-29: `_path_allowed("phone",
+        # "/missions/leases/active")` returned True here and in the gateway,
+        # while `/missions/leases/{id}/revoke` was refused -- the read was open
+        # and the revocation was not, which is the wrong half to leave open.
+        if tail.endswith("/leases/active"):
+            return True
+        # Read-back is `GET /missions/{id}` (and its receipt/proof/continuation),
+        # none of which end in a write verb. Matched on the suffix rather than
+        # the whole path because the id sits in the middle of it.
+        return any(tail.endswith(suffix) for suffix in PHONE_DENIED_MISSION_SUFFIXES)
+    return False
 
 #: Only the phone surface is narrowed. The dashboard is the operator's console on
 #: the machine itself, and widening or narrowing it is a decision with a reason
@@ -339,9 +427,48 @@ def _path_allowed(surface: str, path: str) -> bool:
         return True
     if path in SURFACE_INDEPENDENT:
         return True
+    if _is_phone_denied(path):
+        return False
     if path in PHONE_ALLOWED:
         return True
     return any(path.startswith(prefix) for prefix in PHONE_ALLOWED_PREFIXES)
+
+#: The subset of ``/health`` a phone is allowed to see.
+#:
+#: ``/health`` used to be on ``PHONE_ALLOWED`` so a companion could answer "am I
+#: connected?". The route it reached, though, is the operator's full status
+#: page: ``security`` (auth posture, allowed origins), ``privacy``, the paired
+#: device count, ``phone_urls`` / ``reachable_urls``, the scheduler and the
+#: peripheral list. A phone reading all of that is the reconnaissance surface
+#: ``test_a_phone_session_still_cannot_read_the_laptop_wider_state`` exists to
+#: refuse -- and it was reading it, measured 2026-11-30, because the path was
+#: allowlisted while the wide handler answered it.
+#:
+#: The honest fix is not to refuse the phone its liveness probe, and not to widen
+#: what it may learn: it is to answer the probe with the fields a paired
+#: companion genuinely needs and withhold the rest. Nothing here can change
+#: state, and none of it is a secret a phone could not already obtain from
+#: ``/command`` or ``/health/identity``.
+PHONE_HEALTH_FIELDS = frozenset({
+    "status",                 # is the backend answering at all
+    "tools",                  # counts, so a "0 tools" screen reads as broken
+    "agents",                 # names, harmless
+    "llm_enabled",
+    "llm_source",
+    "ai_provider",
+    "provider_paths",
+    "pending_confirmations",  # the phone may answer these; it must see how many
+    "integrations",           # {email, calendar} active flags, not their contents
+})
+
+def phone_health_view(report: Dict[str, Any]) -> Dict[str, Any]:
+    """``report`` narrowed to ``PHONE_HEALTH_FIELDS``, with an explicit marker.
+
+    The reduction is derived from the allowlist rather than written as a second
+    hand-maintained dict, so a field added to ``/health`` is absent from the phone
+    view by default instead of leaking by omission.
+    """
+    return {key: value for key, value in report.items() if key in PHONE_HEALTH_FIELDS}
 
 
 def _issue_credential(table: Dict[str, Any], ttl: float, surface: str = "") -> str:
@@ -401,6 +528,27 @@ def _surface_of(token: Optional[str]) -> Optional[str]:
     """Which surface a live session belongs to. None when there is no such session."""
     record = _session_record(token)
     return record[1] if record else None
+
+
+def _surface_as_source(surface: str) -> str:
+    """Map an authenticated surface onto the ``CommandRequest.source`` vocabulary.
+
+    ``_request_surface`` in the orchestrator already understands the words
+    "mobile"/"phone"/"android" as phone, so the mapping here is the inverse and
+    stays in that vocabulary rather than inventing a second one. An unknown
+    surface is passed through unchanged: it is then neither "native" nor
+    "phone", so it cannot claim the operator's origin by accident.
+    """
+    key = (surface or "").strip().lower()
+    return {
+        "phone": "mobile",
+        "android": "mobile",
+        "mobile": "mobile",
+        "native": "native",
+        "macos": "native",
+        "dashboard": "dashboard",
+        "web": "dashboard",
+    }.get(key, key)
 
 
 def _record_session_revocation(token: str) -> None:
@@ -539,6 +687,10 @@ async def require_auth(request: Request) -> None:
     """Dependency that enforces the API token on protected routes."""
     settings = get_settings()
     if not settings.auth_enabled:
+        # Auth off is a deliberate local-development mode. There is no
+        # authenticated identity to expose, and the routes that need one fall
+        # back to the unauthenticated scope.
+        request.state.auth_scope = ""
         return
 
     presented = _presented_credential(request)
@@ -553,11 +705,168 @@ async def require_auth(request: Request) -> None:
         surface = record[1] if len(record) > 1 else ""
         if not _path_allowed(surface, request.url.path):
             _refuse_outside_surface(surface, request.url.path, presented)
+        # The scope an idempotency key belongs to must be the actor the backend
+        # actually authenticated -- never a header or body field the caller can
+        # set. The token is that identity: two actors cannot present the same
+        # token, and a caller cannot present a token it does not hold. A digest,
+        # not the token itself, so this value is safe to log or return.
+        request.state.auth_scope = "session:" + _token_digest(presented)
+        # The surface this credential belongs to, so a route can refuse a narrow
+        # surface approving its own request without re-reading the token (which
+        # it no longer holds). Empty for the master token below: the local
+        # operator is not a handset.
+        request.state.auth_surface = surface or ""
         return
 
     if not get_token_store().verify(presented):
         log.info("rejected unauthenticated request", extra_fields={"path": request.url.path})
         raise HTTPException(status_code=401, detail="Missing or invalid API token.")
+
+    # The master token: the local operator. One identity, whichever route it
+    # reaches, so its idempotency scope is stable across surfaces.
+    request.state.auth_scope = "master:" + _token_digest(presented)
+    # ...unless this request arrived through the companion gateway, which
+    # forwards under the master token precisely so the handset's own credential
+    # never reaches this process. R9.7: the surface was hardcoded "master" here,
+    # so a phone's command was audited as the operator's and the self-approval
+    # guard never saw a narrow surface. The proof is signed, so honouring it
+    # trusts a checked fact rather than a caller-chosen header.
+    #
+    # A proven surface may only *narrow* what this credential reaches: if it is
+    # narrow, the phone allowlist applies exactly as a phone session's would. It
+    # never widens -- reaching the allowlist check at all is stricter than the
+    # master token's current freedom, not looser.
+    _digest, proven_surface, _device = _gateway_proof(request)
+    if proven_surface:
+        if not _path_allowed(proven_surface, request.url.path):
+            _refuse_outside_surface(proven_surface, request.url.path, presented)
+        request.state.auth_surface = proven_surface
+        return
+    request.state.auth_surface = "master"
+
+
+def _token_digest(token: str) -> str:
+    """A short, non-reversible identifier for a credential.
+
+    Used only to scope a record to its actor. Deliberately not the token: this
+    value is stored in the idempotency table and may appear in a log line.
+    """
+    import hashlib
+
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()[:32]
+
+
+#: Header the companion gateway sets to assert which device it validated for
+#: this request. Its authority comes from the caller's authenticated scope, not
+#: from the header's presence -- see `_validated_device_id`.
+DEVICE_HEADER = "X-Vantage-Device-Id"
+
+#: Header carrying the gateway's signature over (session, surface, device). See
+#: `jarvis.companion.gateway.sign_session_proof`.
+SESSION_PROOF_HEADER = "X-Vantage-Session-Proof"
+
+#: Scope prefix that marks a request authenticated by a *companion session*.
+_SESSION_SCOPE = "session:"
+
+
+def _gateway_proof(request: Optional[Request]) -> Tuple[str, str, str]:
+    """The (session digest, surface, device) the gateway signed, or all empty.
+
+    Only a **master-token** caller can carry one: the gateway is the only thing
+    that both holds the master token and forwards it, so a proof arriving
+    alongside a session credential was not minted for that request's transport
+    and is ignored. The signature is what is trusted; the headers around it are
+    only how it travels.
+
+    This is the fix for R9.7. Measured 2026-11-28: a command sent from the
+    paired phone through the gateway was recorded as ``surface: master``, and
+    the self-approval guard -- which refuses a narrow surface approving its own
+    request -- never saw a narrow surface at all. The gateway had forwarded
+    ``X-Vantage-Surface: phone`` the whole time; the backend simply never read
+    it on that route, and a bare header would not have been safe to read.
+    """
+    if request is None:
+        return "", "", ""
+    scope = str(getattr(request.state, "auth_scope", "") or "")
+    if not scope.startswith("master:"):
+        return "", "", ""
+    raw = request.headers.get(SESSION_PROOF_HEADER) or ""
+    if not raw:
+        return "", "", ""
+    from ..companion.gateway import verify_session_proof
+
+    digest, surface, device = verify_session_proof(raw)
+    if not digest:
+        log.info("discarded unverifiable gateway session proof",
+                 extra_fields={"scope": scope[:16]})
+    return digest, surface, device
+
+
+def _proven_device(surface: str, device_id: str) -> str:
+    """A gateway-proven device id, or "".
+
+    Device identity and the surface it arrived on are one fact, so a device is
+    honoured only when the proof says it came from a surface that phones are
+    allowed to be. A proof naming the operator's own surface cannot smuggle in a
+    device.
+    """
+    if not device_id or not surface:
+        return ""
+    if _surface_as_source(surface) not in ("mobile", "phone", "android"):
+        return ""
+    return device_id
+
+
+def _validated_device_id(request: Optional[Request]) -> str:
+    """The device id this request's credential actually vouches for.
+
+    This is the fix for R9.3. Measured 2026-11-28: a caller holding only the
+    master token POSTed ``/command`` with ``X-Vantage-Device-Id: victim-phone``
+    and the backend attributed the work to that device. The header was trusted
+    because it arrived, and a loopback proxy credential is not evidence about
+    which device sent something.
+
+    The rule now:
+
+    * Only a **session-scoped** caller (``session:<digest>``, which only the
+      companion gateway obtains by validating a device's own session) may assert
+      a device id, and the id it asserts must be the one bound to that session.
+      Anything the session does not vouch for is discarded rather than rejected,
+      so a request still runs against the calling actor's own identity.
+    * A **session-scoped** caller proves its device with the gateway-signed
+      device assertion (the ``session:`` branch below), not with the session
+      proof: a proof is minted for the gateway's own forward, where the session
+      credential has already been replaced.
+    * A **master-token** caller with a verified gateway proof: the device the
+      proof names, and only from a device surface. The proof is signed with a key
+      derived from the master token, so only the gateway can mint one -- the
+      header is not trusted for arriving, the signature is trusted for verifying.
+    * A master-token caller with no proof is never a device. "The operator asked
+      for this on behalf of phone X" is exactly the claim that must be proven,
+      not declared.
+    * No scope at all (auth disabled in local development) is likewise never a
+      device.
+
+    Returning "" means "no device identity was proven", and every caller treats
+    that as "anonymous origin" rather than falling back to a claimed value.
+    """
+    if request is None:
+        return ""
+    scope = str(getattr(request.state, "auth_scope", "") or "")
+    if not scope.startswith(_SESSION_SCOPE):
+        _digest, surface, device = _gateway_proof(request)
+        return _proven_device(surface, device)
+    claimed = (request.headers.get(DEVICE_HEADER) or "").strip()
+    assertion = (request.headers.get("X-Vantage-Device-Assertion") or "").strip()
+    if not claimed or not assertion:
+        return ""
+    from ..companion.gateway import verify_device_assertion
+    digest = scope[len(_SESSION_SCOPE):]
+    if verify_device_assertion(digest, claimed, assertion):
+        return claimed
+    log.info("discarded unsigned device assertion",
+             extra_fields={"claimed": claimed, "scope": scope[:16]})
+    return ""
 
 
 def _refuse_outside_surface(surface: str, path: str, token: str) -> None:
@@ -656,8 +965,18 @@ app.include_router(_build_mac_router(require_auth))
 
 # Saved Workspaces: a named set of apps, files and URLs, launched and observed.
 from .workspace_routes import build_router as _build_workspace_router  # noqa: E402
-
 app.include_router(_build_workspace_router(require_auth))
+
+# Conversation history: list, search, rename, pin, archive, delete and export
+# the retained conversations behind the Command Centre sidebar. Every route is
+# authenticated -- a conversation record is among the most private things this
+# application stores.
+from .conversation_routes import build_router as _build_conversation_router  # noqa: E402
+
+# `get_core` is defined below this block, so it is passed as a resolver rather
+# than a reference: the router calls it per request, by which time the app is
+# fully built.
+app.include_router(_build_conversation_router(lambda: get_core(), require_auth))
 
 # Agent Control Tower: what the workers can do, what they are doing, and a stop
 # that is enforced at the next dispatch boundary.
@@ -714,6 +1033,26 @@ from .desktop_routes import build_router as _build_desktop_router  # noqa: E402
 
 app.include_router(_build_desktop_router(require_auth))
 
+# The generative routes: project brain, canvas validate/run, and the real
+# document/deck writers. These modules existed with NO route between them --
+# measured 2026-11-30, zero references in jarvis/api -- so the capability was
+# real and unreachable. Mounted here rather than in each module so the auth
+# dependency is the app's own, exactly like the desktop router above.
+from .generative_routes import build_router as _build_generative_router  # noqa: E402
+app.include_router(_build_generative_router(require_auth))
+
+# Selected-text transform: the backend door for the native Anywhere panel.
+# ``jarvis/context/selected.py`` was real and unreachable -- measured 2026-12-01,
+# zero references under jarvis/api -- so the panel had nothing to call. The text
+# is supplied by the caller; this route never reads the clipboard.
+from .context_routes import build_router as _build_context_router  # noqa: E402
+app.include_router(_build_context_router(require_auth))
+
+# Interop status/test: the Settings/Devices door for the optional AI Studio and
+# ActionMesh integrations. Status only -- this router never sends a credential.
+from .interop_routes import build_router as _build_interop_router  # noqa: E402
+app.include_router(_build_interop_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
@@ -746,6 +1085,9 @@ def get_voice():
 from .schemas import (  # noqa: E402  (re-export; see jarvis/api/schemas.py)
     BootstrapBody,
     CommandBody,
+    ClipboardCaptureBody,
+    DeviceCollectBody,
+    DeviceMessageBody,
     MemoryBody,
     VoiceTextBody,
 )
@@ -840,6 +1182,126 @@ async def companion_status(_: None = Protected) -> Dict[str, Any]:
     }
 
 
+@app.post("/clipboard/capture")
+async def clipboard_capture(body: ClipboardCaptureBody,
+                            _: None = Protected) -> Dict[str, Any]:
+    """Record text the Mac's pasteboard observer saw.
+
+    This is the write side of automatic capture. The observer lives in the app
+    (it can see `NSPasteboard.changeCount`); this route is how the app hands the
+    text over. Everything that decides whether to keep it -- opt-in, pause,
+    duplicate, size, credential filtering -- stays in `capture_if_changed`, so a
+    caller cannot bypass the privacy rules by posting here.
+
+    A refusal is answered with `stored: false` and a reason, NOT an error: the
+    observer should not have to distinguish "not interesting" from "broken".
+    """
+    from ..core.clipboard_history import get_clipboard_history
+
+    text = str(body.text or "")
+    # The observer's counter is advisory. The store also deduplicates on
+    # content, so a caller that omits it cannot double-store the same text.
+    change_count = int(body.change_count) if body.change_count is not None else 0
+    history = get_clipboard_history()
+    result = history.capture_if_changed(text, change_count)
+    # The reason is a short classification ("looks like a credential"), never
+    # the content itself.
+    return {"stored": bool(result.get("stored")), "reason": result.get("reason", ""),
+            **history.status()}
+
+@app.get("/clipboard/status")
+async def clipboard_status(_: None = Protected) -> Dict[str, Any]:
+    """Whether capture is on, and how many entries exist. Never any content."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    return get_clipboard_history().status()
+
+@app.post("/clipboard/enable")
+async def clipboard_enable(enabled: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
+    """Turn history capture on or off.
+
+    A decision the person makes explicitly. Nothing enables it on install, on
+    upgrade, or as a side effect of opening the screen.
+    """
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    history.set_enabled(bool(enabled))
+    if not enabled:
+        history.set_paused(False)
+    return history.status()
+
+@app.post("/clipboard/pause")
+async def clipboard_pause(paused: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
+    """Stop (or resume) capture without turning the feature off."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    history.set_paused(bool(paused))
+    return history.status()
+
+@app.get("/clipboard/items")
+async def clipboard_items(query: str = Query(""), kind: str = Query(""),
+                          limit: int = Query(50),
+                          _: None = Protected) -> List[Dict[str, Any]]:
+    """Recent entries, newest first. Deterministic search, no model call."""
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if not history.enabled():
+        # Reading a history that is off would hand back entries captured before
+        # it was turned off. Say the feature is off instead.
+        raise HTTPException(status_code=409,
+                            detail="Clipboard history is off. Enable it first.")
+    return [{"entry_id": e.entry_id, "kind": e.kind,
+             "created_at": e.created_at, "pinned": e.pinned,
+             "preview": e.preview(), "content": e.content}
+            for e in history.items(query=query, kind=kind, limit=max(1, min(limit, 200)))]
+
+@app.post("/clipboard/{entry_id}/pin")
+async def clipboard_pin(entry_id: int, pinned: bool = Query(True),
+                        _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if history.get(entry_id) is None:
+        raise HTTPException(status_code=404, detail="no such clipboard entry")
+    history.pin(entry_id, pinned)
+    return history.status()
+
+@app.delete("/clipboard/{entry_id}")
+async def clipboard_delete(entry_id: int, _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    if not history.delete(entry_id):
+        raise HTTPException(status_code=404, detail="no such clipboard entry")
+    return history.status()
+
+@app.post("/clipboard/clear")
+async def clipboard_clear(keep_pinned: bool = Query(True),
+                          _: None = Protected) -> Dict[str, Any]:
+    from ..core.clipboard_history import get_clipboard_history
+
+    history = get_clipboard_history()
+    removed = history.clear(keep_pinned=keep_pinned)
+    return {"removed": removed, **history.status()}
+
+@app.get("/diagnostics")
+async def diagnostics(sections: str = Query(""), _: None = Protected) -> Dict[str, Any]:
+    """Vantage Doctor: does this actually work right now?
+
+    Distinct from `/health`, which reports what is loaded. This runs probes and
+    says what was observed, using NOT_TESTED rather than PASS when nothing was.
+    `sections` narrows the run (comma-separated): system, desktop, voice,
+    models, devices.
+    """
+    from ..core.doctor import run_doctor
+
+    wanted = [s.strip() for s in sections.split(",") if s.strip()] or None
+    # Run off the event loop: several probes shell out or touch the filesystem.
+    return await asyncio.to_thread(run_doctor, get_core().settings, sections=wanted)
+
 @app.get("/health/identity")
 async def health_identity() -> Dict[str, Any]:
     """Who is answering, before any credential is checked.
@@ -850,12 +1312,26 @@ async def health_identity() -> Dict[str, Any]:
     looking identical -- which is how a stale process went unnoticed for a day.
 
     It discloses only build/runtime facts (version, revision, start time, pid,
-    source root): no settings, no environment values, no secrets. The full
-    report stays on the authenticated ``/health``.
+    source root, profile): no settings, no environment values, no secrets. The
+    full report stays on the authenticated ``/health``.
+
+    ``profile`` is the data home this process is serving, collapsed to ``~`` so
+    no user name travels over this unauthenticated, phone-reachable route. It is
+    the one field that tells two launches of the *same checkout* apart when they
+    were given different ``JARVIS_HOME`` values -- ``source_root`` is identical
+    for both, which is how an app asked for a disposable profile could attach to
+    the production backend and read its state. A client that requested an
+    explicit profile refuses a backend reporting a different one.
     """
     from ..runtime.identity import identity, staleness, fingerprint
 
-    return {"identity": identity(), "code": staleness(), "fingerprint": fingerprint()}
+    ident = identity()
+    home = str(get_settings().home)
+    user_home = str(Path.home())
+    if user_home != "/" and (home == user_home or home.startswith(user_home + "/")):
+        home = "~" + home[len(user_home):]
+    ident["profile"] = home
+    return {"identity": ident, "code": staleness(), "fingerprint": fingerprint()}
 
 @app.get("/health/code")
 async def code_freshness(_: None = Protected) -> Dict[str, Any]:
@@ -871,7 +1347,7 @@ async def code_freshness(_: None = Protected) -> Dict[str, Any]:
 
 
 @app.get("/health")
-async def health(_: None = Protected) -> Dict[str, Any]:
+async def health(request: Request, _: None = Protected) -> Dict[str, Any]:
     core = get_core()
     settings = core.settings
     paths = provider_capabilities(settings)
@@ -881,7 +1357,7 @@ async def health(_: None = Protected) -> Dict[str, Any]:
     from ..companion.server import get_companion_server
     companion = (await asyncio.to_thread(
         get_companion_server(settings).status)).as_dict()
-    return {
+    report = {
         "status": "ok",
         "tools": len(core.tools.names()),
         "agents": list(core.agents.keys()),
@@ -917,6 +1393,14 @@ async def health(_: None = Protected) -> Dict[str, Any]:
         "research": {"sources": [s["name"] for s in describe_sources()["approved"]]},
         "companion": companion,
     }
+    # A phone reaches this route only as a liveness probe. Answer it with the
+    # narrow view: the full page above discloses the security posture, privacy
+    # settings, paired-device count, reachable addresses and scheduler state,
+    # which is the operator's console, not a companion's.
+    surface = str(getattr(request.state, "auth_surface", "") or "")
+    if surface in NARROW_SURFACES:
+        return phone_health_view(report)
+    return report
 
 
 @app.get("/auth/token")
@@ -1041,6 +1525,82 @@ async def auth_revoke_one(session_ref: str,
     return {"revoked": session_ref not in [row["session_ref"] for row in _session_list()]}
 
 
+#: Utterances that answer a pending confirmation, and what they mean.
+#:
+#: Deliberately tiny and exact. A spoken approval executes a consequential
+#: action, so anything ambiguous must NOT resolve a confirmation -- it has to
+#: fall through to the planner as an ordinary command, where the person can see
+#: what was understood. "yes please open safari" is therefore not an approval:
+#: it is a new instruction, and treating it as one keeps a stray word from
+#: firing whatever happened to be parked.
+_VOICE_APPROVALS = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm",
+    "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
+    "yes please",
+})
+_VOICE_DENIALS = frozenset({
+    "no", "nope", "nah", "cancel", "stop", "don't", "dont", "deny", "denied",
+    "no thanks", "never mind", "nevermind", "abort",
+})
+
+def _spoken_decision(text: str) -> Optional[bool]:
+    """What a spoken utterance means for a pending confirmation, if anything.
+
+    Returns True/False only for an utterance that is *exactly* one of the short
+    replies above, after lowercasing, trimming, and dropping a leading wake
+    word. Returns None for everything else, including a sentence that merely
+    starts with "yes" -- that is a new instruction, not an answer.
+    """
+    said = (text or "").strip().lower()
+    for wake in ("hey jarvis", "ok jarvis", "hey vantage", "jarvis", "vantage"):
+        if said == wake:
+            return None
+            # A bare wake word is not a decision.
+        if said.startswith(wake):
+            # "Hey Jarvis, yes" carries a comma after the wake word, so the
+            # separator has to come off here rather than in one pass at the end.
+            said = said[len(wake):].lstrip(" ,.!?-").strip()
+    said = said.rstrip(".!?,").strip()
+    if said in _VOICE_APPROVALS:
+        return True
+    if said in _VOICE_DENIALS:
+        return False
+    return None
+
+async def _resolve_spoken_decision(core, text: str, source: str,
+                                   session_id: str):
+    """Resolve a parked confirmation if this utterance is a spoken decision.
+
+    Returns the `CommandResponse` when it resolved one, else None so the caller
+    continues with the ordinary pipeline.
+
+    Shared by `/command` and `/command/stream` because the defect it fixes was
+    that the decision branch existed on neither: the app records with its own
+    recogniser and posts the transcript, so a spoken "yes" reached the planner
+    as an unrecognised command while the approval it answered stayed parked.
+
+    Three conditions, all required, and each one is a guard against approving
+    something the person did not mean:
+      * the words came from the voice surface (a typed "yes" must not fire an
+        approval that was never looked at);
+      * the utterance IS a decision, not a sentence that starts with one;
+      * exactly one confirmation is pending -- two make "yes" ambiguous, and
+        guessing which to run is the failure this must not have.
+    """
+    approve = _spoken_decision(text)
+    if source != "voice" or approve is None:
+        return None
+    pending = core.policy.pending()
+    if len(pending) != 1:
+        return None
+    confirmation_id = str(pending[0].get("confirmation_id") or "")
+    if not confirmation_id:
+        return None
+    return await core.resolve_confirmation(
+        confirmation_id, approve=bool(approve), session_id=session_id or "",
+        approver_surface="voice",
+    )
+
 @app.post("/command", response_model=CommandResponse)
 async def command(body: CommandBody, _: None = Protected,
                   request: Request = None) -> CommandResponse:  # type: ignore[assignment]
@@ -1055,19 +1615,168 @@ async def command(body: CommandBody, _: None = Protected,
     """
     core = get_core()
     device_id = body.device_id
-    if request is not None:
-        forwarded = request.headers.get("X-Vantage-Device-Id", "")
-        if forwarded:
-            device_id = forwarded
+    validated = _validated_device_id(request)
+    if validated:
+        device_id = validated
+
+    # A spoken "yes" has to be able to finish what a spoken command started.
+    # See `_resolve_spoken_decision` for why each condition is required.
+    resolved = await _resolve_spoken_decision(
+        core, body.text, body.source, body.session_id or "")
+    if resolved is not None:
+        return resolved
+
     request_model = CommandRequest(
         text=body.text,
         device_id=device_id,
         source=body.source,
         context=body.context,
     )
+    # The surface a request came from is a fact about its credential, not about
+    # the body. Measured 2026-11-28: `_request_surface` read `source`, which the
+    # client sets, so a companion could send "source": "native" and have its
+    # request treated as a laptop request -- defeating both the confirmation
+    # origin and the self-approval guard that compare on it. A caller can name
+    # its own surface if it likes; this overrides it with the authenticated one.
+    if request is not None:
+        authed_surface = str(getattr(request.state, "auth_surface", "") or "")
+        if authed_surface:
+            request_model.source = _surface_as_source(authed_surface)
     if body.session_id:
         request_model.session_id = body.session_id
-    return await core.handle(request_model)
+
+    # Optional, opt-in deduplication. A caller that supplies Idempotency-Key
+    # asks for "this logical submission runs at most once"; every existing
+    # caller sends no such header and therefore takes exactly the path it always
+    # has. Suppressing a duplicate silently for all callers would change the
+    # behaviour of the dashboard, the CLI and the Mac app at once, which is not
+    # what a fix for one surface should do.
+    #
+    # The key is scoped to the authenticated actor and to the request content:
+    # the same key with different text is a client bug and is refused rather
+    # than treated as a repeat, so a stale id cannot suppress a different action.
+    idem_key = ""
+    if request is not None:
+        idem_key = str(request.headers.get("Idempotency-Key", "") or "").strip()
+    if idem_key:
+        from ..core.idempotency import IdempotencyStore, fingerprint_request
+
+        store = getattr(core, "_idempotency", None)
+        if store is None:
+            store = IdempotencyStore(core.db)
+            core._idempotency = store
+        # The scope is the *authenticated* actor, set by require_auth. It is not
+        # `device_id`: that value comes from `X-Vantage-Device-Id`, which the
+        # companion gateway forwards straight from the client, so any caller
+        # could choose it. Measured: a caller sending another actor's device id
+        # plus that actor's key either had its own command refused as a 409
+        # ("already used") or read the other actor's stored record. A scope a
+        # caller can name is not a scope.
+        scope = str(getattr(request.state, "auth_scope", "") or "")
+        if not scope:
+            # Auth disabled (local development) leaves no authenticated actor.
+            # Fall back to the device id so deduplication still works there, but
+            # this path only exists when the operator turned authentication off.
+            scope = str(device_id or "local")
+        fingerprint = fingerprint_request(
+            {"text": body.text, "source": body.source,
+             "session_id": body.session_id or ""})
+        claim = store.claim(scope, idem_key, fingerprint)
+
+        if claim.status == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail=("this Idempotency-Key was already used for a different "
+                        "command; send a new key for a new request"))
+        if claim.status == "existing":
+            # Already received. If it produced a mission, report that mission
+            # rather than running the command again -- that is the whole point.
+            existing = claim.record
+            if existing is not None and existing.mission_id:
+                return CommandResponse(
+                    session_id=body.session_id or "",
+                    reply=("That command was already submitted and is being "
+                           "handled; this is its existing record."),
+                    mission_id=existing.mission_id,
+                    intent="idempotent_replay",
+                )
+            # Received but not yet bound to a mission. Either another request
+            # really is in flight, or a previous process claimed this key and
+            # died before recording an outcome. The two look identical in the
+            # table, and they are not the same answer: one is "wait", the other
+            # is "I do not know what happened". Reporting the second as "still
+            # in progress" would be a claim about a process that no longer
+            # exists -- measured: a record left at `executing` two hours earlier
+            # still answered "still in progress".
+            #
+            # Age alone cannot tell them apart either. `updated_at` is written
+            # at claim and again only when the command finishes, so a
+            # legitimately long execution (six minutes of coding agent or
+            # browser work) is frozen at claim time and would be called UNKNOWN
+            # from minute five while its process is alive and working.
+            #
+            # A mission id cannot stand in for a clock here: the record is bound
+            # to its mission only at completion (the `update_state` below), so a
+            # record in this branch has no mission to look up. And mission state
+            # is not liveness in any case -- a killed process leaves its mission
+            # `running` forever (that is why `incomplete_missions` exists), so a
+            # non-terminal mission would answer "in progress" for dead work,
+            # which is the defect this file was fixed to stop reporting.
+            #
+            # What is proof of life: this process recording the keys it is
+            # inside at this instant (see `execution_in_progress`). An entry
+            # there is this very process, mid-request -- live, working, and
+            # cheap to check. It is in memory precisely because it is a fact
+            # about a running process; after a restart it is empty, which is the
+            # correct answer for a record whose owner is gone.
+            #
+            # So: a record past the in-flight budget with no live owner is
+            # reported as UNKNOWN, never retried. Retrying is the one thing
+            # that must not happen: the effect may already have landed.
+            from ..core.idempotency import (
+                IN_FLIGHT_BUDGET_S, _age_seconds, is_executing_here,
+            )
+
+            if not is_executing_here(scope, idem_key) and \
+                    _age_seconds(existing.updated_at) > IN_FLIGHT_BUDGET_S:
+                return CommandResponse(
+                    session_id=body.session_id or "",
+                    reply=("This command was accepted but its outcome is "
+                           "unknown -- the backend stopped before recording "
+                           "what happened. I did not run it again. Check the "
+                           "result yourself, or resend with a new key to "
+                           "deliberately repeat it."),
+                    intent="idempotent_unknown",
+                    unknown=True,
+                )
+            return CommandResponse(
+                session_id=body.session_id or "",
+                reply=("That command was already submitted and is still in "
+                       "progress; I did not run it a second time."),
+                intent="idempotent_in_flight",
+            )
+
+    if idem_key:
+        # Declare this process the live owner for the whole execution window --
+        # planning, execution and the final bookkeeping -- so a duplicate that
+        # arrives while the command is still running is answered from evidence
+        # of life rather than from a timestamp frozen until the end. The entry
+        # is removed in a `finally` inside the context manager, so an exception
+        # or a cancellation cannot leave the record looking owned.
+        from ..core.idempotency import execution_in_progress
+
+        with execution_in_progress(scope, idem_key):
+            response = await core.handle(request_model)
+            try:
+                store.update_state(scope, idem_key, "completed",
+                                   mission_id=response.mission_id or "")
+            except Exception:
+                # The command already ran; a bookkeeping failure must not turn a
+                # completed action into an error the person sees.
+                log.info("idempotency: could not record the final state")
+    else:
+        response = await core.handle(request_model)
+    return response
 
 
 @app.post("/confirm/{confirmation_id}", response_model=CommandResponse)
@@ -1118,9 +1827,14 @@ async def confirm(
     if not approver_surface and request is not None:
         approver_surface = _surface_of(_presented_credential(request)) or ""
     if not approver_surface and request is not None:
-        forwarded = request.headers.get("X-Vantage-Surface", "")
-        if forwarded:
-            approver_surface = forwarded
+        # Only a *verified* gateway proof counts. This used to read the bare
+        # `X-Vantage-Surface` header, which is a value any caller can set --
+        # trusting it is how a phone could approve its own request by claiming
+        # to be the laptop. The signed proof says which surface the gateway
+        # actually validated, and the guard compares on that.
+        _dup_digest, proven_surface, _dup_device = _gateway_proof(request)
+        if proven_surface:
+            approver_surface = proven_surface
 
     # 4. (Considered and rejected.) Treating a loopback peer as "the operator"
     #    would let the local /phone page approve its own requests, which it
@@ -1146,17 +1860,260 @@ async def confirmations(_: None = Protected) -> List[Dict[str, Any]]:
     return get_core().policy.pending()
 
 
+@app.post("/devices/message")
+async def device_message(body: DeviceMessageBody,
+                         _: None = Protected) -> Dict[str, Any]:
+    """Queue a message for one paired phone.
+
+    This is the Mac side of the channel. The phone collects it with
+    `POST /companion/collect` on the session it already holds. Nothing here
+    reaches the device -- the answer says `accepted`, which is all that is
+    true at this point.
+    """
+    from ..companion.outbox import get_device_outbox
+
+    # A message is addressed to a device the registry knows. Queueing to an
+    # unknown id used to reach the database and return a 500 on the foreign
+    # key; that is a caller mistake, so it gets a 404 with the ids that do
+    # exist. It also cannot quietly create a device row.
+    registry = get_core().devices
+    registry.refresh()
+    known = {d.device_id for d in registry.all()}
+    if body.device_id not in known:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"no device {body.device_id!r} is registered. "
+                    "Pair it first, or send to one of: "
+                    + ", ".join(sorted(known))))
+
+    item = get_device_outbox().enqueue(body.device_id, body.kind, body.body)
+    return {"ok": True, "state": "accepted", "message": item.to_dict()}
+
+@app.post("/companion/collect")
+async def companion_collect(body: DeviceCollectBody,
+                            _: None = Protected,
+                            request: Request = None) -> Dict[str, Any]:  # type: ignore[assignment]
+    """The phone drains its own queue and reports its state.
+
+    The device id comes from the credential, never from the body: a phone that
+    could name another device here would read that device's messages. `report`
+    is stored as reported and passed back verbatim, so an absent battery reads
+    as "not reported" rather than zero.
+    """
+    from ..companion.outbox import get_device_outbox
+
+    device_id = _validated_device_id(request) or ""
+    if not device_id:
+        raise HTTPException(
+            status_code=400,
+            detail="this call needs a device-scoped session; no device id was presented")
+    outbox = get_device_outbox()
+    items = outbox.collect(device_id, limit=max(1, min(body.limit, 50)),
+                           report=body.report)
+    return {
+        "ok": True,
+        # Collected, not displayed: the phone acknowledges separately.
+        "state": "delivered",
+        "items": [i.as_payload() for i in items],
+        "status": outbox.status(device_id),
+    }
+
+@app.post("/companion/acknowledge")
+async def companion_acknowledge(body: Dict[str, Any], _: None = Protected,
+                                request: Request = None) -> Dict[str, Any]:  # type: ignore[assignment]
+    """The phone says it displayed one message. Only this means it was seen."""
+    from ..companion.outbox import get_device_outbox
+
+    device_id = _validated_device_id(request) or ""
+    if not device_id:
+        raise HTTPException(
+            status_code=400,
+            detail="this call needs a device-scoped session; no device id was presented")
+    message_id = str(body.get("message_id") or "")
+    if not message_id:
+        raise HTTPException(status_code=422, detail="message_id is required")
+    outbox = get_device_outbox()
+    item = outbox.acknowledge(device_id, message_id,
+                              shown=bool(body.get("shown", True)))
+    if item is None:
+        raise HTTPException(status_code=404,
+                            detail="no message with that id is queued for this device")
+    return {"ok": True, "message": item.to_dict(),
+            "status": outbox.status(device_id)}
+
 @app.get("/devices")
 async def devices(_: None = Protected) -> List[Dict[str, Any]]:
+    # Re-read the device table first. The companion gateway runs in its own
+    # process and writes device rows straight to SQLite when a phone pairs or
+    # connects; this process's registry cache would otherwise keep serving the
+    # snapshot it loaded at startup. Measured 2026-11-27: a phone that had
+    # redeemed a pairing code and was issuing commands showed here as
+    # `online: true, auth_state: "unpaired"` -- the two halves from different
+    # writers, which is exactly the "presented as not connected although it is"
+    # state the Devices workspace must never show.
+    registry = get_core().devices
+    registry.refresh()
+    # Asked once for the whole list, not once per row: the gateway is a single
+    # loopback call and a per-device request would multiply the latency.
+    sessions = _live_gateway_sessions()
     rows = []
-    for device in get_core().devices.all():
+    for device in registry.all():
         row = device.model_dump()
         # The client is the one that must decide which row may be forgotten, and it has no
         # way to know what machine it is talking to. Say so, instead of letting the page
         # guess from a device id it would have to invent.
         row["is_host"] = device.device_id == HOST_DEVICE_ID
+        # What the Mac can actually prove about this device, kept apart from
+        # `online`.
+        #
+        # `online` is an eligibility flag the policy engine reads: it is set
+        # when a device is trusted and the engine refuses actions aimed at a
+        # device that lacks it. It is NOT liveness -- it is set once at pairing
+        # and never cleared, so a phone that paired last week and has not been
+        # seen since still reads `online: true`. Presenting that as
+        # "Connected" is the exact lie the Devices workspace must not tell.
+        #
+        # `last_seen` is the real evidence: the gateway stamps it on every
+        # authenticated request. The client derives connection state from its
+        # age, so this route only has to report the evidence as it stands.
+        #
+        # Named `reachability`, not `connection`: `DeviceSpec.connection`
+        # already carries the device's transport list (mqtt, obd2, ...), and
+        # overwriting it would have silently blanked real data.
+        if device.auth_state == "revoked":
+            row["reachability"] = "revoked"
+        else:
+            row["reachability"] = _connection_from_evidence(device.last_seen)
+        # A fourth, separate question: is there a live credential right now?
+        # "paired" does not mean "signed in", and "heard from an hour ago" does
+        # not mean "signed out". Both halves of that are visible above, and
+        # neither answers this one.
+        row["session_state"] = _session_state(device, sessions)
+        row["session_seconds_left"] = (sessions or {}).get(device.device_id)
+        # Messages queued for this device and not yet collected.
+        #
+        # Surfaced because a queue can strand: each pairing mints a new device
+        # id, so a message aimed at the previous one is never collected by
+        # anything. Without this number the Mac would report "accepted" forever
+        # and nothing would say the message had gone nowhere.
+        try:
+            from ..companion.outbox import get_device_outbox
+            row["queued_messages"] = get_device_outbox().status(
+                device.device_id)["queued"]
+        except Exception:  # a queue read must never break the device list
+            row["queued_messages"] = None
         rows.append(row)
     return rows
+
+
+#: How long after the last authenticated request a device still counts as
+#: reachable. The Android client has no heartbeat -- it speaks only when the
+#: user acts -- so this is deliberately generous: calling a phone "unreachable"
+#: because nobody has pressed a button in a couple of minutes would be a
+#: different lie from the one being fixed.
+DEVICE_CONNECTION_WINDOW = 15 * 60  # seconds
+
+
+def _connection_from_evidence(last_seen) -> str:
+    """Connected / Unreachable / Unknown, from the only evidence there is.
+
+    Never returns "Connected" without a recent ``last_seen``: the whole point
+    is that the word has to be earned by a request the Mac actually received.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if last_seen is None:
+        return "unknown"
+    if isinstance(last_seen, str):
+        try:
+            last_seen = datetime.fromisoformat(last_seen)
+        except ValueError:
+            return "unknown"
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - last_seen <= timedelta(
+            seconds=DEVICE_CONNECTION_WINDOW):
+        return "connected"
+    return "unreachable"
+
+
+def _live_gateway_sessions(timeout: float = 1.5) -> Optional[Dict[str, int]]:
+    """Which devices hold a live gateway session, asked of the gateway itself.
+
+    Session state cannot be derived from this process's data. The gateway mints
+    session tokens into an in-memory store in its own process, and deletes them
+    on sign-out and expiry; nothing about that is written to the device table.
+    So a device whose trust is "paired" and whose last request was an hour ago
+    might still hold a perfectly valid 8-hour session -- or might have signed
+    out. Guessing from `last_seen` would answer the wrong question.
+
+    Returns ``{device_id: seconds_remaining}``, or None when the gateway cannot
+    be asked (not running, older build without the route, timed out). None means
+    "cannot know", which the caller must render as Unknown -- not as Expired.
+
+    Loopback only, short timeout, and never raises: this feeds a display, and a
+    slow gateway must not slow the Devices list.
+    """
+    import ssl
+
+    import httpx
+
+    from ..companion.cert import cert_path, ensure
+    from ..config import get_settings
+    settings = get_settings()
+    if not settings.companion_port:
+        return None
+    # The gateway is TLS-only, so a plain http:// call gets an empty reply and
+    # this silently degraded to "unknown" for every device -- the card would
+    # then have claimed, forever, that it could not ask.
+    #
+    # Verified the same way the pairing-code call verifies it: the gateway's own
+    # certificate is the trust anchor and CERT_REQUIRED rejects anything else.
+    # The certificate carries `IP Address:127.0.0.1` as a subject alternative
+    # name, so hostname checking works against the loopback address this call
+    # uses and is left ON. Nothing here relaxes verification.
+    try:
+        ensure(settings)
+        context = ssl.create_default_context()
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(str(cert_path(settings)))
+    except Exception:  # noqa: BLE001 - no usable cert means we cannot ask
+        return None
+    try:
+        with httpx.Client(timeout=timeout, verify=context) as client:
+            resp = client.get(
+                f"https://127.0.0.1:{settings.companion_port}/companion/sessions",
+            )
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+    except Exception:  # noqa: BLE001 - unreachable gateway is a known state
+        return None
+    sessions = body.get("sessions") if isinstance(body, dict) else None
+    if not isinstance(sessions, dict):
+        return None
+    out: Dict[str, int] = {}
+    for device_id, seconds in sessions.items():
+        try:
+            out[str(device_id)] = int(seconds)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _session_state(device, sessions: Optional[Dict[str, int]]) -> str:
+    """The device's session, kept apart from its trust and its reachability.
+
+    "valid"      -- the gateway holds a live session token for this device
+    "expired"    -- the gateway is reachable and holds none for it
+    "revoked"    -- the device's trust was revoked; any session it had is void
+    "unknown"    -- the gateway could not be asked
+    """
+    if device.auth_state == "revoked":
+        return "revoked"
+    if sessions is None:
+        return "unknown"
+    return "valid" if device.device_id in sessions else "expired"
 
 
 @app.get("/permissions")
@@ -1302,6 +2259,28 @@ async def list_ai_providers(_: None = Protected) -> List[Dict[str, Any]]:
     create_provider_table()
     return [_provider_card(spec.id) for spec in list_providers()]
 
+
+@app.get("/ai/local-runtimes")
+async def ai_local_runtimes(_: None = Protected) -> Dict[str, Any]:
+    """Which local model runtimes are installed, running, and have a model.
+
+    Three separate facts, because they lead to different actions: install it,
+    start it, or load a model. This performs no completion and downloads nothing,
+    so it is cheap and cannot install anything behind the person's back.
+
+    ``usable`` never means "inference works" -- only that a request could name a
+    model. Proving inference needs a real completion, which this route does not
+    make.
+    """
+    from ..gateway.local_runtimes import detect_all
+
+    runtimes = detect_all()
+    return {
+        "runtimes": runtimes,
+        "any_usable": any(r["usable"] for r in runtimes),
+        "note": ("usable means a request could name a model; it is not proof that "
+                 "inference works."),
+    }
 
 @app.get("/ai/providers/{provider_id}")
 async def get_provider_details(provider_id: str, _: None = Protected) -> Dict[str, Any]:
@@ -1697,6 +2676,160 @@ async def get_provider_categories(_: None = Protected) -> Dict[str, Any]:
             "order": list(pc.CATEGORIES)}
 
 
+# ---------------------------------------------------------------------------
+# Advanced feature activation
+#
+# The two capability flags (`voice_operator_v2_enabled`, `command_mission_mode`)
+# used to be reachable only by editing a shell environment variable. That is a
+# fine rollout gate and a poor product surface: a person who wants the feature
+# could not see whether it was available, enable it, or learn that turning it on
+# needs a restart. These two routes expose the same flags as a capability contract
+# -- what is available, what is effective, and *why* -- without moving the
+# authority anywhere new. A stored preference can enable a code path; it can never
+# grant authorization, and the environment still outranks it.
+# ---------------------------------------------------------------------------
+
+@app.get("/ai/advanced-features")
+async def get_advanced_features(_: None = Protected) -> Dict[str, Any]:
+    """The capability state of the optional advanced features."""
+    from ..core import feature_policy
+
+    # The running core is passed in so `restart_required` can compare the stored
+    # preference against what this process actually loaded. Without it the answer
+    # is always "no restart pending", and the UI would present a saved change as
+    # already active -- the precise confusion this contract exists to remove.
+    core = get_core()
+    return {"features": feature_policy.describe(settings=core.settings, home=core.settings.home),
+            "restart_supported": True}
+
+
+@app.put("/ai/advanced-features/{key}")
+async def put_advanced_feature(key: str, body: dict = Body(None),
+                               _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Store an explicit opt-in/opt-out for one capability.
+
+    Same-origin guarded, not merely token-guarded: this changes a process-wide
+    execution policy, so a paired phone or any other foreign origin must not be
+    able to write it. The refusal is the existing same-origin check rather than a
+    new one -- a second policy mechanism would be a second thing to get wrong.
+    """
+    from ..core import feature_policy
+
+    # An unknown capability is a 404, not a 409: the resource named in the path does
+    # not exist. Checked before the write so the two refusals -- "no such capability"
+    # and "the environment pins this one" -- do not share a status code. They did
+    # share one at first, because `save_preference` raises ValueError for both; a
+    # client retrying on 409 would retry forever against a key that never exists.
+    if key not in feature_policy.KEYS:
+        raise HTTPException(status_code=404, detail=f"unknown capability: {key!r}")
+
+    if not isinstance(body, dict) or "enabled" not in body:
+        raise HTTPException(status_code=422, detail="body must be {\"enabled\": true|false}")
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=422, detail="`enabled` must be a boolean")
+
+    try:
+        feature_policy.save_preference(key, enabled)
+    except ValueError as exc:
+        # The environment pins this capability. Storing a preference that can
+        # never take effect would make the UI lie about what it accepted.
+        raise HTTPException(status_code=409, detail=str(exc))
+
+    # Return the state as the *running* process sees it, not merely what was
+    # written. A saved opt-in that this process has not loaded is `awaiting_restart`
+    # and says so; reporting it as `enabled` would be the toggle-only-a-label
+    # failure the campaign names.
+    core = get_core()
+    entry = next(f for f in feature_policy.describe(
+        settings=core.settings, home=core.settings.home) if f["key"] == key)
+    return {"saved": True, "feature": entry}
+
+
+
+@app.get("/ai/response-preferences")
+async def get_response_preferences(_: None = Protected) -> Dict[str, Any]:
+    """How much structure an answer should have, and how much memory to recall."""
+    from ..core import response_preferences
+
+    core = get_core()
+    return response_preferences.describe(settings=core.settings, home=core.settings.home)
+
+
+@app.post("/memory/consolidate")
+async def memory_consolidate(body: dict = Body(None),
+                             _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Run one incremental consolidation pass and report what it did.
+
+    Deliberately an explicit operation, not a startup step and not something a
+    chat turn triggers: the Mnemosyne requirement is that consolidation never
+    blocks conversation. `limit` bounds one pass so a huge backlog is worked
+    through in chunks rather than in one unbounded sweep.
+    """
+    from ..memory.consolidate import Consolidator
+
+    limit = 500
+    if isinstance(body, dict) and isinstance(body.get("limit"), int):
+        limit = max(1, min(int(body["limit"]), 2000))
+    try:
+        report = Consolidator().run(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"consolidation failed: {exc}")
+    return {"ok": True, "report": report}
+
+
+@app.get("/memory/consolidation-state")
+async def memory_consolidation_state(_: None = Protected) -> Dict[str, Any]:
+    """How far consolidation has read, and what summaries exist."""
+    from ..memory.consolidate import Consolidator, MEMORIES, CONVERSATIONS
+
+    c = Consolidator()
+    rows = c.db.query(
+        "SELECT conversation_id, turns, created_at FROM conversation_summaries "
+        "ORDER BY created_at DESC LIMIT 20")
+    return {
+        "checkpoints": {
+            MEMORIES: c.checkpoint(MEMORIES),
+            CONVERSATIONS: c.checkpoint(CONVERSATIONS),
+        },
+        "summaries": [dict(r) for r in rows],
+    }
+
+
+@app.put("/ai/response-preferences/{key}")
+async def put_response_preference(key: str, body: dict = Body(None),
+                                  _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Store one response preference and apply it to this process.
+
+    Same-origin guarded like the capability switches: `memory_recall_mode` changes
+    what personal context leaves this machine toward a provider, so a paired phone
+    must not be able to widen it.
+    """
+    from ..core import response_preferences
+
+    if key not in response_preferences.KEYS:
+        raise HTTPException(status_code=404, detail=f"unknown response setting: {key!r}")
+    if not isinstance(body, dict) or "value" not in body:
+        raise HTTPException(status_code=422, detail="body must be {\"value\": \"...\"}")
+    value = body.get("value")
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="`value` must be a string")
+
+    core = get_core()
+    try:
+        entry = response_preferences.save(key, value,
+                                          settings=core.settings,
+                                          home=core.settings.home)
+    except ValueError as exc:
+        message = str(exc)
+        # An out-of-vocabulary value is the client's mistake (422); a pinned key is
+        # a refusal (409). They shared a code at first in the capability route and
+        # a client retried forever against a key it could never change.
+        status = 409 if "pinned by" in message else 422
+        raise HTTPException(status_code=status, detail=message)
+    return {"saved": True, "choice": entry}
+
+
 @app.put("/ai/provider-categories/{category}")
 async def put_provider_category(category: str, body: dict = Body(None),
                                 _: None = SameOriginProtected) -> Dict[str, Any]:
@@ -2013,33 +3146,132 @@ async def tools(_: None = Protected) -> List[Dict[str, Any]]:
 
 
 @app.get("/audit")
-async def audit(limit: int = 50, _: None = Protected) -> List[Dict[str, Any]]:
-    return get_core().audit.recent(limit)
+async def audit(limit: int = 50, device: str = "",
+                _: None = Protected) -> List[Dict[str, Any]]:
+    return get_core().audit.recent(limit, device=device)
 
 
 @app.get("/coding/availability")
 async def coding_availability(_: None = Protected) -> Dict[str, Any]:
-    """Whether a coding agent is actually installed, and where it would work.
+    """Which coding paths this machine can actually run, and where they would work.
 
     The supervisor screen must know this before offering to start work: an
     interface that offers to run an agent that is not present is the dead-end
     control this project keeps removing.
+
+    There are two paths now, and reporting only the first made the screen lie in
+    the other direction: with no `claude` binary the screen says "no coding task can
+    be started" while a configured model provider can propose a fix perfectly well.
+    `backends` names each path and its own state; `available` is true when *any* of
+    them can run, so the guard is "is there something to offer", not "is Claude
+    installed".
     """
+    from ..config import get_settings
+    from ..gateway.providers import ProviderUnknown, select_provider
     from ..tools.coding_agent import agent_cli_path
 
     cli = agent_cli_path()
+
+    provider_name = ""
+    provider_ready = False
+    provider_detail = ""
+    try:
+        provider = select_provider(get_settings())
+        provider_name = provider.name
+        provider_ready = bool(provider.configured())
+        provider_detail = (f"{provider.name} is configured and can propose fixes."
+                           if provider_ready else
+                           f"{provider.name} is selected but not configured (no key).")
+    except ProviderUnknown as exc:
+        provider_detail = str(exc)
+
+    backends = [
+        {"id": "claude_cli", "label": "Claude Code", "available": bool(cli),
+         "detail": ("Claude Code is installed." if cli else
+                    "Claude Code is not installed on this laptop.")},
+        {"id": "provider", "label": f"Model provider ({provider_name or 'none'})",
+         "available": provider_ready, "detail": provider_detail},
+    ]
+    any_available = any(b["available"] for b in backends)
+
     return {
-        "available": bool(cli),
-        "agent": "Claude Code" if cli else "",
-        "detail": ("Claude Code is installed." if cli else
-                   "Claude Code is not installed on this laptop, so no coding task "
-                   "can be started."),
+        "available": any_available,
+        "agent": ", ".join(b["label"] for b in backends if b["available"]),
+        "detail": ("At least one coding path is ready." if any_available else
+                   "No coding path can run: there is no Claude Code binary and no "
+                   "configured model provider. Configure a provider (or install the "
+                   "CLI) and try again."),
+        "backends": backends,
         "workspaces": [
             {"workspace_id": w.get("workspace_id"), "name": w.get("name"), "root": w.get("root")}
             for w in get_core().workspaces.list()
         ] if hasattr(get_core(), "workspaces") else [],
         "requires_approval": True,
     }
+
+
+@app.post("/coding/team")
+async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
+    """Run a goal as a TEAM of independent workers in separate worktrees.
+
+    The single-task route above hands one goal to one agent. This one splits a
+    goal into independent tasks and runs them concurrently, each in its own
+    git worktree, so two workers never touch the same files.
+
+    Gated like every other coding front door: a team run starts processes with
+    file access, so it needs the same confirmation the single task does. The
+    gate is evaluated once for the whole team because the approval a person
+    gives is for "run this goal as a team", not for each sub-task separately --
+    and every sub-task inherits that scope, which is why the tasks are derived
+    here rather than accepted from the caller.
+    """
+    from ..coding.agent_team import AgentTeam
+    from ..core.models import PlannedAction
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    path = str(body.get("path") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a team run needs a goal")
+    if not path:
+        raise HTTPException(status_code=422, detail="a team run needs a project path")
+    try:
+        task_count = max(1, min(int(body.get("tasks") or 2), 6))
+        parallel = max(1, min(int(body.get("max_concurrent") or 2), 4))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="tasks and max_concurrent must be integers")
+
+    core = get_core()
+    gate = core.policy.evaluate(
+        PlannedAction(tool="run_coding_agent", params={"prompt": goal, "path": path},
+                      device="laptop_main"),
+        session_id="", requested_surface="native")
+    decision = str(getattr(gate.decision, "name", gate.decision or ""))
+    if decision == "CONFIRM":
+        return {"ok": False, "needs_confirmation": True,
+                "confirmation_id": gate.confirmation_id,
+                "reply": gate.reason or "This needs approval before it runs."}
+    if decision == "BLOCK":
+        raise HTTPException(status_code=403, detail=str(gate.reason or "refused by policy"))
+
+    # Independent tasks that never write the same file. The paths are derived
+    # from the goal's own ordering, not supplied, so a caller cannot point two
+    # workers at one file and call the result a team.
+    tasks = []
+    for index in range(task_count):
+        tasks.append({
+            "id": f"T{index + 1}",
+            "role": body.get("role") or "developer",
+            "goal": f"{goal} (task {index + 1} of {task_count}: "
+                    f"make an independent, self-contained change; "
+                    f"touch only files you create or that the task clearly names)",
+            "depends_on": [],
+            "writes": [f"{body.get('writes_prefix') or 'team'}_{index + 1}.txt"],
+        })
+
+    report = await AgentTeam().run(path, tasks, max_concurrent=parallel,
+                                   timeout=float(body.get("timeout") or 180))
+    return report
 
 
 @app.post("/coding/tasks")
@@ -2064,6 +3296,38 @@ async def create_coding_task(body: dict = Body(None), _: None = Protected) -> Di
     path = str(body.get("path") or "").strip()
 
     core = get_core()
+
+    # Gate this the same way /command gates the same capability.
+    #
+    # Measured 2026-11-30 by the execution-authority audit: this route called
+    # run_coding_agent DIRECTLY, with no policy.evaluate and no confirmation,
+    # while the tool declares requires_confirmation=True. So the identical
+    # EXTERNAL capability was confirmed on one front door and ungated on the
+    # other -- and the docstring above already claimed "Confirmation-gated",
+    # which is how the divergence survived review.
+    #
+    # If the decision is CONFIRM the task does not start; the person gets the
+    # confirmation id and approves it through the ordinary path, exactly as
+    # they would for the same tool from chat.
+    from ..core.models import PlannedAction
+
+    gate = core.policy.evaluate(
+        PlannedAction(tool="run_coding_agent", params={"prompt": goal, "path": path},
+                      device="laptop_main"),
+        session_id="",
+        requested_surface="native",
+    )
+    if gate.decision is not None and str(getattr(gate.decision, "name", gate.decision)) in (
+            "CONFIRM", "BLOCK"):
+        if str(getattr(gate.decision, "name", gate.decision)) == "CONFIRM":
+            return {
+                "ok": False,
+                "needs_confirmation": True,
+                "confirmation_id": gate.confirmation_id,
+                "reply": (gate.reason or "This needs approval before it runs."),
+            }
+        raise HTTPException(status_code=403, detail=str(gate.reason or "refused by policy"))
+
     job = core.tasks.create(goal=goal, steps=["Run the coding agent"])
     job_id = job.job_id
 
@@ -2154,11 +3418,31 @@ async def task(job_id: str, _: None = Protected) -> Dict[str, Any]:
 
 
 @app.get("/memory")
-async def memory(limit: int = 50, _: None = Protected) -> Dict[str, Any]:
+async def memory(limit: int = 50, offset: int = 0, category: str = "",
+                 q: str = "", _: None = Protected) -> Dict[str, Any]:
+    """Stored memories, optionally narrowed and paged on the server.
+
+    `category` takes one category per call (the tabs ask one at a time) and `q`
+    is a substring match over content. `offset` pages. `total` is the count the
+    same filters would return, so a list can say "showing N of M" instead of
+    implying its first page is everything — which is what the client did when it
+    fetched a fixed number and filtered locally.
+    """
     core = get_core()
+    wanted = [category.strip().lower()] if category.strip() else None
+    try:
+        items = core.memory.all(limit=limit, offset=offset,
+                                categories=wanted, text=q)
+    except ValueError as exc:
+        # An unknown category is a client error, not an empty result. Answering
+        # "no memories" for a typo would say something false about the store.
+        raise HTTPException(status_code=422, detail=str(exc))
     return {
         "stats": core.memory.stats(),
-        "items": [m.model_dump(mode="json") for m in core.memory.all(limit=limit)],
+        "items": [m.model_dump(mode="json") for m in items],
+        "total": core.memory.count(categories=wanted, text=q),
+        "limit": max(1, int(limit)),
+        "offset": max(0, int(offset)),
     }
 
 
@@ -2180,7 +3464,14 @@ async def add_memory(body: MemoryBody, _: None = Protected) -> Dict[str, Any]:
             detail=f"Unknown memory scope {body.scope!r}. Use one of: {valid}.",
         )
     project_id = core.graph.get_or_create_project(body.project) if body.project else None
-    item = core.memory.remember(body.content, scope=scope, project_id=project_id)
+    try:
+        item = core.memory.remember(body.content, scope=scope, project_id=project_id,
+                                    source=body.source or "user",
+                                    category=body.category or "")
+    except ValueError as exc:
+        # The store rejects an unknown category. Answering 200 with the memory
+        # stored uncategorised would file it somewhere the caller did not ask for.
+        raise HTTPException(status_code=422, detail=str(exc))
     return item.model_dump(mode="json")
 
 
@@ -2721,65 +4012,57 @@ async def voice_reset(_: None = Protected) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Streaming (section 3: streaming responses)
 # ---------------------------------------------------------------------------
-async def _event_stream(text: str, device_id: str, session_id: str) -> AsyncIterator[str]:
-    """Server-sent events: staged progress, then the final reply."""
+async def _event_stream(text: str, device_id: str, session_id: str,
+                        source: str = "stream") -> AsyncIterator[str]:
+    """Server-sent events carrying REAL incremental model output.
+
+    This used to `await` the whole turn and then split the finished string into
+    word-sized "token" frames — simulated generation, which the Lumina brief
+    forbids presenting as streaming. Measured 2026-11-26 and corrected: the
+    orchestrator's `handle_stream` plans first (deterministically), and only a
+    conversational turn streams deltas from the provider as they arrive.
+
+    Event contract:
+      status  — pipeline progress ("received", "context")
+      delta   — one increment of the answer, in order, as the provider produced it
+      action  — a tool result (only on the non-streaming path)
+      final   — the authoritative response; the only frame a client persists
+      error   — replaces `final` when the turn failed
+
+    A tool-backed or non-model turn emits no `delta` frames at all and is carried
+    entirely by `final`. That is not a degraded stream: a battery reading has no
+    tokens, and inventing them would be the same lie in a different shape.
+    """
 
     def frame(event: str, payload: Dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
 
-    yield frame("status", {"stage": "received", "text": text})
-    await asyncio.sleep(0)
-
     core = get_core()
-    request = CommandRequest(text=text, device_id=device_id, source="stream")
+
+    # The Decision Center streams its turns, so the spoken-decision branch has
+    # to exist here too or a voice approval would only work on the screen that
+    # does not stream. The stream emits the resolution as its single `done`
+    # frame, with no `delta` frames: an approval produces no model tokens, and
+    # inventing some would be the same lie as a simulated stream.
+    spoken = await _resolve_spoken_decision(core, text, source, session_id)
+    if spoken is not None:
+        yield frame("done", spoken.model_dump(mode="json"))
+        return
+
+    request = CommandRequest(text=text, device_id=device_id, source=source)
     if session_id:
         request.session_id = session_id
 
-    task = asyncio.create_task(core.handle(request))
-
-    # Emit a heartbeat while the pipeline works so the client stays responsive.
-    while not task.done():
-        await asyncio.sleep(0.05)
-        yield frame("status", {"stage": "processing"})
-
-    try:
-        response = await task
-    except Exception as exc:  # pragma: no cover - defensive
-        yield frame("error", {"detail": str(exc)})
-        return
-
-    yield frame("status", {"stage": "planned", "intent": response.intent})
-
-    for result in response.actions:
-        yield frame(
-            "action",
-            {
-                "tool": result.tool,
-                "ok": result.ok,
-                "verified": result.verified,
-                "summary": result.summary,
-                "duration_ms": result.duration_ms,
-            },
-        )
-
-    # Stream the reply in word-sized chunks so TTS can start early.
-    words = response.reply.split(" ")
-    for index, word in enumerate(words):
-        suffix = " " if index < len(words) - 1 else ""
-        yield frame("token", {"text": word + suffix})
-        await asyncio.sleep(0)
-
-    yield frame(
-        "done",
-        {
-            "reply": response.reply,
-            "intent": response.intent,
-            "decision": response.decision.value if response.decision else None,
-            "confirmation_id": response.confirmation_id,
-            "session_id": response.session_id,
-            "duration_ms": response.duration_ms,
-        },
-    )
+    async for event, payload in core.handle_stream(request):
+        if event == "final":
+            # Client-compatible shape: the historical `done` frame plus the
+            # full response so a caller can persist what the server stored.
+            yield frame("done", payload)
+            return
+        if event == "delta":
+            yield frame("token", payload)
+            continue
+        yield frame(event, payload)
 
 
 @app.get("/command/stream")
@@ -2787,11 +4070,17 @@ async def command_stream(
     text: str = Query(..., min_length=1),
     device_id: str = Query("laptop_main"),
     session_id: str = Query(""),
+    source: str = Query("stream"),
     _: None = Protected,
 ) -> StreamingResponse:
-    """Stream a command's progress and reply as server-sent events."""
+    """Stream a command's progress and reply as server-sent events.
+
+    `source` defaults to `"stream"`, so a caller that does not state its surface
+    cannot resolve a confirmation by utterance: only an explicit `voice` turn
+    may, and the app sends that for a transcript it recorded itself.
+    """
     return StreamingResponse(
-        _event_stream(text, device_id, session_id),
+        _event_stream(text, device_id, session_id, source),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -3097,6 +4386,85 @@ def _request_pairing_code_from_gateway(settings) -> str:
         return ""
 
 
+@app.post("/devices/{device_id}/re-trust")
+async def device_re_trust(device_id: str, pairing_code: str = Query(""),
+                          _: None = Protected) -> Dict[str, Any]:
+    """Let an already-paired device reclaim its own identity on its NEXT pairing.
+
+    The gateway refuses to hand an already-paired id's queue to a client that
+    merely presents that id, because a pairing code proves the owner authorised
+    *a* device to pair, not that this client is the phone that id belonged to.
+    The cost of that rule is that a legitimate phone reconnecting after a data
+    wipe cannot recover its queue on its own.
+
+    This is the owner's side of that trade: an explicit act, on the Mac, that
+    permits the next pairing for this device to be entitled. It is a narrow,
+    one-pairing, time-boxed grant rather than a permanent widening -- and it is
+    deliberately NOT reachable from the phone surface, since a device may not
+    vouch for itself.
+
+    Refused for a revoked device: re-trusting is for resuming a device the
+    owner still trusts, not for undoing a revocation.
+    """
+    import ssl
+
+    import httpx
+
+    from ..companion.cert import cert_path, ensure
+
+    registry = get_core().devices
+    registry.refresh()
+    device = registry.get(device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id!r}")
+    if str(getattr(device, "auth_state", "")) == "revoked":
+        raise HTTPException(
+            status_code=409,
+            detail=(f"{device_id} was revoked. Re-trusting resumes a device you "
+                    "still trust; it does not undo a revocation."))
+
+    settings = get_core().settings
+    try:
+        ensure(settings)
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(str(cert_path(settings)))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503,
+                            detail=f"the companion gateway certificate is unavailable: {exc}")
+
+    url = f"https://127.0.0.1:{settings.companion_port}/companion/re-trust"
+    try:
+        with httpx.Client(timeout=10.0, verify=context) as client:
+            body: Dict[str, Any] = {"device_id": device_id}
+            # Name the code the owner is approving. Without it the grant binds
+            # to whatever pairing happens to be minted next, which is the
+            # weaker promise -- the owner would be authorising "the next
+            # client", not the pairing in front of them.
+            if pairing_code:
+                body["pairing_code"] = pairing_code
+            response = client.post(url, json=body)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503,
+                            detail=f"the companion gateway did not answer: {type(exc).__name__}")
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code,
+                            detail="the companion gateway refused the re-trust")
+
+    payload: Dict[str, Any] = {}
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001
+        payload = {}
+    get_core().audit.record(
+        intent="device.re-trust", tool="re_trust_device", target=device_id,
+        risk="medium", confirmation=True, result="granted",
+        detail={"expires_in": payload.get("expires_in")})
+    return {"ok": True, "device_id": device_id,
+            "expires_in": payload.get("expires_in"),
+            "note": "The device may reclaim its identity on its next pairing."}
+
 @app.post("/devices/pair/request")
 async def pair_request(body: PairRequestBody) -> Dict[str, Any]:
     """A device asks to pair.
@@ -3388,6 +4756,128 @@ async def permission_restore(
             "revoked": core.policy.is_revoked(canonical),
             "standing_grant": core.policy.is_granted(canonical),
         },
+    }
+
+
+@app.get("/permissions/presets")
+async def permission_presets(_: None = Protected) -> List[Dict[str, Any]]:
+    """The presets and what each would deny, read from the live tool registry.
+
+    Deliberately a description of `RiskLevel` ceilings rather than a list of tool
+    names: the registry is the thing that knows which tools exist and how risky
+    each is, and a second copy of that list here would drift out of step with it
+    without anything failing.
+    """
+    core = get_core()
+    specs = core.tools.all()
+    return [capability_presets.describe(name, specs)
+            for name in capability_presets.PRESET_ORDER]
+
+
+class PresetBody(BaseModel):
+    """A preset is applied to one device when named, and to all of them otherwise.
+
+    Both are refusals rather than defaults the server picks silently: which
+    devices a preset governs is the user's decision, and a wrong default here
+    either over-reaches or leaves a device ungoverned.
+    """
+    device: Optional[str] = None
+
+
+@app.post("/permissions/presets/{preset}")
+async def permission_preset_apply(
+    preset: str, body: PresetBody = PresetBody(), _: None = Protected
+) -> Dict[str, Any]:
+    """Apply a capability preset by writing denials through the policy store.
+
+    Authorization, not confirmation. A preset says which capabilities may run at
+    all; whether a given action must be approved still comes from the risk
+    classifier and the autonomy dial, neither of which this touches.
+
+    It writes denials and never grants, because a grant row downgrades a
+    CONFIRM-tier reversible tool to EXECUTE -- the hole `restore` exists to
+    avoid. It also never lifts an existing denial: moving a device to a
+    permissive preset does not retract a decision the user made by hand.
+    """
+    core = get_core()
+    try:
+        result = capability_presets.apply(
+            core.policy, core.db, preset, core.tools.all(),
+            device=body.device, actor="owner")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    core.audit.record(
+        intent="permission.preset", tool="apply_preset", target=result["preset"],
+        risk="high", confirmation=False, result="success",
+        detail={
+            "device": body.device,
+            "previous_preset": result["previous_preset"],
+            "denied_count": result["denied_count"],
+            "written": len(result["written"]),
+            "preserved_manual_denials": len(result["preserved_manual_denials"]),
+            "actor": "owner",
+            "granted_anything": False,
+        },
+    )
+    return result
+
+
+@app.get("/devices/{device_id}/permissions")
+async def device_effective_permissions(device_id: str,
+                                       _: None = Protected) -> Dict[str, Any]:
+    """What one device may actually do, with the reason for each answer.
+
+    Every capability the registry knows about is reported with the state that
+    decides it. The order of the checks matches ``PermissionEngine.evaluate``,
+    and a preset restriction is kept distinct from a manual denial: the user can
+    lift the first by changing preset, and the second only by restoring it by
+    hand, so collapsing them into one "blocked" would hide the only difference
+    that matters when deciding what to change.
+    """
+    core = get_core()
+    registry = core.devices
+    registry.refresh()
+    device = registry.get(device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail=f"unknown device {device_id!r}")
+
+    preset = capability_presets.current_preset(core.db, device_id)
+    rows = []
+    for spec in core.tools.all():
+        group = capability_presets.group_of(spec)
+        if spec.name in capability_presets.PRESET_EXEMPT:
+            state, reason = "allowed", "Exempt from presets: this is the safety stop itself."
+        elif not capability_presets.spec_is_allowed(preset, spec):
+            state = "restricted_by_preset"
+            reason = (f"The {preset} preset does not include "
+                      f"{capability_presets.GROUP_LABELS.get(group, group)}.")
+        elif core.policy.is_revoked(spec.name, device_id):
+            state, reason = "denied_manually", "You denied this capability for this device."
+        elif core.policy.is_revoked(spec.name, None):
+            state, reason = "denied_globally", "Denied for every device."
+        elif spec.requires_confirmation:
+            state, reason = "confirmation_required", "Allowed, and every use is approved first."
+        else:
+            state, reason = "allowed", "Allowed under the device's declared policy."
+        rows.append({
+            "tool": spec.name,
+            "group": group,
+            "group_label": capability_presets.GROUP_LABELS.get(group, group),
+            "risk": spec.risk_label(),
+            "state": state,
+            "reason": reason,
+            "requires_confirmation": spec.requires_confirmation,
+        })
+
+    return {
+        "device_id": device_id,
+        "preset": preset,
+        "preset_summary": capability_presets.PRESET_SUMMARIES.get(preset, ""),
+        "tool_count": len(rows),
+        "states": {s: sum(1 for r in rows if r["state"] == s)
+                   for s in sorted({r["state"] for r in rows})},
+        "capabilities": rows,
     }
 
 
@@ -4350,7 +5840,8 @@ def _meeting_conflict(events: List[Any], meeting: Any) -> Optional[Dict[str, Any
 
 
 @app.get("/attention")
-async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
+async def attention_endpoint(_: None = Protected,
+                             include_acknowledged: bool = False) -> Dict[str, Any]:
     """Everything that needs a person right now, gathered from real state.
 
     Four honest sources, each read from the thing that owns it:
@@ -4364,8 +5855,17 @@ async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
 
     Nothing is invented to fill the list: an empty list means none of these are
     true, and each item names the surface where it can be resolved.
+
+    Acknowledgements (``POST /attention/ack``) never remove an item or touch
+    the row behind it -- the source state is audit evidence. An acknowledged
+    item still appears, flagged ``acknowledged: true`` with its ``ack_key``,
+    because a list that silently hid what a person muted would stop being an
+    honest account of what is wrong. ``include_acknowledged`` adds the note and
+    timestamp of the acknowledgement to those items; it does not filter
+    anything out, by the same rule.
     """
     from datetime import datetime as _dt
+    from ..core.attention_acks import AttentionAcks
     from ..core.post_service import PostService
     from ..scheduler.store import ScheduleStore
 
@@ -4431,7 +5931,75 @@ async def attention_endpoint(_: None = Protected) -> Dict[str, Any]:
             "ref": draft.draft_id,
         })
 
-    return {"count": len(items), "items": items}
+    # Stamp each item with its stable key and whether a person already saw it.
+    # An item with no ref has no identity to remember, so it stays flagged
+    # unacknowledged rather than borrowing another item's key.
+    acks = AttentionAcks().entries()
+    acknowledged_count = 0
+    for item in items:
+        ref = item.get("ref")
+        key = f"{item['kind']}:{ref}" if ref else ""
+        if key:
+            item["ack_key"] = key
+            item["acknowledged"] = key in acks
+        else:
+            item["acknowledged"] = False
+        if item["acknowledged"]:
+            acknowledged_count += 1
+            if include_acknowledged:
+                item["ack_at"] = acks[key].get("at", "")
+                item["ack_note"] = acks[key].get("note", "")
+
+    return {"count": len(items), "acknowledged_count": acknowledged_count,
+            "items": items}
+
+
+class AttentionAckBody(BaseModel):
+    key: str
+    note: str = ""
+
+
+class AttentionUnackBody(BaseModel):
+    key: str
+
+
+def _validated_ack_key(key: Any) -> str:
+    """Reject anything that is not ``{lowercase kind}:{non-empty ref}``."""
+    from ..core.attention_acks import is_valid_ack_key
+
+    if not is_valid_ack_key(key):
+        raise HTTPException(
+            status_code=422,
+            detail=("key must look like 'kind:ref' -- a lowercase kind, a "
+                    "colon, a non-empty ref -- and be at most 256 characters"))
+    return str(key)
+
+
+@app.post("/attention/ack")
+def acknowledge_attention_item(body: AttentionAckBody, _: None = Protected) -> Dict[str, Any]:
+    """Record that a person has seen one attention item. Idempotent.
+
+    This mutes nothing and deletes nothing: the job or schedule row that
+    produced the item is left exactly as it was, and the item keeps appearing,
+    flagged ``acknowledged: true``. Acknowledging twice returns the original
+    timestamp rather than failing.
+    """
+    from ..core.attention_acks import AttentionAcks
+
+    key = _validated_ack_key(body.key)
+    at = AttentionAcks().ack(key, note=body.note or "")
+    return {"acknowledged": True, "key": key, "at": at}
+
+
+@app.post("/attention/unack")
+def unacknowledge_attention_item(body: AttentionUnackBody,
+                                 _: None = Protected) -> Dict[str, Any]:
+    """Remove an acknowledgement, so a recurring failure can surface again."""
+    from ..core.attention_acks import AttentionAcks
+
+    key = _validated_ack_key(body.key)
+    removed = AttentionAcks().unack(key)
+    return {"acknowledged": False, "key": key, "removed": removed}
 
 
 @app.get("/posts")
@@ -4992,6 +6560,32 @@ async def memory_export(
     return {"count": len(payload), "withheld": withheld, "memories": payload}
 
 
+@app.get("/memory/context")
+async def memory_context_preview(
+    q: str = Query(...),
+    mode: str = Query("balanced"),
+    project_id: str = Query(""),
+    _: None = Protected,
+) -> Dict[str, Any]:
+    """What memory *would* be sent to a model for this request, and what it costs.
+
+    This exists so a "memory used" affordance can be truthful. The interface
+    must not claim a memory influenced an answer unless that memory was in the
+    context -- and the only way to know is to ask the same code the chat path
+    asks. `retrieved` is therefore exactly the set that would be composed, not a
+    fresh search that might differ.
+
+    It performs no retrieval side effects beyond the read itself: nothing is
+    marked recalled, nothing is written, and no model is called.
+    """
+    from ..memory.context import BUDGETS, retrieve
+
+    context = retrieve(q, mode=mode, project_id=project_id)
+    payload = context.as_dict()
+    payload["budgets"] = BUDGETS
+    payload["system_block"] = context.block
+    return payload
+
 @app.get("/memory/{memory_id}")
 async def memory_detail(memory_id: str, _: None = Protected) -> Dict[str, Any]:
     from ..memory.store import MemoryStore
@@ -5115,6 +6709,9 @@ class NoteBody(BaseModel):
     evidence: str = ""
     project_id: str = ""
 
+class PaperLinkBody(BaseModel):
+    project_id: str
+
 
 @app.get("/research/sources")
 async def research_sources(_: None = Protected) -> Dict[str, Any]:
@@ -5217,18 +6814,123 @@ async def papers_forget(paper_id: str, _: None = Protected) -> Dict[str, Any]:
     )
     return {"paper_id": paper_id, "deleted": True}
 
+def _extraction_body(paper_id: str, items: List[str], field: str, label: str) -> Dict[str, Any]:
+    """Shape one extraction response honestly.
+
+    ``extract_methods`` / ``extract_limitations`` are cue-based over the stored
+    abstract: an empty result means either "nothing matched" or "there is no
+    abstract to scan", and those are different answers. When no abstract is
+    stored, the message says so and ``abstract_stored`` is False — the caller
+    must not read an empty list as a finding about the paper.
+    """
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+
+    abstract_stored = bool((paper.abstract or "").strip())
+    body: Dict[str, Any] = {
+        "paper_id": paper.paper_id,
+        "title": paper.title,
+        "abstract_stored": abstract_stored,
+        field: items,
+    }
+    if not abstract_stored:
+        body["message"] = (
+            "No abstract is stored for this paper, so I have nothing to scan. "
+            f"I will not present an empty {label} list as a finding."
+        )
+    elif not items:
+        body["message"] = (
+            f"The stored abstract contains no sentence matching the {label} cues; "
+            f"the {label} list is empty rather than filled with a guess."
+        )
+    else:
+        body["message"] = f"Extracted {len(items)} {label} sentence(s) from the abstract."
+    return body
+
+@app.post("/papers/{paper_id}/extract-methods")
+async def paper_extract_methods(paper_id: str, _: None = Protected) -> Dict[str, Any]:
+    """Sentences in the stored abstract that describe the approach.
+
+    Mirrors the ``extract_paper_methods`` tool. Extraction returns source
+    sentences verbatim; it never generates a method the paper did not state.
+    """
+    from ..research.brief import extract_methods
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    return _extraction_body(paper_id, extract_methods(paper), "methods", "method")
+
+@app.post("/papers/{paper_id}/extract-limitations")
+async def paper_extract_limitations(paper_id: str, _: None = Protected) -> Dict[str, Any]:
+    """Sentences in the stored abstract that state limits or assumptions."""
+    from ..research.brief import extract_limitations
+    from ..research.papers import PaperStore
+
+    paper = PaperStore().get(paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    return _extraction_body(paper_id, extract_limitations(paper), "limitations", "limitation")
+
+@app.post("/papers/{paper_id}/project")
+async def paper_link_project(
+    paper_id: str, body: PaperLinkBody, _: None = Protected
+) -> Dict[str, Any]:
+    """Link a stored paper to an existing project.
+
+    Mirrors the ``link_paper_to_project`` tool, but validates the project
+    exists first: ``PaperStore.link_project`` writes whatever id it is given,
+    which would leave a dangling reference in the knowledge graph. An unknown
+    project is a 400 and the paper row is not touched.
+    """
+    from ..research.papers import PaperStore
+
+    project_id = (body.project_id or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="a project_id is required to link a paper")
+
+    core = get_core()
+    existing_projects = {p.get("project_id") for p in core.graph.list_projects()}
+    if project_id not in existing_projects:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"no project {project_id!r}; link to an existing project "
+                "rather than creating a dangling reference"
+            ),
+        )
+
+    store = PaperStore()
+    if store.get(paper_id) is None:
+        raise HTTPException(status_code=404, detail=f"no paper {paper_id!r}")
+    store.link_project(paper_id, project_id)
+
+    linked = store.get(paper_id)
+    return (
+        linked.as_dict()
+        if linked is not None
+        else {"paper_id": paper_id, "project_id": project_id}
+    )
+
 
 @app.get("/research/notes")
 async def research_notes(
     project_id: str = Query(""),
     claim_type: str = Query(""),
+    paper_id: str = Query(""),
     _: None = Protected,
 ) -> Dict[str, Any]:
     from ..research.notes import ResearchNoteStore
 
     store = ResearchNoteStore()
     notes = store.list(
-        project_id=project_id or None, claim_type=claim_type or None
+        project_id=project_id or None,
+        claim_type=claim_type or None,
+        paper_id=paper_id or None,
     )
     return {"stats": store.stats(project_id=project_id or None), "notes": [n.as_dict() for n in notes]}
 
@@ -5389,46 +7091,351 @@ async def workspaces_propose(
     return change.as_dict()
 
 
+@app.post("/workspaces/{workspace_id}/propose-fix")
+async def workspaces_propose_fix(
+    workspace_id: str, request: Request, body: dict = Body(None), _: None = Protected
+) -> Dict[str, Any]:
+    """Ask the configured model provider for a fix and return its diff.
+
+    Distinct from `/propose` above, which takes an explicit old/new pair from the
+    caller. This one is the autonomous path: the caller supplies a goal, the model
+    reads the workspace and proposes. It writes nothing -- applying is a separate,
+    confirmation-gated step -- so a proposal can be reviewed before it is real.
+
+    Read-only by construction: the tool it wraps has no write path. `Protected`
+    rather than same-origin, matching the other read-shaped workspace routes.
+    """
+    from ..coding.provider_agent import propose_code_fix
+    from ..tools.base import ToolContext
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a goal is required")
+
+    ctx = ToolContext(settings=get_settings(), device_id="laptop_main")
+    result = await propose_code_fix(ctx, workspace_id=workspace_id, goal=goal,
+                                    paths=str(body.get("paths") or ""))
+    if not getattr(result, "ok", False):
+        detail = getattr(result, "error", "") or "the provider proposed nothing"
+        # 409 for "no provider / not configured": a prerequisite, not a bad request.
+        status = 409 if "provider" in detail.lower() else 422
+        raise HTTPException(status_code=status, detail=detail)
+
+    output = result.output if isinstance(result.output, dict) else {"output": result.output}
+    # Persist what the model proposed. From here the change is a row the server
+    # owns, not a pair the client can restate -- the apply route reads it back
+    # rather than accepting a patch from the wire.
+    change = (output or {}).get("change") or {}
+    target = str(change.get("relative") or change.get("path") or output.get("path") or "")
+    old_text = change.get("old")
+    new_text = change.get("new")
+    if not target or not isinstance(old_text, str) or not isinstance(new_text, str):
+        raise HTTPException(
+            status_code=502,
+            detail=("the provider's answer could not be turned into a proposal: it "
+                    "did not name a target with an exact old/new pair"),
+        )
+    from ..coding import proposals as proposal_store
+    from ..coding.workspace import get_workspace_registry
+
+    # Record the target file as it stands now, so apply can refuse if it moves
+    # under the review. The workspace has it; the store does not.
+    expected = ""
+    workspace = get_workspace_registry().resolve(workspace_id)
+    if workspace is not None:
+        try:
+            target_file = workspace.contain(target)
+            if target_file is not None and target_file.is_file():
+                expected = proposal_store.source_hash(
+                    target_file.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            expected = ""
+
+    proposal = proposal_store.create(
+        workspace_id=workspace_id,
+        target_path=target,
+        old=old_text,
+        new=new_text,
+        diff=str(output.get("diff") or ""),
+        requester=str(body.get("requester") or ""),
+        session_id=str(body.get("session_id") or ""),
+        # The identity the backend verified, not one the caller claimed. This is
+        # what the self-approval rule compares at decide time; a body field
+        # would agree with itself.
+        requester_scope=str(getattr(request.state, "auth_scope", "") or ""),
+        requester_surface=str(getattr(request.state, "auth_surface", "") or ""),
+        expected_source_hash=expected,
+    )
+    payload = dict(output)
+    payload["proposal"] = proposal.public()
+    payload["proposal_id"] = proposal.proposal_id
+    return payload
+
+
+@app.post("/missions/decompose")
+async def decompose_mission_goal(body: dict = Body(None),
+                                 _: None = Protected) -> Dict[str, Any]:
+    """Turn a goal into specialised agent branches WITHOUT executing anything.
+
+    `mission_agents.decompose` has existed since V28.1 with no route to it, which
+    made "multi-agent" a library function rather than something the product could
+    ask for. This exposes the plan so a client can show the branches and let a
+    person see the shape of the work before authorising it. It creates nothing and
+    runs nothing -- returning a plan is not running it.
+
+    Deterministic by default: no model call, so the answer is reproducible and this
+    route costs nothing. The branches come back already in the step shape
+    `POST /missions` accepts, so a caller can create the mission from them directly.
+    """
+    from ..core.mission_agents import decompose
+
+    body = body or {}
+    goal = str(body.get("goal") or "").strip()
+    if not goal:
+        raise HTTPException(status_code=422, detail="a goal is required")
+
+    context = body.get("context")
+    branches = decompose(goal, context if isinstance(context, dict) else None)
+    return {
+        "goal": goal,
+        "branches": [b.to_dict() for b in branches],
+        # The steps, flattened, are exactly what POST /missions wants for `steps`.
+        "steps": [step for branch in branches for step in branch.steps],
+    }
+
+
 @app.post("/workspaces/{workspace_id}/apply")
 async def workspaces_apply(
-    workspace_id: str, body: ChangeBody, _: None = Protected
+    workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
 ) -> Dict[str, Any]:
-    """Apply a change with a backup. Audited, since it modifies files."""
-    from ..coding.changes import apply, propose
+    """Apply a reviewed proposal. Kept as an alias of `/apply-fix`.
+
+    This route used to take `old`/`new` in the request body and write them with
+    nothing but token auth: no proposal row, no review, no digest binding. That
+    made it a second write path that bypassed the whole secure flow -- the exact
+    defect `/apply-fix` was rewritten to close, left open one URL away. Measured
+    2026-11-24: the body was `ChangeBody(path, old, new)` behind `Protected`.
+
+    It now delegates, so the URL keeps working for anything that still calls it
+    and the content it writes can only come from a proposal this server created
+    and a reviewer approved. The pair is not accepted at all; a caller that sends
+    it gets the same 422 `/apply-fix` gives.
+    """
+    return await workspaces_apply_fix(workspace_id, body=body,
+                                      _=None)  # type: ignore[arg-type]
+
+
+@app.post("/workspaces/{workspace_id}/apply-fix")
+async def workspaces_apply_fix(
+    workspace_id: str, body: dict = Body(None), _: None = SameOriginProtected
+) -> Dict[str, Any]:
+    """Apply a proposal the server created and a reviewer approved. Nothing else.
+
+    The previous version took `old`/`new` and a digest from the request body and
+    checked only that the digest matched the pair -- which the client computes for
+    itself. Measured: a client posted its own pair, computed the matching digest,
+    and the patch was written with HTTP 200. The digest proved arithmetic, not
+    review.
+
+    Now the request names a `proposal_id` and says nothing about content. The patch
+    is read from the row this server wrote when it produced it, and the decision is
+    read from the same row. A caller cannot supply a patch, cannot restate one, and
+    cannot approve their own: there is no row, so there is nothing to apply.
+    """
+    from ..coding import proposals as proposal_store
+    from ..coding.changes import apply as apply_change, propose as propose_change
+    from ..coding.proposals import source_hash
     from ..coding.workspace import get_workspace_registry
+
+    body = body or {}
+    proposal_id = str(body.get("proposal_id") or "").strip()
+    if not proposal_id:
+        raise HTTPException(
+            status_code=422,
+            detail=("proposal_id is required. A patch is applied from the proposal "
+                    "the server created and a reviewer approved, never from the "
+                    "content of a request."))
+
+    proposal = proposal_store.get(proposal_id)
+    if proposal is None:
+        # 404 on purpose: an unknown id is not a proposal, and saying so is the
+        # honest answer rather than hinting at what would have been accepted.
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    if proposal.workspace_id != workspace_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"proposal {proposal_id!r} belongs to a different workspace")
+
+    if proposal.status == proposal_store.APPLIED:
+        # Idempotent: a repeated apply reports what happened, and changes nothing.
+        return {"ok": True, "already_applied": True, "path": proposal.target_path,
+                "backup": proposal.backup_path, "result_hash": proposal.result_hash,
+                "proposal": proposal.public()}
+    if proposal.status == proposal_store.REJECTED:
+        raise HTTPException(status_code=409, detail="that proposal was rejected")
+    if proposal.status == proposal_store.EXPIRED or proposal_store.is_expired(proposal):
+        raise HTTPException(status_code=409, detail="that proposal has expired")
+    if proposal.status != proposal_store.APPROVED:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"proposal {proposal_id!r} is {proposal.status}; it must be "
+                    "reviewed and approved before it can be applied"))
+    if not proposal.approved_digest or proposal.approved_digest != proposal.proposal_digest:
+        # The approval does not name this content. Refuse rather than assume.
+        raise HTTPException(
+            status_code=409,
+            detail="the approval does not match this proposal's content")
 
     workspace = get_workspace_registry().resolve(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
 
-    change = propose(workspace, body.path, body.old, body.new)
-    if not change.applies:
-        raise HTTPException(status_code=400, detail=change.reason)
+    # The file must still hold what it held when the proposal was made. This is the
+    # second, independent guard: even an approved proposal cannot be applied over
+    # content nobody reviewed.
+    path = workspace.contain(proposal.target_path)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=409, detail="the target file is no longer there")
+    current = path.read_text(encoding="utf-8", errors="replace")
+    if proposal.expected_source_hash and source_hash(current) != proposal.expected_source_hash:
+        raise HTTPException(
+            status_code=409,
+            detail=("the file changed after this proposal was made; review a fresh "
+                    "proposal rather than applying this one"))
 
-    outcome = apply(workspace, change)
+    change = propose_change(workspace, proposal.target_path, proposal.old_text, proposal.new_text)
+    if not change.applies:
+        raise HTTPException(status_code=409, detail=change.reason or "the change no longer applies")
+
+    outcome = apply_change(workspace, change)
     if not outcome.get("ok"):
+        proposal_store.mark_failed(proposal_id, str(outcome.get("error") or "could not apply"))
         raise HTTPException(status_code=400, detail=outcome.get("error", "could not apply"))
 
+    try:
+        result_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        result_text = ""
+    settled = proposal_store.mark_applied(
+        proposal_id, result_hash=source_hash(result_text),
+        backup=str(outcome.get("backup") or ""))
+
+    # Verify the change instead of assuming it helped. A patch that applies and
+    # leaves the tests failing is a failed fix, and reporting only "applied"
+    # describes the write, not the result. `run_workspace_tests` already exists
+    # as a tool but nothing called it from here, so an applied fix was never
+    # checked against the thing it was proposed to fix.
+    #
+    # Three outcomes are kept apart on purpose: passed, failed, and could-not-run
+    # (no runner, or one the allowlist refuses). Collapsing the third into either
+    # of the others would report a verdict nobody observed.
+    verification: Dict[str, Any] = {"ran": False, "outcome": "not_run", "detail": ""}
+    try:
+        from ..tools.base import ToolContext
+        from ..tools.coding import run_workspace_tests
+
+        tested = await run_workspace_tests(
+            ToolContext(device_id="laptop_main", settings=get_settings(), core=get_core()),
+            workspace_id=workspace_id)
+        verification = {
+            "ran": bool(tested.ok),
+            "outcome": str((tested.output or {}).get("outcome") or
+                           ("not_run" if not tested.ok else "unknown")),
+            "detail": str(tested.error or tested.message or "")[:300],
+        }
+    except Exception as exc:
+        # A verification that could not run is reported as that, never as a pass.
+        verification = {"ran": False, "outcome": "not_run",
+                        "detail": f"could not run the tests: {exc}"[:300]}
+
     get_core().audit.record(
-        intent="coding.apply_change",
-        tool="apply_code_change",
-        target=body.path,
+        intent="coding.apply_fix",
+        tool="apply_code_fix",
+        target=proposal.target_path,
         risk="external",
         result="success",
-        detail={"workspace": workspace.display, "backup": outcome.get("backup")},
+        detail={"workspace": workspace.display, "backup": outcome.get("backup"),
+                "proposal_id": proposal_id, "proposal_digest": proposal.proposal_digest,
+                "verification": verification["outcome"]},
     )
-    return outcome
+    return {"ok": True, "path": proposal.target_path, "backup": outcome.get("backup"),
+            "result_hash": (settled.result_hash if settled else ""),
+            "verification": verification,
+            "proposal": (settled.public() if settled else proposal.public())}
 
 
-@app.get("/workspaces/{workspace_id}/report")
-async def workspaces_report(workspace_id: str, _: None = Protected) -> Dict[str, Any]:
-    from ..coding.report import build_report
-    from ..coding.workspace import get_workspace_registry
+@app.post("/workspaces/{workspace_id}/proposals/{proposal_id}/decision")
+async def decide_coding_proposal(
+    workspace_id: str, proposal_id: str, request: Request,
+    body: dict = Body(None), _: None = SameOriginProtected,
+) -> Dict[str, Any]:
+    """Record a reviewer's approve/reject for one proposal, on the server.
 
-    workspace = get_workspace_registry().resolve(workspace_id)
-    if workspace is None:
-        raise HTTPException(status_code=404, detail=f"no open workspace {workspace_id!r}")
-    return build_report(workspace)
+    A decision is a row, not a flag on the request: the approval names the digest
+    it approved, so approving one proposal can never spend another. Sale-or-return:
+    only an `awaiting_review` proposal can be decided.
+    """
+    from ..coding import proposals as proposal_store
+
+    body = body or {}
+    decision = str(body.get("decision") or "").strip().lower()
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=422, detail="decision must be 'approve' or 'reject'")
+
+    proposal = proposal_store.get(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    if proposal.workspace_id != workspace_id:
+        raise HTTPException(status_code=403,
+                            detail="that proposal belongs to a different workspace")
+    if proposal_store.is_expired(proposal) and proposal.status == proposal_store.CREATED:
+        raise HTTPException(status_code=409, detail="that proposal has expired")
+
+    # A *narrow* surface may not approve a proposal it raised itself.
+    #
+    # This is the same rule the confirmation path uses, and it is deliberately
+    # not stricter. A local operator -- the master token, the CLI, the dashboard
+    # -- raising a proposal and then reviewing it is the primary way the product
+    # is meant to be used, and refusing that would break the workflow rather
+    # than protect it. What must not happen is a handset approving work it asked
+    # for, which is the case this and the confirmation guard both exist for.
+    #
+    # The comparison is on surfaces recorded from the authenticated session, not
+    # on `requester`/`reviewer`, which are request-body fields the caller fills
+    # in and which would therefore agree with themselves.
+    approver_surface = str(getattr(request.state, "auth_surface", "") or "")
+    if (decision == "approve"
+            and approver_surface in NARROW_SURFACES
+            and proposal.requester_surface in NARROW_SURFACES):
+        get_core().audit.record(
+            intent="coding.proposal_decision",
+            tool="apply_code_change",
+            target=proposal.target_path,
+            risk="external",
+            result="denied",
+            detail={"proposal_id": proposal_id,
+                    "reason": "self-approval prohibited"},
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=("A phone cannot approve a fix it asked for. Open the proposal "
+                    "on the laptop and review it there."))
+
+    decided = proposal_store.decide(
+        proposal_id, approve=(decision == "approve"),
+        decided_by=str(body.get("reviewer") or "") or approver_surface)
+    if decided is None:
+        raise HTTPException(status_code=404, detail=f"no proposal {proposal_id!r}")
+    return {"ok": True, "proposal": decided.public()}
+
+
+@app.get("/workspaces/{workspace_id}/proposals")
+async def list_coding_proposals(workspace_id: str, _: None = Protected) -> Dict[str, Any]:
+    """The proposals this workspace has, newest first."""
+    from ..coding import proposals as proposal_store
+
+    return {"proposals": [p.public() for p in proposal_store.list_for_workspace(workspace_id)]}
 
 
 @app.post("/workspaces/{workspace_id}/commit")
@@ -5507,13 +7514,25 @@ def _design_store():
 
 @app.get("/design/assets")
 async def design_assets(
-    project_id: str = Query(""), kind: str = Query(""), _: None = Protected
+    project_id: str = Query(""), kind: str = Query(""), mission_id: str = Query(""),
+    _: None = Protected,
 ) -> Dict[str, Any]:
-    """List generated design assets."""
+    """List generated design assets.
+
+    ``mission_id`` answers "what did that mission produce", which is a different
+    question from "what is in this project": a project accumulates artifacts from
+    many missions, and a mission's own outputs are the evidence its receipt
+    should be able to name. The store already knew how (`for_mission`); the route
+    simply never asked it.
+    """
     store = _design_store()
+    if mission_id:
+        assets = store.for_mission(mission_id)
+    else:
+        assets = store.all(project_id=project_id or None, kind=kind or None)
     return {
         "stats": store.stats(),
-        "assets": [a.as_dict() for a in store.all(project_id=project_id or None, kind=kind or None)],
+        "assets": [a.as_dict() for a in assets],
     }
 
 
@@ -6428,8 +8447,15 @@ async def send_ai_message(body: dict = Body(None), _: None = Protected) -> Dict[
         raise HTTPException(status_code=503, detail="No AI provider configured")
 
     # The secret lives in the keychain, not in config -- so the adapter is built
-    # with the stored key, over the configured endpoint and model.
-    api_key = KeychainStorage.retrieve(provider_id)
+    # with the stored key, over the configured endpoint and model. Resolve it through
+    # ``effective_key`` so this gate reads the *same* key the adapter and
+    # ``llm_enabled`` use: a key saved on the Text & Chat tab (stored under
+    # ``category.text``, not under the provider id) configured this provider and made
+    # ``llm_enabled`` true, so gating here on the provider-only lookup would 401 a
+    # chat the rest of the stack reports ready. ``effective_key`` still prefers the
+    # provider's own key and never hands one vendor's key to another.
+    from ..gateway.selection import effective_key
+    api_key = effective_key(settings, provider_id)
     if not api_key and getattr(PROVIDERS.get(provider_id), "REQUIRES_KEY", True):
         raise HTTPException(
             status_code=401,

@@ -23,6 +23,8 @@ import com.vantage.companion.ui.google.GoogleScreen
 import com.vantage.companion.ui.google.GoogleViewModel
 import com.vantage.companion.ui.home.HomeScreen
 import com.vantage.companion.ui.home.HomeViewModel
+import com.vantage.companion.ui.mission.MissionScreen
+import com.vantage.companion.ui.mission.MissionViewModel
 import com.vantage.companion.ui.settings.SettingsScreen
 import com.vantage.companion.ui.settings.SettingsViewModel
 import com.vantage.companion.ui.components.VantageTopBar
@@ -46,6 +48,10 @@ fun AppNavigation(
     voiceController: VoiceController,
 ) {
     var selectedTab by remember { mutableStateOf(NavTab.HOME) }
+    // The mission whose receipt is open, if one is. A mission raised from a
+    // command becomes a real object on the Mac; this is how its progress and
+    // verdict are shown here, instead of the phone going quiet after "sent".
+    var openMissionId by remember { mutableStateOf<String?>(null) }
     val pendingCount by apiClient.pendingApprovalCount.collectAsStateWithLifecycle()
 
     val homeViewModel: HomeViewModel = viewModel(
@@ -122,12 +128,29 @@ fun AppNavigation(
                     viewModel = homeViewModel,
                     onOpenGoogle = { selectedTab = NavTab.GOOGLE },
                 )
-                NavTab.COMMAND -> CommandScreen(viewModel = commandViewModel)
+                NavTab.COMMAND -> CommandScreen(
+                    viewModel = commandViewModel,
+                    onOpenMission = { missionId -> openMissionId = missionId },
+                )
                 NavTab.APPROVALS -> ApprovalsScreen(viewModel = approvalsViewModel)
                 NavTab.GOOGLE -> GoogleScreen(viewModel = googleViewModel)
                 NavTab.DEVICES -> DevicesScreen(viewModel = devicesViewModel)
                 NavTab.SETTINGS -> SettingsScreen(viewModel = settingsViewModel)
             }
+        }
+
+        // A mission's receipt is shown over whichever tab it was raised from,
+        // and closed back to the same place -- it is a detail view of one
+        // command's work, not a seventh destination in the bar.
+        openMissionId?.let { missionId ->
+            val missionViewModel: MissionViewModel = viewModel(
+                key = "mission:$missionId",
+                factory = MissionViewModel.Factory(apiClient, missionId),
+            )
+            MissionScreen(
+                viewModel = missionViewModel,
+                onBack = { openMissionId = null },
+            )
         }
         }
     }

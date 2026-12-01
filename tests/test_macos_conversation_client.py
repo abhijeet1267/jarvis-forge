@@ -195,7 +195,13 @@ def test_the_view_does_not_hardcode_its_own_session():
     assert "SESS-" not in view, (
         "the view is minting its own session id; the server's id is the one "
         "that scopes the conversation")
-    assert "CommandRequest(text:" in view or "chat.send(" in view
+    # Through the service, never a request built in the view. Both call forms
+    # are accepted because streaming is the same service call — the view was
+    # switched to `sendStreaming` when real provider streaming landed, and
+    # accepting only `send(` failed a view that had moved forward correctly.
+    assert ("CommandRequest(text:" in view
+            or "chat.send(" in view
+            or "chat.sendStreaming(" in view)
 
 
 def test_the_transcript_shows_who_answered():

@@ -56,13 +56,19 @@ PHONE_PATHS = {
 NOT_FOR_A_PHONE = [
     "/privacy/delete",
     "/audit",
-    "/health",
     "/metrics",
     "/permissions",
     "/permissions/policy",
     "/persistence",
     "/privacy/export",
 ]
+
+#: ``/health`` was here and is not: it is a liveness probe, not a capability,
+#: and it is now deliberately on ``PHONE_ALLOWED``. Once a verified gateway
+#: proof made the phone allowlist reachable on the backend, a redemption
+#: succeeded and then the session's own ``/health`` check was refused 403, so
+#: the client cleared the session it had just been given. Nothing behind
+#: ``/health`` can change state, so the surface is not widened by it.
 
 
 def _api():
@@ -129,7 +135,10 @@ def test_the_redeem_body_cannot_choose_a_wider_surface(client):
     assert res.status_code == 200
     token = res.json()["session_token"]
     assert _api()._surface_of(token) == "phone"
-    assert client.get("/health", headers={"X-JARVIS-Token": token}).status_code == 403
+    # A path the phone surface still does not reach. `/health` was used here and
+    # is now deliberately allowed (a liveness probe, not a capability), so it
+    # would prove nothing about whether the surface stayed narrow.
+    assert client.get("/metrics", headers={"X-JARVIS-Token": token}).status_code == 403
 
 
 def test_an_unknown_or_missing_code_is_refused_before_anything_is_issued(client):
@@ -223,7 +232,10 @@ def test_a_session_issued_from_a_session_keeps_its_surface(client, phone):
     fresh = res.json().get("session_token") or res.json().get("token")
     assert fresh, res.text
     assert _api()._surface_of(fresh) == "phone"
-    assert client.get("/health", headers={"X-JARVIS-Token": fresh}).status_code == 403
+    # `/metrics` rather than `/health`: see the note above -- `/health` is a
+    # liveness probe now allowed to the phone, so only a still-narrow path can
+    # show that the re-issued session inherited the surface.
+    assert client.get("/metrics", headers={"X-JARVIS-Token": fresh}).status_code == 403
 
 
 # ---------------------------------------------------------------------------

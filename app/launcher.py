@@ -459,6 +459,15 @@ class ServerController:
         env["JARVIS_GUARDIAN_PID"] = str(os.getpid())
         env.setdefault("JARVIS_HOST", self.bind_host)
         env.setdefault("JARVIS_PORT", str(self.port))
+        # Point Playwright at the browser staged inside the bundle, so in-app
+        # browser_read/type/click work instead of falling back to the user's Chrome.
+        # Unset when the build had no browser to stage; the tools then report
+        # themselves unavailable rather than failing.
+        _browsers = _resource("browsers_path.txt")
+        if _browsers is not None and _browsers.exists():
+            staged_browsers = _browsers.read_text(encoding="utf-8").strip()
+            if staged_browsers:
+                env.setdefault("PLAYWRIGHT_BROWSERS_PATH", staged_browsers)
 
         self.process = subprocess.Popen(
             [self.python, "run.py"],

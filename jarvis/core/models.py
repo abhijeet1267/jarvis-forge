@@ -364,6 +364,12 @@ class Plan(BaseModel):
     identifier_sources_used: List[str] = Field(default_factory=list)
     #: Identifiers the sentence did not supply, so the orchestrator can look candidates up.
     missing_identifiers: List[str] = Field(default_factory=list)
+    #: What proves this plan achieved its goal, when the planner that composed it
+    #: knows. A single-action plan can be described by looking at that action; a
+    #: multi-step goal cannot, because its outcome belongs to the last step's
+    #: effect rather than to any one tool. Empty means "the planner did not say",
+    #: and the mission verdict stays unknown rather than inventing a check.
+    conditions: List[Dict[str, Any]] = Field(default_factory=list)
     #: The thing the sentence named, when it named one -- "cancel my Design Review
     #: event" names *Design Review*. Carried so an identifier lookup can search for
     #: that name instead of listing whatever happens to be in the default window.
@@ -439,9 +445,25 @@ class CommandResponse(BaseModel):
     #: workflow correlation id with its own "a caller may not choose one" rule,
     #: and overloading it made that rule indistinguishable from this one.
     mission_id: str = ""
+    #: True only when the backend genuinely cannot say what happened -- a
+    #: deduplicated request whose original outcome was never recorded because
+    #: the process stopped. Distinct from a failure (which is known) and from
+    #: "still running" (which has a live owner).
+    unknown: bool = False
     model_used: str = "rules"
     duration_ms: int = 0
     created_at: datetime = Field(default_factory=utcnow)
+    #: What long-term memory was actually placed in this turn's system prompt.
+    #:
+    #: Built from the retrieval result *after* the inclusion decision, so it
+    #: describes what reached the model rather than what a search once matched.
+    #: Empty when nothing was retrieved, which is how a surface knows to stay
+    #: silent instead of claiming recall that did not happen.
+    #:
+    #: It carries ids and short excerpts, never the composed system prompt: the
+    #: reader is entitled to know which of their memories were used, not to read
+    #: the instruction block the application sends.
+    memory_context: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

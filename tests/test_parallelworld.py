@@ -438,3 +438,37 @@ def test_undo_refuses_when_the_original_path_is_occupied_again(tmp_path):
     assert undone["undone"] is False
     assert source.read_text(encoding="utf-8") == "a new file appeared\n", (
         "undo must not overwrite a file someone created in the meantime")
+
+
+def test_the_client_journal_makes_undo_reachable(tmp_path):
+    """The apply response's `journal` is what the native client needs to undo.
+
+    `POST /files/undo` had no caller because `FileApplyResult` in the Swift model
+    decoded the journal away -- the app could apply files and never reverse them.
+    The fix is one decoded field; this test pins the server side of it: apply
+    returns a journal, that exact object restores the file, and an unapproved
+    undo is refused at the route with the file untouched.
+    """
+    target = tmp_path / "note.txt"
+    target.write_text("hello\n", encoding="utf-8")
+
+    from fastapi.testclient import TestClient
+    from jarvis.api.app import app
+    from tests.conftest import AUTH_HEADERS
+
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers=AUTH_HEADERS)
+    plan = {"operations": [{"op": "replace", "path": str(target),
+                            "content": "changed\n"}]}
+    applied = client.post("/files/apply", json={**plan, "approved": True}).json()
+    assert applied.get("journal"), "apply returned no journal to undo with"
+    assert target.read_text() == "changed\n"
+
+    refused = client.post("/files/undo",
+                          json={"journal": applied["journal"], "approved": False})
+    assert refused.status_code == 409, refused.text
+    assert target.read_text() == "changed\n", "a refused undo wrote anyway"
+
+    undone = client.post("/files/undo",
+                         json={"journal": applied["journal"], "approved": True}).json()
+    assert undone.get("undone") is True
+    assert target.read_text() == "hello\n", "undo did not restore the original"

@@ -106,6 +106,13 @@ def observe_http(url: str, *, expect_body: str = "", timeout: float = 5.0,
         return GoalObservation(goal_id, "http", url, "HTTP 200",
                                f"HTTP {exc.code}", ConditionStatus.FAILED.value)
     except Exception as exc:
+        # Unreachable is "I could not look", which is not the same as "it is
+        # down": a refused local port, a timeout and a name that does not
+        # resolve all leave the observer unable to report on the service's
+        # health, and a verifier that called that FAILED would manufacture a
+        # failure out of a network condition. The monitor decides separately
+        # whether an unreachable goal is worth acting on -- see
+        # `goalguard._observe_for_monitor`.
         return GoalObservation(goal_id, "http", url, "HTTP 200",
                                f"unreachable: {str(exc)[:100]}",
                                ConditionStatus.UNKNOWN.value)

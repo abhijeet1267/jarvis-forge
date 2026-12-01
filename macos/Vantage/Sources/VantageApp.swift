@@ -5,6 +5,12 @@ struct VantageApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var backend = BackendManager.shared
+    /// Observed so the View menu's Back/Forward items are built against the real
+    /// history. Without this the scene never re-evaluates and the items stay
+    /// enabled after the stack is empty.
+    @StateObject private var history = NavigationHistory.shared
+    /// Observed so a change in Settings → Appearance re-renders the window.
+    @StateObject private var appearance = VantageAppearance.shared
 
     /// `--render-approval-cards <dir>` writes PNGs of the approval card and
     /// exits without starting a backend or a window.
@@ -14,19 +20,65 @@ struct VantageApp: App {
     /// argument rather than a second build target that would need its own
     /// visibility changes. It exits before `AppDelegate` does anything, so it
     /// cannot disturb a running instance.
+    ///
+    /// `--print-voice-permissions` does the same for the two macOS privacy
+    /// decisions. Reading an authorization status does not prompt and does not
+    /// touch the microphone, but a bare `swiftc` probe has no bundle identity,
+    /// so only *this* bundle can answer what macOS thinks of *this* bundle.
     init() {
         let arguments = CommandLine.arguments
         if arguments.count >= 3, arguments[1] == "--render-approval-cards" {
             let status = ApprovalCardPreview.render(to: arguments[2])
             exit(status)
         }
+        if arguments.contains("--print-voice-permissions") {
+            VoicePermissionReporter.run()
+        }
+        // Crash-supervision verification. Exits before any window or backend
+        // starts, and refuses to run against the production port or profile.
+        if arguments.contains("--verify-recovery") {
+            exit(RecoveryVerification.run())
+        }
+        // Window-lifecycle verification. Also exits before any window or backend
+        // starts; it builds real NSWindows off-screen and never takes focus.
+        if arguments.contains("--verify-window") {
+            exit(WindowVerification.run())
+        }
+        // Navigation-restoration verification. Drives the real history and the
+        // real saved-destination store; exits before any window or backend.
+        if arguments.contains("--verify-navigation") {
+            exit(NavigationVerification.run())
+        }
     }
 
-    var body: some Scene {
-        WindowGroup {
-            ContentView()
-                .frame(minWidth: 800, minHeight: 520)
+    /// The scene id, so the one rebuild path can name this window.
+    static let mainWindowID = "vantage-main"
 
+    var body: some Scene {
+        WindowGroup(id: Self.mainWindowID) {
+            ContentView()
+                // 880, not 800: the Devices page's own minimums are the app
+                // sidebar's 200 + its list's 300 + its detail's 380, so a 800
+                // window floor makes SwiftUI compress the sidebar below its
+                // declared floor and clip its leading edge. Measured on screen
+                // at 860 (clipped) and 880 (clean).
+                .frame(minWidth: 880, minHeight: 520)
+                // Report the hosting NSWindow to `MainWindowRegistry` so a Dock
+                // click can bring the same window back after it is closed. Zero
+                // size, no interaction: it only names the window.
+                .background(MainWindowReader().frame(width: 0, height: 0))
+                // Install the scene's own window opener once, so the one rebuild
+                // path (`MainWindowFactory`) can reach `openWindow(id:)`. It is
+                // only available inside a scene body, so this is the one place
+                // it can be captured.
+                .background(WindowOpenerInstaller())
+                // Aurora is a light interface. Without this the app inherited
+                // the system appearance, and on a Mac set to Dark it rendered
+                // entirely dark — measured from a real window capture, not
+                // inferred: dark surfaces, white text, no porcelain, no gold.
+                // The palette still carries dark values, but light is the
+                // designed appearance, so it is what the app opens in.
+                .preferredColorScheme(appearance.choice.scheme)
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -36,11 +88,46 @@ struct VantageApp: App {
                     NSApp.orderFrontStandardAboutPanel(nil)
                 }
             }
+            // Back/Forward mirror the toolbar buttons. They live in a command
+            // menu rather than as hidden `.keyboardShortcut` modifiers on the
+            // buttons so the shortcut works from any screen — including when
+            // focus is inside a text field that would otherwise swallow ⌘[.
+            // `NavigationCommands` posts notifications that ContentView
+            // observes, because a SwiftUI command closure cannot reach a view's
+            // private history object directly.
+            CommandGroup(after: .sidebar) {
+                Button("Back") {
+                    NotificationCenter.default.post(name: .vantageGoBack, object: nil)
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+                .disabled(!history.canGoBack)
+                Button("Forward") {
+                    NotificationCenter.default.post(name: .vantageGoForward, object: nil)
+                }
+                .keyboardShortcut("]", modifiers: [.command])
+                .disabled(!history.canGoForward)
+                Divider()
+                Button("Search") {
+                    NotificationCenter.default.post(name: .vantageOpenSearch, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command])
+            }
             CommandMenu("Backend") {
+                Button("Show Main Window") {
+                    MainWindowRegistry.shared.show()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+                .help("Bring the main window forward, restoring it if it was closed or minimized.")
+                Divider()
                 Button("Connect") {
-                    Task { await backend.connect() }
+                    Task { await backend.connect(intent: .explicitReconnect) }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Restart Backend…") {
+                    Task { await backend.restartBackend() }
+                }
+                .help("Stop this checkout's backend and start the current build. "
+                      + "Refused when the port is not provably Vantage's own.")
                 Button("Disconnect") {
                     backend.disconnect()
                 }
@@ -88,6 +175,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "ApplePersistenceIgnoreState": true,
             "NSQuitAlwaysKeepsWindows": false,
         ])
+
+        // Start the backend here as well as from `ContentView.task`.
+        //
+        // `connect()` is idempotent (it checks the port and never spawns a second
+        // backend), so the duplicate trigger is free. It matters because the
+        // delegate's own doc comment records a measured case where the SwiftUI
+        // scene never activated: with `.task` as the only trigger, that leaves a
+        // live process with no backend and no window. Starting here makes the
+        // backend independent of whether SwiftUI ever built a view.
+        Task { await BackendManager.shared.connect() }
     }
 
 
@@ -105,6 +202,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AnywhereController.shared.start()
         installMenuBarItem()
         installTerminationSignals()
+        installWakeObserver()
+    }
+
+    /// Re-check the backend when the Mac wakes.
+    ///
+    /// The health poll is suspended while the machine sleeps, so without this a
+    /// backend that died during sleep could keep reading "Connected" for up to
+    /// one poll interval after wake. The observer only asks for a check; it
+    /// never spawns, and supervision remains the only thing that restarts a
+    /// crashed backend.
+    private func installWakeObserver() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.didWakeNotification,
+                           object: nil, queue: .main) { _ in
+            Task { @MainActor in BackendManager.shared.handleWake() }
+        }
     }
 
     /// Tear down on SIGTERM and SIGINT as well as on a normal Quit.
@@ -122,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signal(number, SIG_IGN)          // stop the default "die now" behaviour
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
-                BackendManager.shared.disconnect()
+                BackendManager.shared.shutdown()
                 AnywhereController.shared.stop()
                 exit(0)
             }
@@ -175,6 +288,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openAnywhere() { AnywhereController.shared.show() }
     @objc private func openMainWindow() { AnywhereController.shared.openMainWindow() }
 
+    /// A Dock click, or `open -a`, on an app whose windows are all closed.
+    ///
+    /// This used to `return false` unconditionally and route through
+    /// `AnywhereController.openMainWindow()`, whose fallback is
+    /// `NSApp.sendAction(newWindowForTab:)`. That selector is a tab-bar
+    /// command, not a window factory, so it created nothing: closing the window
+    /// and clicking the Dock icon left Vantage running with no interface, and
+    /// only a quit-and-relaunch brought it back. Measured against the source.
+    ///
+    /// The behaviour now:
+    ///   * a remembered main window (closed or minimized) is shown again, so the
+    ///     scene — and every piece of state inside it — is the same one;
+    ///   * only when no window exists at all does this return `true`, which is
+    ///     the signal for SwiftUI to create one through the `WindowGroup`.
+    ///
+    /// Returning `true` with a live window would make AppKit ask SwiftUI for a
+    /// second window; returning `false` after showing one would let AppKit
+    /// create one anyway. Each branch answers exactly one question.
+    func applicationShouldHandleReopen(_ sender: NSApplication,
+                                       hasVisibleWindows flag: Bool) -> Bool {
+        // A minimized window is not "visible" to AppKit, and it is exactly the
+        // case a Dock click must restore, so check the registry rather than the
+        // flag alone.
+        if MainWindowRegistry.shared.show() {
+            return false        // a window was restored; do not ask for another
+        }
+        // No window of ours exists. Let SwiftUI rebuild it from the scene.
+        return true
+    }
+
+    /// Closing the last window must NOT quit. Vantage is a service monitor with
+    /// a backend to keep alive and a menu bar item, and the person closes the
+    /// window to get it out of the way, not to stop the backend. This is the
+    /// AppKit default, stated explicitly so a future change to the scene type
+    /// cannot silently reverse it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+
     @objc private func runRecent(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
         AnywhereController.shared.show()
@@ -195,6 +348,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
         }
-        BackendManager.shared.disconnect()
+        BackendManager.shared.shutdown()
     }
 }

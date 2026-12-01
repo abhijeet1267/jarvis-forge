@@ -19,6 +19,13 @@ struct CommandCenterView: View {
 
     @State private var inputText = ""
     @State private var errorMessage: String?
+    /// The retained conversation shown in the sidebar, or nil for a new one.
+    @State private var selectedConversationId: String?
+
+    /// A conversation the palette's search asked this screen to open. Held
+    /// statically because the handoff arrives before the view exists; cleared
+    /// once the sidebar selection has taken it.
+    static var pendingConversationID: String?
 
     init(handoff: Binding<HandedOff?> = .constant(nil)) {
         _handoff = handoff
@@ -96,15 +103,51 @@ struct CommandCenterView: View {
     /// The transcript, as the conversation service holds it.
     private var messages: [ChatMessage] { chat.conversation.messages }
 
+    /// The newest assistant turn, or nil when there is none yet.
+    private var lastAssistantID: UUID? {
+        chat.conversation.messages.last(where: { $0.role == .assistant })?.id
+    }
+
+    /// Whether anything is still arriving. Read from the messages themselves —
+    /// `isStreaming` is a property of a message, not of the service.
+    private var anyMessageStreaming: Bool {
+        chat.conversation.messages.contains { $0.isStreaming }
+    }
+
+    /// Whether the newest answer can be re-asked.
+    ///
+    /// Only when the turn was a pure read or a plain answer. `retry()` clears its
+    /// pending submission on success and therefore mints a *fresh* idempotency key,
+    /// and a fresh key is a new submission to the backend — measured, the same key
+    /// dedupes (`existing`) while a new one executes (`new`). So re-asking a turn
+    /// that did anything would do it again.
+    ///
+    /// The test is what the turn *ran*, not its risk number: 57 LOW-risk tools
+    /// mutate (open an app, add a task, open a browser page), so a threshold below
+    /// EXTERNAL would have allowed a one-click replay of all of them. `ranSideEffect`
+    /// judges each tool by whether the backend declares it READ and tags it `read`,
+    /// and treats an unrecognised tool as a side effect.
+    ///
+    /// **Conservative when the metadata is missing.** A message restored from an
+    /// older transcript carries no tool list; absence is not evidence of a read, so
+    /// Regenerate stays off rather than assuming the best. The person can still
+    /// type the question again knowingly.
+    private var canRegenerateLatest: Bool {
+        guard !anyMessageStreaming, !chat.lastPrompt.isEmpty else { return false }
+        guard let last = chat.conversation.messages.last(where: { $0.role == .assistant })
+        else { return false }
+        return !last.meta.ranSideEffect
+    }
+
     /// What the header says about who is answering — read, never assumed.
     private var providerSubtitle: String {
-        guard chat.capabilityKnown else {
-            return "Checking which AI provider is answering…"
-        }
+        guard chat.capabilityKnown else { return "Checking the AI provider…" }
         if chat.aiAvailable {
-            return chat.providerName.isEmpty
-                ? "Ask anything, or tell Vantage to do something."
-                : "Conversational answers via \(chat.providerName)."
+            // The provider's name is already in the pill beside this line. It
+            // used to be repeated here as "Conversational answers via
+            // openai_compatible.", which at the 900 pt minimum pushed the header
+            // past the column and wrapped the subtitle below the title.
+            return "Ask anything, or give an instruction."
         }
         return "No AI provider is answering — tool actions still run."
     }
@@ -127,8 +170,23 @@ struct CommandCenterView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            // Retained conversation history. Selecting one switches the
+            // transcript to it; "New conversation" clears the selection so the
+            // next message starts fresh.
+            if historySidebarVisible {
+                ConversationSidebar(selectedId: $selectedConversationId)
+                Divider()
+            }
+            VStack(spacing: 0) {
             header
+
+            // The shared recovery surface, in the conversation where a person
+            // notices the backend is gone. Drawn only while something needs
+            // attention, so a healthy backend leaves the transcript untouched.
+            BackendRecoveryCard(backend: backend)
+                .padding(.horizontal, V.Space.l)
+                .padding(.top, V.Space.s)
 
             ScrollViewReader { proxy in
                 GeometryReader { geo in
@@ -169,6 +227,7 @@ struct CommandCenterView: View {
         .onAppear {
             voice.onFinalTranscript = { text in
                 inputText = text
+                voice.lastComposerWasSpeech = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Task { await sendCommand() }
             }
             Task {
@@ -179,7 +238,23 @@ struct CommandCenterView: View {
                 await refreshConfirmations()
                 // A request the palette handed over is answered here, once.
                 await consumeHandoffIfNeeded()
+                // A conversation named by a search result opens here too.
+                consumePendingConversation()
             }
+        }
+        // Selecting a retained conversation in the sidebar loads it. Before this
+        // existed the selection changed a `@State` nothing read: the transcript
+        // never changed and the next message started a NEW conversation, which
+        // is exactly the "continue an old conversation" failure the brief names.
+        .onChange(of: selectedConversationId) { id in
+            guard let id, !id.isEmpty else {
+                // "New conversation" clears the selection; the transcript is
+                // cleared by startNewConversation() at the call site, not here,
+                // so pressing Back into this screen does not wipe an unsaved
+                // draft transcript.
+                return
+            }
+            Task { await chat.openConversation(id: id) }
         }
         .onChange(of: handoff?.id) { _ in
             Task { await consumeHandoffIfNeeded() }
@@ -194,7 +269,16 @@ struct CommandCenterView: View {
         .onChange(of: backend.health?.ai_provider) { _ in
             Task { await chat.refreshCapability() }
         }
-    }
+            }   // inner VStack
+        }
+
+    /// Whether the history sidebar is shown.
+    ///
+    /// It used to be a constant `true` with a comment claiming it was "off by
+    /// default on a narrow window" — the comment described behaviour the code
+    /// did not have. It is a control the person can turn off here, and the
+    /// minimum window width keeps the transcript column usable regardless.
+    @State private var historySidebarVisible = true
 
     // MARK: - Header
 
@@ -203,16 +287,24 @@ struct CommandCenterView: View {
             HStack(spacing: V.Space.s) {
                 StatusPill(kind: providerPill.kind, text: providerPill.text)
                 Button {
-                    chat.startNewConversation()
-                    attachmentConversationId = nil
-                    pendingConfirmations = []
-                    errorMessage = nil
+                    V.animate { historySidebarVisible.toggle() }
                 } label: {
-                    Label("New conversation", systemImage: "square.and.pencil")
+                    Image(systemName: historySidebarVisible
+                          ? "sidebar.left" : "sidebar.leading")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(historySidebarVisible ? V.accent : V.textSecondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(VSecondaryButtonStyle())
-                .help("Start a new conversation")
-                .disabled((messages.isEmpty && pendingConfirmations.isEmpty) || chat.isThinking)
+                .buttonStyle(.plain)
+                .help(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
+                .accessibilityLabel(historySidebarVisible ? "Hide conversation history" : "Show conversation history")
+                // "New conversation" lives in the history sidebar's own header.
+                // Repeating it here was a second control for one action, and at
+                // the 900 pt minimum it was the widest item in a row that only
+                // had ~40 pt to spare — measured: the header demanded ~576 pt
+                // from a ~458 pt column, so HStack overran and the window was
+                // centred on its overflow with the app sidebar clipped.
             }
         }
         .padding(.horizontal, V.Space.gutter)
@@ -247,8 +339,15 @@ struct CommandCenterView: View {
                         + "Answers will come from a Wikipedia lookup until this is sorted — "
                         + "it may return an article about a different subject than the one "
                         + "you asked about. Tool actions still run normally.",
-                    actionTitle: "Check again",
-                    action: { Task { await chat.refreshCapability() } }
+                    // The action used to be "Check again", which re-reads the
+                    // same state that had just said the provider was missing.
+                    // "Until this is sorted" with no way to sort it is a dead
+                    // end, so the button goes where sorting happens.
+                    actionTitle: "Open providers",
+                    action: {
+                        AppNavigation.shared.go(.providers)
+                        Task { await chat.refreshCapability() }
+                    }
                 )
             }
 
@@ -309,7 +408,15 @@ struct CommandCenterView: View {
             }
 
             ForEach(messages) { msg in
-                MessageBubble(message: msg)
+                MessageBubble(
+                    message: msg,
+                    // Regenerate belongs to the newest answer only. Computed here
+                    // rather than inside the bubble because the bubble has no
+                    // view of the transcript, and passing an index would let the
+                    // two disagree after a failed turn is removed.
+                    isLatestAssistant: msg.id == lastAssistantID,
+                    onRegenerate: { Task { await chat.retry() } },
+                    canRegenerate: canRegenerateLatest)
                     .id(msg.id)
             }
 
@@ -353,9 +460,17 @@ struct CommandCenterView: View {
             }
 
             if chat.isThinking {
-                LoadingRow(text: "Vantage is working on it…")
-                    .padding(.vertical, V.Space.xs)
-                    .accessibilityLabel("Vantage is working on your request")
+                // Once the answer has started arriving, the transcript itself
+                // shows progress (the growing text and its cursor). Leaving a
+                // "working on it…" row under live text read as though the turn
+                // had stalled and restarted.
+                let isStreamingText = chat.conversation.messages.last?.isStreaming == true
+                    && !(chat.conversation.messages.last?.text.isEmpty ?? true)
+                if !isStreamingText {
+                    LoadingRow(text: "Vantage is working on it…")
+                        .padding(.vertical, V.Space.xs)
+                        .accessibilityLabel("Vantage is working on your request")
+                }
             }
 
             // The bottom sentinel. It is on screen only when the person is at
@@ -641,6 +756,22 @@ struct CommandCenterView: View {
         await sendCommand()
     }
 
+    /// Open a conversation named by a search result.
+    ///
+    /// A search hit names both a conversation and a specific message, but the
+    /// transcript renders a conversation as one scroll, so opening the
+    /// conversation is what the person can act on. The message id is not
+    /// discarded silently — the selection is shown under the conversation that
+    /// contains it, which is where the person can find it.
+    private func consumePendingConversation() {
+        guard let id = Self.pendingConversationID else { return }
+        Self.pendingConversationID = nil
+        selectedConversationId = id
+        // `.onChange` will not fire when this view is brand new and the value
+        // went from nil to `id` inside the same `.onAppear` task, so load here.
+        Task { await chat.openConversation(id: id) }
+    }
+
     private func sendCommand() async {
         // Return can reach here twice (the field's submit and the send
         // button's shortcut). The first pass owns the send; the second must be
@@ -672,18 +803,41 @@ struct CommandCenterView: View {
         // against what was just said.
         guard !text.isEmpty else { return }
         followNextTurn = true
-        if let answer = await chat.send(text) {
+        // Which surface these words came from, captured before the send clears
+        // it. Only a spoken turn may resolve a parked confirmation by saying
+        // "yes"; a typed one has to go through the approval screen.
+        let turnSource = voice.lastComposerWasSpeech ? "voice" : "stream"
+        voice.lastComposerWasSpeech = false
+        // Mac control is executed by this app, not the backend, so it is tried
+        // first and stays a single non-streamed turn. Everything the backend
+        // answers goes over the streaming endpoint, so a conversational reply
+        // appears while the provider is still writing it.
+        if let result = await MacControlCoordinator.shared.handleCommandCenter(text) {
+            let answer = chat.recordLocalResult(text: text, result: result)
+            if answer.role == .assistant, !answer.text.isEmpty { voice.speak(answer.text) }
+            return
+        }
+        if let answer = await chat.sendStreaming(text, source: turnSource) {
             // Speak the reply in the signed app (AVSpeechSynthesizer), so the
             // response is audible without any backend TTS dependency.
             //
-            // This is the ONLY speech call for a /command turn. The other
-            // `voice.speak` in this view (in `resolve`, below) speaks the
-            // backend's reply to an *approval* — a different response from a
-            // different endpoint that is not added by `chat.send`, so no single
-            // assistant message is ever spoken twice.
+            // This is the ONLY speech call for a turn. The other `voice.speak`
+            // in this view (in `resolve`, below) speaks the backend's reply to
+            // an *approval* — a different response from a different endpoint.
             if answer.role == .assistant, !answer.text.isEmpty {
                 voice.speak(answer.text)
             }
+        } else if chat.lastError != nil {
+            // The turn did not complete — the backend was down, recovering, or
+            // the stream broke. `inputText` was cleared before the turn, so put
+            // the person's own words back: losing a drafted message because the
+            // backend restarted underneath it is exactly the continuity failure
+            // this is meant to avoid. The error marker stays in the transcript
+            // next to it, so the text is visibly unsent rather than replayed.
+            if inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                inputText = text
+            }
+            pendingAttachment = attachment
         }
     }
 
@@ -875,6 +1029,9 @@ struct PendingAttachment {
 /// * an assistant turn with no visible text and no meta draws nothing.
 struct MessageBubble: View {
     let message: ChatMessage
+    var isLatestAssistant: Bool = false
+    var onRegenerate: (() -> Void)? = nil
+    var canRegenerate: Bool = false
 
     var body: some View {
         switch message.role {
@@ -925,21 +1082,57 @@ struct MessageBubble: View {
 
     private var assistantRow: some View {
         VStack(alignment: .leading, spacing: V.Space.s) {
-            Text(message.text.isEmpty
-                 ? "Vantage answered with no text."
-                 : message.text)
-                .font(V.Font.message)
-                .foregroundStyle(V.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // A real Markdown renderer, not `Text(message.text)`. Before this the
+            // transcript showed a model's `**bold**`, `## headings`, fenced code
+            // and tables as literal punctuation.
+            Group {
+                if message.text.isEmpty {
+                    Text("Vantage answered with no text.")
+                        .font(V.Font.message)
+                        .foregroundStyle(V.textSecondary)
+                } else {
+                    MarkdownText(source: message.text)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+
+            // A turn that is still arriving says so. Without this a streaming
+            // answer is indistinguishable from a finished one while it is being
+            // written — the text simply grows, and the person cannot tell
+            // whether the answer is complete.
+            if message.isStreaming {
+                StreamingCursor()
+            }
+
+            // What memory this answer actually used, above the metadata line so
+            // the reader sees it before the model identity.
+            if let memory = message.meta.memory {
+                MemoryContextBadge(memory: memory)
+            }
 
             HStack(spacing: V.Space.s) {
                 if !message.meta.isEmpty {
                     MessageCaption(meta: message.meta)
                 }
                 Spacer(minLength: V.Space.s)
-                CopyMessageButton(text: message.text)
+                // Regenerate re-asks the same question without appending it again.
+                // `chat.retry()` already exists for a failed turn and does exactly
+                // that (it calls `turn(lastPrompt, appendUserTurn: false)`), so this
+                // is the same path — not a second implementation. Offered only on
+                // the newest answer, because regenerating an older one would answer
+                // a question the conversation has since moved past.
+                if isLatestAssistant, canRegenerate, let onRegenerate {
+                    Button(action: onRegenerate) {
+                        Label("Regenerate", systemImage: "arrow.clockwise")
+                            .font(V.Font.caption)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(V.textSecondary)
+                    .help("Ask the same question again")
+                }
+                ResponseActionBar(text: message.text, role: .assistant)
             }
         }
         .padding(.horizontal, V.Space.m + 2)
@@ -952,7 +1145,7 @@ struct MessageBubble: View {
             RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
                 .strokeBorder(V.border, lineWidth: 1)
         )
-        .frame(maxWidth: 620, alignment: .leading)
+        .frame(maxWidth: 720, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Vantage said: \(message.text)")
@@ -1014,6 +1207,28 @@ struct MessageBubble: View {
         .frame(maxWidth: 620, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Error: \(message.text)")
+    }
+}
+
+/// A caret under an answer that is still arriving.
+///
+/// Deliberately static rather than a blinking animation: a pulsing caret is
+/// motion, and `V.motionAllowed` exists because motion is not free for everyone.
+/// A gold rule that is simply *there* says the same thing — this answer is not
+/// finished — without moving, and it is readable at a glance in a screenshot.
+struct StreamingCursor: View {
+    var body: some View {
+        HStack(spacing: V.Space.xs) {
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(V.accent)
+                .frame(width: 18, height: 2)
+            Text("still writing")
+                .font(V.Font.caption)
+                .foregroundStyle(V.textTertiary)
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("The answer is still being written")
     }
 }
 

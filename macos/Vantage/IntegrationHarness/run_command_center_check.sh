@@ -24,7 +24,8 @@ SRV=$!
 # class of failure for the renderers; do the same here.
 # The @main entry point is excluded because the driver supplies its own.
 SOURCES=$(find "$APP/Sources" -name '*.swift' ! -name 'VantageApp.swift' | sort)
-swiftc -O -o "$OUT/harness" $SOURCES "$OUT/main.swift"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftc_dependencies.sh"
+swiftc -O -o "$OUT/harness" $SOURCES "$OUT/main.swift" $SWIFTC_DEPENDENCY_FLAGS
 ( "$OUT/harness" > "$OUT/result.log" 2>&1 ) &
 H=$!
 ok=1

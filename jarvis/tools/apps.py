@@ -232,6 +232,12 @@ async def _process_observed(target: str, platform: str) -> bool:
 LAUNCH_OBSERVATION_TRIES = 6
 LAUNCH_OBSERVATION_INTERVAL_S = 0.2
 
+#: Quitting is slower than launching: the app has to tear its own state down, and some
+#: apps ask to save first. The budget is longer than the launch one for that reason, but
+#: still bounded -- past it the answer is "did not observe it", not a longer stall.
+CLOSE_OBSERVATION_TRIES = 12
+CLOSE_OBSERVATION_INTERVAL_S = 0.25
+
 
 async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
     """Launch an application, optionally aimed at a folder the user named."""
@@ -277,6 +283,13 @@ async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
                 device=ctx.device_id,
             )
 
+    # Half of "I opened it" is knowing whether it was open beforehand. Without
+    # this snapshot, `open -a` on an app that is already running still exits 0
+    # and the process table still shows it, so the reply said "is open" for a
+    # launch that changed nothing visible. Measured 2026-11-24: "open browser"
+    # answered "Google Chrome is open" while Chrome had been up for an hour.
+    was_running = folder is None and await _process_observed(target, ctx.platform)
+
     # The editor stays open, so this must not wait on it; whether the folder actually
     # opened is decided below, by reading the editor's own record.
     code, _out, err = await run_command(argv, detach=True)
@@ -297,6 +310,22 @@ async def open_app(ctx: ToolContext, app: str = "", path: str = "") -> "object":
                 break
             await asyncio.sleep(LAUNCH_OBSERVATION_INTERVAL_S)
 
+        if was_running:
+            # "open" for an app that is already open means "show it to me". The
+            # honest answer is what focus_app can prove (it reads the frontmost
+            # application back), not a claim that something was launched.
+            focus = await focus_app(ctx, app=spec.key)
+            summary = (getattr(focus, "summary", None)
+                       or f"{spec.display_name} was already running; I asked for it to come forward.")
+            return ok("open_application",
+                f"{spec.display_name} was already open. {summary}",
+                device=ctx.device_id,
+                app_key=spec.key,
+                display_name=spec.display_name,
+                already_running=True,
+                verified=bool(getattr(focus, "ok", False)),
+                risk=int(RiskLevel.LOW),
+            )
         if observed:
             return ok("open_application",
                 f"{spec.display_name} is open on your {ctx.platform} machine.",
@@ -435,9 +464,29 @@ async def close_app(ctx: ToolContext, app: str = "") -> "object":
     if code != 0:
         return fail("close_app", f"Could not quit {spec.display_name}: {err}", device=ctx.device_id)
 
+    # "osascript exited 0" means the quit was *delivered*, not that the app is gone --
+    # the same distinction `open -a` taught. Measured 2026-11-28 through the Voice
+    # Operator: "Jarvis close it" quit TextEdit for real, but the tool reported
+    # verification UNKNOWN and the reply added "but I could not verify it happened",
+    # because it never looked. Reading the process table back settles it either way.
+    for attempt in range(CLOSE_OBSERVATION_TRIES):
+        if not await _process_observed(target, ctx.platform):
+            return ok(
+                "close_app",
+                f"Quit {spec.display_name}.",
+                device=ctx.device_id,
+                app_key=spec.key,
+                verified=True,
+            )
+        if attempt < CLOSE_OBSERVATION_TRIES - 1:
+            await asyncio.sleep(CLOSE_OBSERVATION_INTERVAL_S)
+
+    # It was asked to quit and is still in the process table: usually a save sheet.
+    # Saying so is honest and actionable; claiming it closed would not be.
     return ok(
         "close_app",
-        f"Quit {spec.display_name}.",
+        f"Asked {spec.display_name} to quit, but it is still running "
+        f"(it may be waiting for you to save).",
         device=ctx.device_id,
         app_key=spec.key,
     )
@@ -824,7 +873,11 @@ SPECS = [
             #: alias because permissions, confirmations, audit rows and stored job
             #: steps all reference it -- see ToolSpec.aliases.
             aliases=("list_apps",),
-            description="List applications available to launch on this machine.",
+            description=(
+                "List the applications Vantage knows how to launch -- the catalogue, "
+                "not the processes that are running. Ask `get_app_status` for what is "
+                "actually running now."
+            ),
             risk=RiskLevel.READ,
             parameters={},
             required_parameters=[],

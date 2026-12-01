@@ -314,7 +314,8 @@ def build_router(require_auth) -> APIRouter:
                 run_id=str(body.get("run_id") or ""),
                 available_capabilities=list(body.get("available_capabilities") or []),
                 allowed_scope=list(body.get("allowed_scope") or []),
-                max_risk=body.get("max_risk"))
+                max_risk=body.get("max_risk"),
+                confirmations=core.policy.get_confirmation)
         except SkillRunError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return result

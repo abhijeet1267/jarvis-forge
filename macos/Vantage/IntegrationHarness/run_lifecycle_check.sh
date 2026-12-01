@@ -47,13 +47,16 @@ PY="${PYTHON:-python3}"
 "$PY" "$OUT/server.py" > "$SERVER_LOG" 2>&1 &
 SRV=$!
 # build
-swiftc -O -o "$OUT/harness" \
-  "$APP/Sources/Services/BackendManager.swift" \
-  "$APP/Sources/Services/BackendLifecycle.swift" \
-  "$APP/Sources/Services/OutputCapture.swift" \
-  "$APP/Sources/APIClient/APIClient.swift" \
-  "$APP/Sources/APIClient/APIModels.swift" \
-  "$OUT/main.swift"
+#
+# The source list is a GLOB, not a hand-written list. It used to name five files
+# explicitly and silently stopped compiling the moment `OutputCapture` was
+# extracted into its own file (commit f904e93) -- a one-file omission that read
+# as an integration failure. `run_anywhere_checks.sh` in this same directory
+# already globs for exactly this reason; the two now agree. `VantageApp.swift`
+# is excluded because it carries `@main`, which the driver supplies instead.
+SOURCES=$(find "$APP/Sources" -name '*.swift' ! -name 'VantageApp.swift' | sort)
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftc_dependencies.sh"
+swiftc -O -o "$OUT/harness" $(printf '%s\n' "$SOURCES") "$OUT/main.swift" $SWIFTC_DEPENDENCY_FLAGS
 # run with a guard
 ( "$OUT/harness" > "$HARN_LOG" 2>&1 ) &
 H=$!
@@ -150,13 +153,7 @@ done
 # Swift only permits top-level statements in a file named main.swift.
 cp "$DIR/lifecycle_parser_check.swift" "$OUT/parser_main.swift"
 mkdir -p "$OUT/parser_src" && cp "$OUT/parser_main.swift" "$OUT/parser_src/main.swift"
-swiftc -O -o "$OUT/parser_check" \
-  "$APP/Sources/Services/BackendLifecycle.swift" \
-  "$APP/Sources/Services/BackendManager.swift" \
-  "$APP/Sources/Services/OutputCapture.swift" \
-  "$APP/Sources/APIClient/APIClient.swift" \
-  "$APP/Sources/APIClient/APIModels.swift" \
-  "$OUT/parser_src/main.swift"
+swiftc -O -o "$OUT/parser_check" $(printf '%s\n' "$SOURCES") "$OUT/parser_src/main.swift" $SWIFTC_DEPENDENCY_FLAGS
 FIXTURE_PORT="$OURS_PORT" "$OUT/parser_check" \
   "$OUT/ours.json" "$OUT/legacy.json" "$OUT/foreign.json" "$OUT/other.json" "$OUT/free.json" \
   > "$OUT/parser.log" 2>&1 || true

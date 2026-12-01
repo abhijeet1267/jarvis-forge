@@ -97,6 +97,27 @@ _DOMAIN_WORDS: Dict[str, Tuple[str, ...]] = {
         "application", "app", "launch", "open the app", "quit the app",
         "running apps", "frontmost",
     ),
+    "system": (
+        # 32 tools carry the `system` tag -- battery, machine health, disk,
+        # processes -- and no domain named it, so every one of those requests
+        # fell back to all 185 proposable tools. The tag existed; the words
+        # that reach it did not.
+        #
+        # Deliberately disjoint from `storage`: "disk space" and "free space"
+        # already belong to it, and a word in two domains makes the sentence
+        # ambiguous, which narrows to nothing. `system` names the parts of the
+        # machine `storage` does not.
+        "battery", "battery level", "charger", "charging",
+        "machine health", "health check", "system health",
+        "process", "processes", "sluggish", "thermal", "fan",
+        "cpu", "ram", "memory usage",
+        "malware", "virus", "security check", "xprotect", "gatekeeper",
+        # "check why my Mac is slow" is one of the campaign's own example
+        # sentences and matched nothing. "slow" alone would be too generic
+        # ("slow wifi"), so it is paired with the noun it applies to.
+        "mac is slow", "mac running slow", "computer is slow",
+        "computer is running slow", "machine is slow", "mac is sluggish",
+    ),
     "desktop": (
         "screen", "desktop", "click", "typing", "type into", "hotkey",
         "screenshot",
@@ -152,6 +173,7 @@ _PRIORITY: Tuple[str, ...] = (
     "browser",
     "memory",
     "research",
+    "system",
     "desktop",
     "app",
     "home",
@@ -178,9 +200,43 @@ def detect_domains(text: str) -> List[str]:
         return []
     found = {domain for domain, matcher in _MATCHERS.items()
              if matcher.search(text)}
+    # "open Safari" is the canonical Vantage command and matched no domain: the
+    # `app` words are nouns about applications, not the verb that acts on one.
+    # The verb alone is not enough to narrow -- "open the README" names a file --
+    # so `app` is credited only when the verb is followed by a name the app
+    # registry actually knows. That keeps the rule tied to what can really be
+    # opened rather than to a second word list that can drift.
+    if _names_a_launchable_app(text):
+        found.add("app")
     if not found:
         return []
     return [domain for domain in _PRIORITY if domain in found]
+
+
+#: Verbs that act on an application rather than on a document.
+_APP_VERBS = re.compile(r"\b(?:open|launch|start|quit|close|focus|switch to)\b", re.I)
+
+def _names_a_launchable_app(text: str) -> bool:
+    """Whether the sentence asks for an action on an application it names.
+
+    Both halves are required. A verb with no known app name ("open it") says
+    nothing this can narrow on, and a known app name with no verb ("Safari is
+    slow") is a question about the app rather than a request to act on it.
+    """
+    if not _APP_VERBS.search(text):
+        return False
+    try:
+        from ..registry.apps import AppRegistry
+    except Exception:  # pragma: no cover - the registry is a static list
+        return False
+    lowered = text.lower()
+    for alias in AppRegistry()._alias_index:  # noqa: SLF001 - read-only probe
+        # A one-character alias would match almost any sentence; the registry's
+        # shortest real alias is three characters, and anything shorter is not a
+        # name a person would say.
+        if len(alias) >= 3 and re.search(r"\b" + re.escape(alias) + r"\b", lowered):
+            return True
+    return False
 
 
 def narrow_domain(text: str) -> Optional[str]:

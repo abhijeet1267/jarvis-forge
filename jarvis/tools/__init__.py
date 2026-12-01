@@ -13,6 +13,7 @@ from ..db.database import get_db
 from ..integrations import mcp_client
 from ..logging_setup import get_logger
 from ..registry.tools import ToolRegistry
+from ..coding import provider_agent
 from . import (
     agents,
     browser,
@@ -26,8 +27,10 @@ from . import (
     design,
     desktop,
     desktop_native,
+    diagnosis,
     email,
     files,
+    files_ops,
     google_tasks,
     home,
     knowledge,
@@ -36,9 +39,11 @@ from . import (
     n8n_tools,
     memory_controls,
     memory_tools,
+    mission_status,
     phone,
     persistence,
     planner,
+    project_continuation,
     research,
     robotics,
     scheduler,
@@ -61,6 +66,7 @@ def _all_specs():
         *apps.SPECS,
         *clipboard.SPECS,
         *files.SPECS,
+        *files_ops.SPECS,
         *system.SPECS,
         *storage.SPECS,
         *knowledge.SPECS,
@@ -75,8 +81,11 @@ def _all_specs():
         *scheduler.SPECS,
         *memory_controls.SPECS,
         *planner.SPECS,
+        *project_continuation.SPECS,
+        *diagnosis.SPECS,
         *research.SPECS,
         *coding.SPECS,
+        *provider_agent.SPECS,
         *laptop_center.SPECS,
         *design.SPECS,
         *vision.SPECS,
@@ -85,6 +94,7 @@ def _all_specs():
         *car.SPECS,
         *watch.SPECS,
         *self_state.SPECS,
+        *mission_status.SPECS,
         *websearch.SPECS,
         *persistence.SPECS,
         *desktop.SPECS,

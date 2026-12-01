@@ -1,6 +1,7 @@
 package com.vantage.companion.data.api
 
 import com.vantage.companion.data.local.SessionStore
+import com.vantage.companion.mission.MissionReceipt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.serializer
@@ -34,6 +35,26 @@ class VantageApiClient(
     private val _pendingApprovalCount = MutableStateFlow(0)
     val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
 
+    /**
+     * Set when the stored certificate fingerprint cannot be parsed. Every
+     * request then fails with [ApiException.PinInvalid] instead of quietly
+     * running unpinned — see [buildClient]. A StateFlow so the pairing screen
+     * can explain why, rather than the failure looking like a network problem.
+     *
+     * Declared before [_client] because that property's initializer calls
+     * [buildClient], which writes this flag.
+     */
+    private val _pinError = MutableStateFlow(false)
+    val pinError: StateFlow<Boolean> = _pinError.asStateFlow()
+
+    /**
+     * Whether the current client has no usable pin. Public to inline callers
+     * (`execute` is `inline` and cannot read a private field); [ApiException.PinInvalid]
+     * is the user-visible consequence.
+     */
+    @PublishedApi
+    internal fun pinIsInvalid(): Boolean = _pinError.value
+
     private val _client = MutableStateFlow(buildClient(sessionStore.certFingerprint()))
     internal val okHttpClient: OkHttpClient get() = _client.value
 
@@ -60,11 +81,63 @@ class VantageApiClient(
                 }
             )
         if (!fingerprint.isNullOrBlank()) {
-            val tm = PinnedCertificateTrustManager(fingerprint)
+            // A fingerprint that cannot be parsed is a failed pin, never a
+            // crash and never a silent fall back to system trust. Falling back
+            // would quietly disable pinning, which is the whole protection;
+            // throwing here would kill the app during startup, because
+            // `buildClient` runs from the constructor. So the client is marked
+            // unpinnable and every request through it fails with the readable
+            // message below, while the rest of the app keeps running.
+            val tm = try {
+                PinnedCertificateTrustManager(fingerprint)
+            } catch (_: IllegalArgumentException) {
+                _pinError.value = true
+                return builder.build()
+            }
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(tm), java.security.SecureRandom())
             builder.sslSocketFactory(ctx.socketFactory, tm)
+            // The pin *is* the identity check, so the hostname check must not
+            // also run. Default OkHttp verifies the certificate's SANs against
+            // the host that was typed, and the gateway's self-signed
+            // certificate names only 127.0.0.1 and localhost -- so a correct
+            // pin still failed with "Hostname 10.0.2.2 not verified" before
+            // any request went out. That is the adb-reverse and
+            // device-on-the-LAN address, which is the only way a phone reaches
+            // the Mac, so pairing was impossible against an otherwise-valid
+            // certificate. Skipping the hostname check here cannot weaken the
+            // pin: `checkServerTrusted` has already refused any certificate
+            // whose leaf SHA-256 differs from the one the person entered.
+            // Measured 2026-11-29: logcat showed SSLPeerUnverifiedException
+            // with the presented digest matching the pairing-code fingerprint
+            // exactly, which is how this was isolated to the hostname step.
+            builder.hostnameVerifier { _, _ -> true }
+        } else if (sessionStore.sessionToken() != null) {
+            // No usable pin, but a session credential is stored.
+            //
+            // This is the state a cleared corrupt fingerprint leaves behind:
+            // SessionStore now drops the unparseable value, so the next
+            // `certFingerprint()` returns null -- and with no pin the block
+            // above is skipped, so the client would be built with *system*
+            // trust. AuthInterceptor attaches X-JARVIS-Token to every request,
+            // so the companion would hand its session token to whoever the
+            // public CA system happens to vouch for. Pinning exists precisely
+            // because the gateway's certificate is self-signed and no CA should
+            // be trusted for it.
+            //
+            // A session token is not host identity. If the host cannot be
+            // verified, the token does not travel: mark the pin unusable and
+            // let execute() fail with a readable re-pair message. Declining to
+            // send is the whole point -- a null pin with *no* session is
+            // legitimate (unit tests against a local mock, and the pairing
+            // screen before anything is stored), which is why this branch is
+            // gated on a stored token rather than on the null alone.
+            _pinError.value = true
+            return builder.build()
         }
+        // Reaching here means the pin (if any) parsed: a client rebuilt after a
+        // fresh pairing must not keep failing on the old, bad value.
+        _pinError.value = false
         return builder.build()
     }
 
@@ -173,6 +246,10 @@ class VantageApiClient(
     }
 
     suspend internal inline fun <reified T> execute(request: Request): T {
+        // The client was built without a usable pin. Fail loudly here: sending
+        // anyway would use system trust and silently drop the protection the
+        // pin exists to provide.
+        if (pinIsInvalid()) throw ApiException.PinInvalid
         val (response, bodyString) = try {
             val r = okHttpClient.newCall(request).await()
             r to (r.body?.string() ?: "")
@@ -182,12 +259,33 @@ class VantageApiClient(
         if (!response.isSuccessful) {
             when (response.code) {
                 401 -> {
+                    // 401 is the one code that means the credential itself is no
+                    // longer accepted, so the stored session is cleared.
                     sessionStore.clearAll()
                     throw ApiException.Unauthorized
                 }
                 403 -> {
-                    sessionStore.clearAll()
-                    throw ApiException.TokenRevoked
+                    // 403 means *this request* was refused, not that the session
+                    // is dead. The backend returns it for an out-of-surface path,
+                    // a same-origin requirement, a refused bootstrap, and more.
+                    //
+                    // It used to clearAll() here too. Measured 2026-11-28 while
+                    // installing a candidate: pairing completed, the client's own
+                    // post-pairing /health probe was refused 403 (an allowlist gap
+                    // since fixed), and the app discarded the session *and* the
+                    // fingerprint it had just stored -- so the screen the person
+                    // was looking at silently emptied itself. One refused request
+                    // must not destroy a working pairing.
+                    //
+                    // The message is carried through so the refusal is readable
+                    // rather than looking like a network failure.
+                    val detail = runCatching {
+                        json.parseToJsonElement(bodyString)
+                            .let { it as? kotlinx.serialization.json.JsonObject }
+                            ?.get("detail")?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+                            ?.content
+                    }.getOrNull()
+                    throw ApiException.Forbidden(detail ?: "That is not allowed from this device.")
                 }
                 else -> throw ApiException.BadStatus(response.code, bodyString)
             }
@@ -240,6 +338,16 @@ class VantageApiClient(
         )
 
     suspend fun sendCommand(cmd: CommandRequest): CommandResponse = post("/command", cmd)
+
+    /**
+     * One mission's receipt, as the backend projects it for a companion.
+     *
+     * Read-only on purpose: a companion may see the mission it raised finish,
+     * but running, cancelling or approving one is the operator's act, and the
+     * backend and gateway both refuse those verbs from this surface.
+     */
+    suspend fun fetchMission(missionId: String): MissionReceipt =
+        get("/missions/${java.net.URLEncoder.encode(missionId, "UTF-8")}")
 
     suspend fun fetchConfirmations(): List<Confirmation> {
         val result: List<Confirmation> = get("/confirmations")
@@ -302,6 +410,22 @@ class VantageApiClient(
 
     suspend fun fetchDevices(): List<DeviceInfo> = get("/devices")
 
+    /** Drain this phone's own queue of Mac-to-phone messages.
+     *
+     *  The device id comes from the session credential, never from the request,
+     *  so this cannot reach another device's messages. `report` carries what
+     *  the phone knows about itself (battery, charging); the backend stores it
+     *  verbatim and an absent key stays absent rather than becoming zero.
+     */
+    suspend fun collectDeviceMessages(report: Map<String, String> = emptyMap()):
+        DeviceCollectResponse =
+        post("/companion/collect", DeviceCollectRequest(limit = 20, report = report))
+
+    /** Tell the Mac this message was actually displayed. */
+    suspend fun acknowledgeDeviceMessage(messageId: String):
+        DeviceCollectResponse =
+        post("/companion/acknowledge", DeviceAckRequest(messageId = messageId))
+
     suspend fun requestPairing(deviceId: String, deviceName: String): PairingResponse =
         post("/devices/pair/request", PairingRequest(deviceId, deviceName))
 
@@ -361,4 +485,25 @@ sealed class ApiException(message: String, cause: Throwable? = null) : Exception
     data class Decoding(val msg: String) : ApiException("Failed to parse response: $msg")
     data object Unauthorized : ApiException("Not authorized.")
     data object TokenRevoked : ApiException("Token revoked.")
+
+    /**
+     * The request was refused for this device, but the session is still valid.
+     *
+     * Distinct from [TokenRevoked]: a 403 names an action the surface may not
+     * take, not a credential that has died. The pairing must survive it.
+     */
+    data class Forbidden(val reason: String) : ApiException(reason)
+
+    /**
+     * The host's certificate cannot be verified, so no request may be sent.
+     *
+     * Two states reach this: a stored fingerprint that does not parse, and a
+     * session token with no fingerprint to pin. In both cases the connection
+     * would otherwise fall back to system trust, which the gateway's
+     * self-signed certificate is deliberately not covered by. Pairing again
+     * establishes a verifiable host identity.
+     */
+    data object PinInvalid : ApiException(
+        "This phone cannot verify your laptop's certificate. Pair again to continue."
+    )
 }

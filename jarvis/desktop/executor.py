@@ -74,7 +74,14 @@ def executor_path() -> Optional[Path]:
     here = Path(__file__).resolve()
     root = here.parent.parent.parent
     candidates = [
-        # The granted identity first: the bundle's own executable.
+        # A staged build that already holds a grant. The staging name is the one
+        # the build script promotes *from*, so preferring it means a corrected
+        # executor takes effect without rebuilding over the granted binary -- which
+        # the build script documents as breaking the grant. Measured on this
+        # machine: the staging binary carried accessibility=True and
+        # post_events=True of its own, and read a disposable target correctly.
+        root / "native" / "desktop_executor" / (_EXECUTABLE_NAME + ".staging"),
+        # The granted identity: the bundle's own executable.
         root / "native" / "desktop_executor" / _DEV_BUNDLE / "Contents" / "MacOS"
         / _EXECUTABLE_NAME,
         root / "native" / "desktop_executor" / _EXECUTABLE_NAME,
@@ -316,14 +323,59 @@ def focus_application(application: str = "", window: str = "") -> Dict[str, Any]
     return _run("focus", args)
 
 
+def resize_window(application: str, width: int, height: int,
+                  window: str = "") -> Dict[str, Any]:
+    """Resize one window, and report the geometry it actually ended up with.
+
+    Applications clamp to their own minimum sizes, so the result carries
+    `before`/`after` and a `matches_request` flag rather than assuming the
+    requested size is what happened.
+    """
+    args = [f"application={application}", f"width={int(width)}",
+            f"height={int(height)}"]
+    if window:
+        args.append(f"window={window}")
+    return _run("resize_window", args)
+
+
+def minimize_window(application: str, window: str = "") -> Dict[str, Any]:
+    """Minimise one window; `verified` means the flag was read back as set."""
+    args = [f"application={application}"]
+    if window:
+        args.append(f"window={window}")
+    return _run("minimize_window", args)
+
+
+def close_application(application: str, *, force: bool = False) -> Dict[str, Any]:
+    """Ask an application to quit, and wait to see whether it did.
+
+    A graceful terminate is always tried first so an application with unsaved
+    work can show its own save prompt; `force` only escalates after that wait
+    expires, and only when the caller asked for it.
+    """
+    args = [f"application={application}"]
+    if force:
+        args.append("force=true")
+    return _run("close_application", args)
+
+
 def inspect(application: str = "", *, depth: int = 6) -> Dict[str, Any]:
     return _run("inspect", [f"application={application}", f"depth={int(depth)}"],
                 timeout=DEFAULT_TIMEOUT_S * 2)
 
 
-def read_element(application: str, keyword: str, *, role: str = "") -> Dict[str, Any]:
+def read_element(application: str, keyword: str, *, role: str = "",
+                 window_id: int = 0) -> Dict[str, Any]:
+    """Read one AX element, optionally rooted at a specific window.
+
+    A mission that created a document knows its ``window_id``; passing it here
+    checks *that* document rather than whichever one is frontmost. Without it a
+    role-only lookup would answer with any open document's text area, which is
+    how a mission could appear verified against a note it never wrote.
+    """
     return _run("read_element", [f"application={application}",
-                                 f"keyword={keyword}", f"role={role}"])
+                                 f"keyword={keyword}", f"role={role}",
+                                 f"window_id={int(window_id)}"])
 
 
 def press_element(application: str, keyword: str, *, role: str = "",
@@ -346,6 +398,25 @@ def press_element(application: str, keyword: str, *, role: str = "",
         args.append("--expect-bounds=" + ",".join(str(int(v)) for v in expect_bounds))
     return _run("press_element", args)
 
+
+def set_element_value(application: str, keyword: str, value: str, *,
+                      role: str = "", window_id: int = 0) -> Dict[str, Any]:
+    """Type into a text field by naming it, instead of clicking then typing.
+
+    The executor refuses a secure field, a non-text role, and a field that says
+    it is not settable, and reads the value back after writing -- so `verified`
+    here means the field really holds the text, not that a key was posted at
+    whatever happened to be focused. It requires an application: there is
+    deliberately no "frontmost" fallback for a write.
+
+    ``window_id`` roots the lookup at one document. A mission that created a
+    window passes it, so the write lands in that window even when the same
+    application has several documents open.
+    """
+    return _run("set_element_value", [f"application={application}",
+                                      f"keyword={keyword}", f"role={role}",
+                                      f"value={value}",
+                                      f"window_id={int(window_id)}"])
 
 def verify_change(application: str, keyword: str, *, key: str, value: str,
                   role: str = "") -> Dict[str, Any]:

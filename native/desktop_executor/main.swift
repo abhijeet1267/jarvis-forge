@@ -56,11 +56,41 @@ enum Status: String {
 
 struct Emit {
     static func json(_ body: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
+        // JSON has no representation for infinity or NaN, and
+        // `JSONSerialization` does not return nil for one -- it raises
+        // `NSInvalidArgumentException`, which `try?` cannot catch, so the
+        // process died mid-read instead of reporting a failed read.
+        //
+        // Measured 2026-11-29: after cmd+k opened the app's search palette, a
+        // numeric element reported `CGFloat.infinity` for its centre, and
+        // `inspect` aborted with 'Invalid number value (infinite) in JSON
+        // write' before printing anything. A read that meets one odd element
+        // should report the rest of the tree, not crash.
+        let safe = sanitised(body)
+        guard let data = try? JSONSerialization.data(withJSONObject: safe, options: [.sortedKeys]) else {
             print("{\"status\":\"failed\",\"reason\":\"could not serialise result\"}")
             return
         }
         print(String(data: data, encoding: .utf8) ?? "{}")
+    }
+
+    /// Replace non-finite numbers with a string, so one bad element cannot
+    /// take the whole read with it. The value stays visible as "infinity"
+    /// rather than silently becoming 0, which would look like a real position.
+    static func sanitised(_ value: Any) -> Any {
+        switch value {
+        case let d as Double:
+            return d.isFinite ? d : (d.isNaN ? "nan" : (d > 0 ? "infinity" : "-infinity"))
+        case let f as CGFloat:
+            let d = Double(f)
+            return d.isFinite ? d : (d.isNaN ? "nan" : (d > 0 ? "infinity" : "-infinity"))
+        case let dict as [String: Any]:
+            return dict.mapValues(sanitised)
+        case let arr as [Any]:
+            return arr.map(sanitised)
+        default:
+            return value
+        }
     }
 
     static func out(_ status: Status, _ reason: String, _ extra: [String: Any] = [:]) -> Never {
@@ -274,17 +304,128 @@ func findElements(in root: AXUIElement, matching predicate: ([String: Any]) -> B
 /// The AX element for an element identified by (identifier, role, title).
 /// Returned with its position so a caller can decide between a semantic action
 /// and a fallback coordinate click.
-func locate(keyword: String, application: String, role: String, useTitle: Bool) -> (AXUIElement, [String: Any])? {
+/// The AX window whose CG window id matches, so a search can be rooted at one
+/// document instead of the whole application.
+///
+/// TextEdit publishes each open document as an `AXWindow`, and each of those
+/// carries the same `window_id` that `opWindows` reports from CoreGraphics. That
+/// shared number is the only identity here that is both stable enough to record
+/// and precise enough to tell two documents apart -- window *titles* are not
+/// (they are all "Untitled" until saved), and a role-only `AXTextArea` lookup
+/// matches whichever document happens to be in front.
+func axWindows(application: String) -> [AXUIElement] {
     let app = resolveApplication(application)
     let root = AXUIElementCreateApplication(app.processIdentifier)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &value) == .success,
+          let windows = value as? [AXUIElement] else { return [] }
+    return windows
+}
+
+/// The window's Core Graphics id as Accessibility reports it, or 0.
+///
+/// Kept for applications that publish it. Most do not: measured on TextEdit,
+/// `AXWindowNumber` answers `kAXErrorAttributeUnsupported` (-25205) for every
+/// window, so identity by number is never the path a mission can rely on.
+func axWindowNumber(_ window: AXUIElement) -> Int {
+    var number: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, "AXWindowNumber" as CFString, &number) == .success,
+          let number else { return 0 }
+    if let n = number as? Int { return n }
+    if let n = number as? NSNumber { return n.intValue }
+    return 0
+}
+
+func axFrame(_ window: AXUIElement) -> CGRect? {
+    var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
+          AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+          let posValue = posRef, let sizeValue = sizeRef else { return nil }
+    var pos = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(posValue as! AXValue, .cgPoint, &pos),
+          AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: pos, size: size)
+}
+
+func axWindowTitle(_ window: AXUIElement) -> String {
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
+          let t = title as? String else { return "" }
+    return t
+}
+
+/// The AX window that is the same window as the Core Graphics one `windowID`.
+///
+/// Identity is frame, not `AXWindowNumber`: the number attribute is absent on
+/// real applications (measured, TextEdit: -25205 on all ten windows), while the
+/// CG bounds and the AX position/size agree exactly -- window 5757 is
+/// (389,44,586x488) from both sides. The title is checked as well when both
+/// sides have one, because two untitled documents at the same size differ only
+/// by position and a position read at another instant could coincide.
+///
+/// This walks windows in the same order on both sides, so a frame that matches
+/// two windows is still ambiguous; the title separates those, and a surviving
+/// tie returns nil rather than picking one.
+func axWindow(matching windowID: Int, application: String) -> AXUIElement? {
+    guard let cg = readOnScreenWindows()?.first(where: { $0.windowID == windowID }) else {
+        return nil
+    }
+    let windows = axWindows(application: application)
+    var candidates: [AXUIElement] = []
+    for window in windows {
+        guard let frame = axFrame(window) else { continue }
+        let sameOrigin = abs(frame.origin.x - cg.bounds.origin.x) < 0.5
+            && abs(frame.origin.y - cg.bounds.origin.y) < 0.5
+        let sameSize = abs(frame.width - cg.bounds.width) < 0.5
+            && abs(frame.height - cg.bounds.height) < 0.5
+        if sameOrigin && sameSize { candidates.append(window) }
+    }
+    if candidates.count == 1 { return candidates[0] }
+    guard !candidates.isEmpty else { return nil }
+    let titled = candidates.filter { w in
+        let t = axWindowTitle(w)
+        return !t.isEmpty && t == cg.title
+    }
+    return titled.count == 1 ? titled[0] : nil
+}
+
+func locate(keyword: String, application: String, role: String, useTitle: Bool,
+            rootedAt windowID: Int = 0) -> (AXUIElement, [String: Any])? {
+    let app = resolveApplication(application)
+    let root: AXUIElement
+    if windowID != 0 {
+        // Same idea as read_element_in_window: a caller that knows the document
+        // it means names it, so the lookup cannot settle on a sibling window's
+        // text area. Measured with ten TextEdit documents open: a role-only
+        // write answered target_ambiguous and wrote nothing.
+        guard let win = axWindow(matching: windowID, application: application) else {
+            return nil
+        }
+        root = win
+    } else {
+        root = AXUIElementCreateApplication(app.processIdentifier)
+    }
     let needle = keyword.lowercased()
+    // An empty keyword means "the element with this role" -- there is no name
+    // to match, which before this made a role-only target impossible to reach
+    // (every field failed `contains("")` and the lookup answered
+    // target_not_found). It is only honoured when a role names what is wanted,
+    // and only when exactly one element has it, so it cannot become "whatever
+    // was found first".
+    let roleOnly = needle.isEmpty && !role.isEmpty
 
     // Match on identifier first (most stable), then label, then title. A
     // missing identifier is common; that is why the fallbacks exist and why an
     // ambiguous result is reported rather than guessed.
     func matches(_ d: [String: Any]) -> Bool {
         if !role.isEmpty, (d["role"] as? String) != role { return false }
-        let fields = ["identifier", "label", "title"].filter { key in
+        if roleOnly { return true }
+        // `value` matters: a Finder file row carries its display name there and
+        // nowhere else, so without it an icon is unreachable by name (measured:
+        // the only matches were two menu items whose *title* happened to be the
+        // same file name). A text field's value is also its text, which is what
+        // a caller naming a field by its contents means.
+        let fields = ["identifier", "label", "title", "value"].filter { key in
             useTitle || key != "title" || role.isEmpty
         }
         for key in fields {
@@ -298,6 +439,35 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     let hits = findElements(in: root, matching: matches, maxDepth: 18)
     guard let first = hits.first else { return nil }
 
+    // Prefer an EXACT name over a substring.
+    //
+    // Matching is by `contains`, which is right for "the Save button" but wrong
+    // for a one-character name: pressing "5" on a calculator matched every
+    // element whose text merely contained a 5 (measured: `target_ambiguous`,
+    // so no digit could be pressed at all). An exact hit is the least ambiguous
+    // answer available and is never a guess -- if exactly one element is named
+    // exactly "5", that is that element. Only when no exact hit exists does the
+    // substring set stand, and ambiguity within it is still reported.
+    let exact = hits.filter { hit -> Bool in
+        ["identifier", "label", "title", "value"].contains { key in
+            guard let s = hit[key] as? String, !s.isEmpty else { return false }
+            return s.lowercased() == needle
+        }
+    }
+    let exactTarget: [String: Any]? = (needle.isEmpty ? nil : (exact.count == 1 ? exact.first : nil))
+
+    /// The element the re-walk should adopt: the exact hit when there is one,
+    /// otherwise the first substring hit.
+    func selectElement(_ d: [String: Any]) -> Bool {
+        guard matches(d) else { return false }
+        guard let target = exactTarget else { return true }
+        return ["identifier", "label", "title", "value"].contains { key in
+            guard let s = d[key] as? String, !s.isEmpty else { return false }
+            return s.lowercased() == needle
+                && (s.lowercased() == (target[key] as? String ?? "").lowercased())
+        }
+    }
+
     // More than one match is a question, not a target. This used to take
     // `hits.first` silently while the comment above promised ambiguity was
     // "reported rather than guessed" -- and `target_ambiguous` was declared and
@@ -308,15 +478,18 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
     // Two hits that describe identically are not ambiguous (a SwiftUI button
     // publishes wrapper and child). Only *different* descriptions are, so the
     // comparison is on the identifying fields rather than the count.
-    if hits.count > 1 {
-        let identities = Set(hits.map { hit -> String in
+    // When one element is named exactly, the substring hits are not candidates
+    // at all: they matched a fragment of the requested name, not the name.
+    let candidates = exactTarget == nil ? hits : [exactTarget!]
+    if candidates.count > 1 {
+        let identities = Set(candidates.map { hit -> String in
             [hit["identifier"] as? String ?? "",
              hit["role"] as? String ?? "",
              hit["title"] as? String ?? "",
              hit["label"] as? String ?? ""].joined(separator: "\u{1}")
         })
         if identities.count > 1 {
-            let described = hits.prefix(8).map { hit -> String in
+            let described = candidates.prefix(8).map { hit -> String in
                 let role = hit["role"] as? String ?? "element"
                 let name = (hit["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (hit["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -325,19 +498,21 @@ func locate(keyword: String, application: String, role: String, useTitle: Bool) 
                 return "\(role) \(name)"
             }
             Emit.out(.target_ambiguous,
-                     "\(hits.count) elements match \(keyword); name one exactly, or "
+                     "\(candidates.count) elements match \(keyword); name one exactly, or "
                      + "supply a role, rather than having one chosen for you",
-                     ["matches": Array(described), "match_count": hits.count,
+                     ["matches": Array(described), "match_count": candidates.count,
                       "keyword": keyword, "role": role])
         }
     }
 
     // Re-walk to get the live element for the hit (describe() returns a copy).
+    // It must use the same precedence as above, or it would silently hand back
+    // the first substring hit and undo the exact-match choice.
     var live: AXUIElement?
     func walk(_ element: AXUIElement, depth: Int) {
         if live != nil { return }
         let d = describe(element, depth: 0, maxDepth: 0)
-        if matches(d) { live = element; return }
+        if selectElement(d) { live = element; return }
         guard depth < 18 else { return }
         var childrenValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString,
@@ -632,12 +807,20 @@ func opWindows(application: String) -> Never {
         needle.isEmpty || w.owner.lowercased().contains(needle)
     }.map { $0.json }
     let front = NSWorkspace.shared.frontmostApplication
+    // The frontmost app's own topmost layer-0 window, so a caller can name the
+    // document it is about to write into instead of resolving a role-only
+    // selector against every open document of that app. Zero when the frontmost
+    // app has no ordinary window (a menu-bar app, or a sheet still opening).
+    let frontWindowID = front.flatMap { app -> Int? in
+        all.first { $0.pid == Int(app.processIdentifier) && $0.layer == 0 }?.windowID
+    } ?? 0
     Emit.out(.verified,
              "read \(windows.count) window(s)"
              + (application.isEmpty ? " on screen" : " for \(application)"),
              ["windows": windows,
               "screen_capture": true,
               "frontmost_application": front?.localizedName ?? "",
+              "frontmost_window_id": frontWindowID,
               "note": "bounds are global points, top-left origin — the same space "
                     + "every click and move in this tool accepts."])
 }
@@ -690,6 +873,14 @@ let operationGates: [String: OpGate] = [
     "read_element":   OpGate(gate: "accessibility"),
     "press_element":  OpGate(gate: "accessibility"),
     "verify_change":  OpGate(gate: "accessibility"),
+    "set_element_value": OpGate(gate: "accessibility",
+                                note: "writes AXValue directly; posts no events and needs no focus"),
+    "resize_window":  OpGate(gate: "accessibility",
+                             note: "sets AXSize on one window and reads it back"),
+    "minimize_window": OpGate(gate: "accessibility",
+                              note: "sets AXMinimized; reads the flag back"),
+    "close_application": OpGate(gate: "none",
+                                note: "asks the app to terminate; force= asks for escalation"),
     "release_all":    OpGate(gate: "post_events"),
 ]
 
@@ -1130,6 +1321,24 @@ func opScroll(x: Double, y: Double, lines: Int, horizontal: Bool,
 /// password prompt. Refusing those costs a person one manual step and is never
 /// wrong in a way that leaks anything.
 func typingRefusal() -> String {
+    // The frontmost-application checks run FIRST and need no Accessibility read.
+    // Measured defect this fixes: on a locked screen the system-wide focused
+    // element cannot be read (AXError -25204), so an earlier version returned
+    // "" at the focus guard below and fell through the loginwindow check --
+    // `type text=... ` then posted every character at loginwindow and reported
+    // `performed_unverified / typed_into: loginwindow`, the exact opposite of
+    // what this function exists to prevent. A locked screen or an authorization
+    // prompt is knowable from the frontmost application alone, so it is
+    // answered before anything that depends on a readable focus target.
+    let front = NSWorkspace.shared.frontmostApplication
+    let frontName = (front?.localizedName ?? "").lowercased()
+    if (front?.bundleIdentifier ?? "") == "com.apple.SecurityAgent"
+        || frontName == "securityagent" || frontName == "security agent" {
+        return "macOS is showing an authorization prompt; it will not be typed into"
+    }
+    if (front?.bundleIdentifier ?? "") == "com.apple.loginwindow" {
+        return "the screen is locked or a login window is in front"
+    }
     guard AXIsProcessTrusted() else {
         // Accessibility is not granted, so the focused element cannot be named.
         // The executor already refuses typing for the same permission, so this
@@ -1149,15 +1358,6 @@ func typingRefusal() -> String {
     if (described["role"] as? String) == "AXSecureTextField" {
         return "the focused element is a secure text field, which is exactly where a "
             + "password would go; type into it yourself"
-    }
-    let front = NSWorkspace.shared.frontmostApplication
-    let frontName = (front?.localizedName ?? "").lowercased()
-    if (front?.bundleIdentifier ?? "") == "com.apple.SecurityAgent"
-        || frontName == "securityagent" || frontName == "security agent" {
-        return "macOS is showing an authorization prompt; it will not be typed into"
-    }
-    if (front?.bundleIdentifier ?? "") == "com.apple.loginwindow" {
-        return "the screen is locked or a login window is in front"
     }
     return ""
 }
@@ -1376,6 +1576,164 @@ func opFocus(application: String, windowTitle: String) -> Never {
              body)
 }
 
+/// The one window these window-level operations act on.
+///
+/// With a title, it must match exactly one window; with none, the app must have
+/// exactly one ordinary window. Ambiguity is refused rather than resolved by
+/// picking the first, because resizing or minimising the wrong document is a
+/// visible, unwanted change and the caller has no way to tell it happened.
+func singleWindow(application: String, windowTitle: String) -> AXUIElement? {
+    let app = resolveApplication(application)
+    let all = axWindows(application: application)
+    if all.isEmpty {
+        Emit.out(.target_not_found,
+                 "\(application) is running but has no accessible window")
+    }
+    if windowTitle.isEmpty {
+        guard all.count == 1 else {
+            Emit.out(.target_ambiguous,
+                     "\(application) has \(all.count) windows; name one with window= "
+                     + "so the change lands on the window you mean",
+                     ["windows": all.map { ["title": axWindowTitle($0)] }])
+        }
+        return all[0]
+    }
+    let needle = windowTitle.lowercased()
+    let matches = all.filter { axWindowTitle($0).lowercased().contains(needle) }
+    if matches.isEmpty {
+        Emit.out(.target_not_found,
+                 "no window of \(application) has a title containing \(windowTitle)",
+                 ["windows": all.map { ["title": axWindowTitle($0)] }])
+    }
+    guard matches.count == 1 else {
+        Emit.out(.target_ambiguous,
+                 "\(matches.count) windows of \(application) contain \(windowTitle); "
+                 + "refusing to pick one",
+                 ["windows": matches.map { ["title": axWindowTitle($0)] }])
+    }
+    return matches[0]
+}
+
+/// A window frame as JSON-friendly numbers.
+func frameJSON(_ rect: CGRect) -> [String: Any] {
+    ["x": Double(rect.origin.x), "y": Double(rect.origin.y),
+     "width": Double(rect.width), "height": Double(rect.height)]
+}
+
+func opResizeWindow(application: String, windowTitle: String,
+                    width: CGFloat, height: CGFloat) -> Never {
+    requireAX("resizing a window")
+    guard let window = singleWindow(application: application, windowTitle: windowTitle) else {
+        // singleWindow already emitted the refusal.
+        exit(0)
+    }
+    let before = axFrame(window)
+    var body: [String: Any] = [
+        "requested": ["width": Double(width), "height": Double(height)],
+        "before": before.map(frameJSON) ?? [:],
+    ]
+    var size = CGSize(width: width, height: height)
+    guard let sizeValue = AXValueCreate(.cgSize, &size) else {
+        Emit.out(.failed, "could not build the requested size")
+    }
+    let setResult = AXUIElementSetAttributeValue(
+        window, kAXSizeAttribute as CFString, sizeValue)
+    guard setResult == .success else {
+        Emit.out(.failed,
+                 "macOS refused to resize the window (\(setResult.rawValue))",
+                 ["ax_error": Int(setResult.rawValue), "before": before.map(frameJSON) ?? [:]])
+    }
+    usleep(120_000)
+    // Report the geometry that is actually there now, not the one requested:
+    // applications clamp to their own minimum sizes.
+    let after = axFrame(window)
+    body["after"] = after.map(frameJSON) ?? [:]
+    guard let after else {
+        Emit.out(.performed_unverified,
+                 "the size was set but the window's new geometry could not be read back",
+                 body)
+    }
+    let matched = abs(after.width - width) < 1.0 && abs(after.height - height) < 1.0
+    body["matches_request"] = matched
+    if matched {
+        Emit.out(.verified,
+                 "window is now \(Int(after.width))x\(Int(after.height))", body)
+    }
+    Emit.out(.performed_unverified,
+             "the window accepted the size but is \(Int(after.width))x\(Int(after.height))"
+             + " -- the application clamps to its own minimum", body)
+}
+
+func opMinimizeWindow(application: String, windowTitle: String) -> Never {
+    requireAX("minimising a window")
+    guard let window = singleWindow(application: application, windowTitle: windowTitle) else {
+        exit(0)
+    }
+    let flag: CFBoolean = kCFBooleanTrue
+    let setResult = AXUIElementSetAttributeValue(
+        window, kAXMinimizedAttribute as CFString, flag)
+    guard setResult == .success else {
+        Emit.out(.failed,
+                 "macOS refused to minimise the window (\(setResult.rawValue))",
+                 ["ax_error": Int(setResult.rawValue)])
+    }
+    usleep(220_000)
+    var readback: CFTypeRef?
+    let readResult = AXUIElementCopyAttributeValue(
+        window, kAXMinimizedAttribute as CFString, &readback)
+    let minimized = (readback as? Bool) ?? false
+    let body: [String: Any] = [
+        "title": axWindowTitle(window),
+        "minimized": minimized,
+        "readback_ok": readResult == .success,
+    ]
+    if readResult == .success && minimized {
+        Emit.out(.verified, "window is minimised", body)
+    }
+    Emit.out(.performed_unverified,
+             "the minimise request was accepted but the window does not report as "
+             + "minimised", body)
+}
+
+func opCloseApplication(application: String, force: Bool) -> Never {
+    let app = resolveApplication(application)
+    let name = app.localizedName ?? application
+    let pid = app.processIdentifier
+    // A graceful terminate is the default even when `force` is asked for: an
+    // application with unsaved work gets to run its own save prompt, and
+    // killing it first would silently discard the document.
+    let asked = app.terminate()
+    if !asked {
+        Emit.out(.failed, "macOS would not send a terminate request to \(name)")
+    }
+    // Wait for it to actually go, rather than reporting the request as the
+    // outcome. 4s is enough for a well-behaved application to close.
+    for _ in 0..<40 {
+        usleep(100_000)
+        // `NSRunningApplication(processIdentifier:)` returns nil once the
+        // process is gone; a live but terminated app reports isTerminated.
+        let current = NSRunningApplication(processIdentifier: pid)
+        if current == nil || current?.isTerminated == true {
+            Emit.out(.verified, "\(name) has closed", ["pid": pid, "forced": false])
+        }
+    }
+    guard force else {
+        Emit.out(.performed_unverified,
+                 "\(name) was asked to quit but is still running -- it is probably "
+                 + "showing a save prompt",
+                 ["pid": pid, "forced": false])
+    }
+    let killed = app.forceTerminate()
+    usleep(400_000)
+    let stillRunning = NSRunningApplication(processIdentifier: pid) != nil
+    let body: [String: Any] = ["pid": pid, "forced": true, "still_running": stillRunning]
+    if killed && !stillRunning {
+        Emit.out(.verified, "\(name) was force-closed", body)
+    }
+    Emit.out(.failed,
+             "\(name) is still running after a force-terminate request", body)
+}
+
 func opInspect(application: String, maxDepth: Int) -> Never {
     requireAX("inspecting the UI")
     let app = resolveApplication(application)
@@ -1396,12 +1754,40 @@ func opInspect(application: String, maxDepth: Int) -> Never {
 }
 
 /// Read one element's current state — the observation half of act-then-verify.
-func opReadElement(application: String, keyword: String, role: String) -> Never {
+func opReadElement(application: String, keyword: String, role: String,
+                   windowID: Int = 0) -> Never {
     requireAX("reading a UI element")
-    guard let (_, described) = locate(keyword: keyword, application: application,
-                                      role: role, useTitle: true) else {
+    // A window id roots the search at that one document. Without it the walk
+    // starts at the application and a role-only lookup returns whichever
+    // document is frontmost -- which is how a mission could "verify" a note it
+    // never wrote, if another window happened to hold the same text.
+    let described: [String: Any]?
+    if windowID != 0 {
+        guard let win = axWindow(matching: windowID, application: application) else {
+            Emit.out(.target_not_found,
+                     "window \(windowID) is no longer open in \(application)")
+        }
+        let matches: ([String: Any]) -> Bool = { d in
+            if !role.isEmpty, (d["role"] as? String) != role { return false }
+            return true
+        }
+        let hits = findElements(in: win, matching: matches, maxDepth: 18)
+        if hits.count > 1 {
+            Emit.out(.target_ambiguous,
+                     "\(hits.count) \(role.isEmpty ? "elements" : role) in that window")
+        }
+        described = hits.first
+    } else {
+        guard let (_, d) = locate(keyword: keyword, application: application,
+                                  role: role, useTitle: true) else {
+            Emit.out(.target_not_found,
+                     "no \(role.isEmpty ? "element" : role) in \(application.isEmpty ? "the front application" : application) matches \(keyword)")
+        }
+        described = d
+    }
+    guard let described else {
         Emit.out(.target_not_found,
-                 "no \(role.isEmpty ? "element" : role) in \(application.isEmpty ? "the front application" : application) matches \(keyword)")
+                 "no \(role.isEmpty ? "element" : role) in window \(windowID) of \(application)")
     }
     Emit.out(.verified, "found one matching element", ["element": described])
 }
@@ -1525,6 +1911,21 @@ func opScrollElement(application: String, direction: String, amount: Double,
               "before": before, "after": after])
 }
 
+/// Whether an AXPress on this element plausibly did something, judged only from
+/// the element's own advertised actions.
+///
+/// An element whose action list includes AXOpen (a Finder file row, a list item
+/// that opens a document) is expected to open something when pressed; a plain
+/// button that offers only AXPress is expected to have acted already. This is
+/// deliberately conservative: it never claims success, it only decides whether
+/// trying the element's open/confirm action as well is warranted.
+func elementOpenedSomething(_ described: [String: Any]) -> Bool {
+    let advertised = (described["actions"] as? [String]) ?? []
+    // An AXOpen-capable element that still advertises AXConfirm/AXOpen after a
+    // press has done nothing: those are the actions that perform the open.
+    return !advertised.contains("AXOpen") && !advertised.contains("AXConfirm")
+}
+
 func opPressElement(application: String, keyword: String, role: String,
                     expectation: TargetExpectation = TargetExpectation()) -> Never {
     requireAX("pressing a UI element")
@@ -1552,15 +1953,38 @@ func opPressElement(application: String, keyword: String, role: String,
     // cannot miss by a pixel.
     let pressError = AXUIElementPerformAction(element, kAXPressAction as CFString)
     usleep(120_000)
+
+    // AXPress is not universal. A Finder file row publishes AXOpen and
+    // AXConfirm instead, and accepts an AXPress that opens nothing -- measured:
+    // `ax_error: 0`, no document opened, so the caller was told "accepted" about
+    // an action with no effect. Before reporting, if AXPress neither errored nor
+    // appeared to do anything, try the element's own open/confirm action. Which
+    // one is decided by what the element advertises, never guessed.
+    var pressAction = "AXPress"
+    var effectiveError = pressError
+    if pressError == .success, !elementOpenedSomething(described) {
+        var namesValue: CFArray?
+        AXUIElementCopyActionNames(element, &namesValue)
+        let advertised = (namesValue as? [String]) ?? []
+        for candidate in ["AXOpen", "AXConfirm"] where advertised.contains(candidate) {
+            let err = AXUIElementPerformAction(element, candidate as CFString)
+            if err == .success {
+                pressAction = candidate
+                effectiveError = .success
+                break
+            }
+        }
+    }
     var body: [String: Any] = [
         "element": described,
         "application": app.localizedName ?? application,
-        "ax_error": Int(pressError.rawValue),
+        "ax_error": Int(effectiveError.rawValue),
+        "press_action": pressAction,
     ]
     if !expectation.isEmpty { body["target_check"] = targetCheck }
-    if pressError == .success {
+    if effectiveError == .success {
         Emit.out(.performed_unverified,
-                 "AXPress was accepted by \(app.localizedName ?? application) on the \(described["role"] ?? "element"); the resulting state must be read separately",
+                 "\(pressAction) was accepted by \(app.localizedName ?? application) on the \(described["role"] ?? "element"); the resulting state must be read separately",
                  body)
     }
     Emit.out(.failed,
@@ -1594,6 +2018,149 @@ func opVerifyChange(application: String, keyword: String, role: String,
              body)
 }
 
+/// The roles whose `AXValue` this operation is allowed to write.
+///
+/// A text set is only meaningful on a field that holds text. Widening this to
+/// "any element with a settable value" would let a call flip a checkbox or a
+/// slider by passing the wrong keyword, so the set of roles is stated rather
+/// than inferred. `AXSecureTextField` is deliberately absent: macOS never
+/// publishes a secure field's value and writing it is exactly the leak this
+/// tool must never perform.
+let settableTextRoles: Set<String> = ["AXTextField", "AXTextArea"]
+
+/// Set an Accessibility element's value directly, WITHOUT focus or keyboard events.
+///
+/// This is the supported answer to "type into a window that is not frontmost".
+/// The keyboard path (`type`) posts events at whatever macOS has focused, and
+/// macOS will not let a background process hold focus: measured repeatedly, a
+/// `type ... expect_app=vantage-probe` returned `target_stale` because Safari
+/// reclaimed focus between `focus` and `type`. That guard is correct and stays.
+///
+/// `AXUIElementSetAttributeValue(element, kAXValueAttribute, text)` states the
+/// value the element should hold; it does not ask anything to be frontmost and
+/// posts no events. Because it is a write, it is only a success if the element
+/// reads the value back. That readback -- not the return of the setter -- is
+/// what makes this `verified`.
+///
+/// Identity is the same as the other element operations: a required
+/// `application=` names the target (this operation never falls back to the
+/// frontmost application), and `keyword`/`role` resolve one element inside it
+/// through `locate`. An ambiguous keyword is refused by `locate`, never guessed.
+func opSetElementValue(application: String, keyword: String, role: String,
+                       value: String, valueProvided: Bool,
+                       windowID: Int = 0) -> Never {
+    requireAX("setting an element's value")
+
+    // No frontmost fallback: the whole point is a target the caller named. An
+    // omitted selector here would silently bind to whatever app happens to be in
+    // front -- the exact behaviour the v28.3 selector guard exists to forbid.
+    guard !application.isEmpty else {
+        Emit.out(.blocked,
+                 "set_element_value names its target only with application=; it does not "
+                 + "write into the frontmost application when no target is named. "
+                 + "Nothing was written.",
+                 ["operation": "set_element_value", "guard": "application_required"])
+    }
+    guard valueProvided else {
+        Emit.out(.blocked,
+                 "set_element_value needs value= (an empty value clears the field); "
+                 + "nothing was written.",
+                 ["operation": "set_element_value", "guard": "value_required"])
+    }
+
+    let app = resolveApplication(application)
+    let appName = app.localizedName ?? application
+
+    guard let (element, described) = locate(keyword: keyword, application: application,
+                                            role: role, useTitle: true,
+                                            rootedAt: windowID) else {
+        Emit.out(.target_not_found,
+                 "no element matching \(keyword) was found in "
+                 + "\(windowID != 0 ? "window \(windowID) of " : "")\(appName), "
+                 + "so nothing was written",
+                 ["application": appName, "role": role, "keyword": keyword,
+                  "window_id": windowID])
+    }
+
+    let actualRole = (described["role"] as? String) ?? ""
+    // Refuse anything that is not a settable text element BEFORE attempting the
+    // write, so a wrong keyword is reported as the refusal it is rather than as
+    // an AX error that says less.
+    guard settableTextRoles.contains(actualRole) else {
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) is a \(actualRole.isEmpty ? "(unknown role)" : actualRole), "
+                 + "not a settable text field (\(settableTextRoles.sorted().joined(separator: " or "))); "
+                 + "nothing was written.",
+                 ["application": appName, "element": described, "refused_role": actualRole])
+    }
+    if actualRole == "AXSecureTextField" {
+        // Unreachable given the set above, but kept so the reason is explicit if
+        // the allow-list is ever widened by mistake.
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) is a secure text field; its value is never "
+                 + "written by this tool.",
+                 ["application": appName, "guard": "secure_field"])
+    }
+
+    // Ask AX whether the value is actually settable. A disabled or read-only
+    // field can still publish a role and a value, so this is the honest check.
+    var settable = DarwinBoolean(false)
+    let settableError = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString,
+                                                       &settable)
+    if settableError != .success || !settable.boolValue {
+        Emit.out(.blocked,
+                 "\(keyword) in \(appName) does not allow its value to be set "
+                 + "(AXError \(settableError.rawValue), settable=\(settable.boolValue)); "
+                 + "nothing was written.",
+                 ["application": appName, "element": described,
+                  "ax_error": Int(settableError.rawValue),
+                  "settable": settable.boolValue])
+    }
+
+    let setError = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString,
+                                                value as CFTypeRef)
+    usleep(120_000)
+
+    // Read the value back from the element itself. The setter's return cannot be
+    // trusted as an outcome: an application may accept the call and discard it,
+    // so only the element's reported value is evidence.
+    var readBackRef: CFTypeRef?
+    let readBackError = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString,
+                                                      &readBackRef)
+    let readBack = (readBackRef as? String) ?? ""
+    let body: [String: Any] = [
+        "application": appName,
+        "element": described,
+        "requested": value,
+        "set_ax_error": Int(setError.rawValue),
+        "readback": readBack,
+        "readback_ax_error": Int(readBackError.rawValue),
+    ]
+
+    guard setError == .success else {
+        Emit.out(.failed,
+                 "\(appName) refused to set the value of \(keyword) (AXError \(setError.rawValue)); "
+                 + "readback holds \(readBack.isEmpty ? "(empty)" : readBack)",
+                 body)
+    }
+    guard readBackError == .success else {
+        Emit.out(.failed,
+                 "the value of \(keyword) was set but could not be read back (AXError "
+                 + "\(readBackError.rawValue)); a write that cannot be confirmed is not reported "
+                 + "as a success",
+                 body)
+    }
+    guard readBack == value else {
+        Emit.out(.failed,
+                 "\(keyword) in \(appName) was asked to hold \(value.debugDescription) but reads "
+                 + "back \(readBack.debugDescription); the write did not take",
+                 body)
+    }
+    Emit.out(.verified,
+             "\(keyword) in \(appName) now holds \(readBack.debugDescription), read back from the element",
+             body)
+}
+
 // ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
@@ -1602,7 +2169,8 @@ func failUsage(_ message: String) -> Never {
     Emit.out(.blocked, message, [
         "operations": ["permissions", "capabilities", "request_access", "identity", "windows",
                        "move", "click", "drag", "scroll", "type", "key", "focus", "inspect",
-                       "read_element", "press_element", "verify_change", "release_all"],
+                       "read_element", "press_element", "verify_change",
+                       "set_element_value", "release_all"],
         "usage": "vantage-desktop <operation> key=value ... [--cancel-file <path>] "
                + "[--expect-window-id <int>] [--expect-pid <int>] [--expect-bounds <x,y,w,h>]",
     ])
@@ -1708,6 +2276,78 @@ func list(_ key: String) -> [String] {
     str(key).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 }
 
+// ---------------------------------------------------------------------------
+// Selector strictness — an unrecognised target must never become "the frontmost"
+// ---------------------------------------------------------------------------
+//
+// Measured defect this closes: `inspect pid=<probe-pid>` was accepted, the `pid`
+// key was silently ignored, `resolveApplication("")` then returned
+// `NSWorkspace.frontmostApplication`, and the caller was told `status: verified`
+// about Safari's window — a window the call never named. An unrecognised
+// selector is not a request for the frontmost application; it is a request this
+// tool cannot honour, and the only honest answer is to refuse it.
+//
+// A *key that is absent* may still mean "frontmost": naming no target at all is a
+// legitimate default, and `application=` keeps working exactly as before. A key
+// that is *present but unread* is refused, because the caller tried to name a
+// target and must not be handed a different one instead.
+//
+// `--expect-*` and `--cancel-file` are stripped from argv before `params` exists,
+// so they never appear here; this only governs the `key=value` pairs an
+// operation reads.
+
+/// Every `key=value` name an operation actually consumes.
+///
+/// A key listed for one operation can be unconsumed for another: `window=` is
+/// real for `focus`, but `inspect window=` is a target this tool does not
+/// understand and must refuse rather than ignore.
+let consumedKeysByOp: [String: Set<String>] = [
+    "permissions":    [],
+    "self_check":     [],
+    "capabilities":   [],
+    "identity":       [],
+    "request_access": [],
+    "release_all":    [],
+    "windows":        ["application"],
+    "move":           ["x", "y", "smooth", "duration_ms"],
+    "click":          ["x", "y", "button", "count"],
+    "drag":           ["from_x", "from_y", "to_x", "to_y", "duration_ms"],
+    "scroll":         ["x", "y", "lines", "horizontal"],
+    "scroll_element": ["application", "direction", "amount"],
+    "type":           ["text", "expect_app"],
+    "key":            ["key", "modifiers", "expect_app"],
+    "focus":          ["application", "window"],
+    "inspect":        ["application", "depth"],
+    "read_element":   ["application", "keyword", "role", "window_id"],
+    "press_element":  ["application", "keyword", "role"],
+    "verify_change":  ["application", "keyword", "role", "key", "value"],
+    "set_element_value": ["application", "keyword", "role", "value", "window_id"],
+    "resize_window":  ["application", "window", "width", "height"],
+    "minimize_window": ["application", "window"],
+    "close_application": ["application", "force"],
+]
+
+/// Refuse any argument the operation does not consume, before it runs.
+///
+/// Runs before `requireAX` and before any target is resolved, so a malformed
+/// request is refused for what it is — a request this tool cannot honour —
+/// rather than being answered about whichever window happens to be in front.
+func rejectUnconsumedKeys(_ op: String) {
+    guard let consumed = consumedKeysByOp[op] else { return }  // unknown op: the switch refuses it
+    let unknown = params.keys.filter { !consumed.contains($0) }.sorted()
+    guard !unknown.isEmpty else { return }
+    let named = unknown.map { "\($0)=\(params[$0] ?? "")" }.joined(separator: ", ")
+    let help = consumed.contains("application")
+        ? "This operation names its target only with application=, and does not fall "
+        + "back to the frontmost application when it is given a selector it cannot use; "
+        + "nothing was read or performed."
+        : "These keys are not parameters of \(op); nothing was read or performed."
+    Emit.out(.blocked, "\(op) does not understand \(named). \(help)",
+             ["operation": op, "unconsumed": unknown,
+              "accepted": Array(consumed).sorted()])
+}
+rejectUnconsumedKeys(op)
+
 switch op {
 case "permissions":   opPermissions()
 case "self_check":
@@ -1764,7 +2404,14 @@ case "focus":
 case "inspect":
     opInspect(application: str("application"), maxDepth: int("depth", 6))
 case "read_element":
-    opReadElement(application: str("application"), keyword: str("keyword"), role: str("role"))
+    opReadElement(application: str("application"), keyword: str("keyword"),
+                  role: str("role"), windowID: int("window_id", 0))
+case "read_element_in_window":
+    guard int("window_id", 0) != 0 else {
+        failUsage("read_element_in_window needs window_id=")
+    }
+    opReadElement(application: str("application"), keyword: str("keyword"),
+                  role: str("role"), windowID: int("window_id", 0))
 case "press_element":
     opPressElement(application: str("application"), keyword: str("keyword"),
                    role: str("role"), expectation: expectation)
@@ -1772,6 +2419,27 @@ case "verify_change":
     guard !str("key").isEmpty else { failUsage("verify_change needs key= and value=") }
     opVerifyChange(application: str("application"), keyword: str("keyword"),
                    role: str("role"), expectedKey: str("key"), expectedValue: str("value"))
+case "set_element_value":
+    // value= is required, but an EMPTY value= (to clear a field) is meaningful,
+    // so presence is checked against `params` rather than against the empty
+    // fallback `str("value")` would return for an absent key.
+    opSetElementValue(application: str("application"), keyword: str("keyword"),
+                      role: str("role"), value: str("value"),
+                      valueProvided: params["value"] != nil,
+                      windowID: int("window_id", 0))
+case "resize_window":
+    guard int("width", 0) > 0, int("height", 0) > 0 else {
+        failUsage("resize_window needs width= and height= (both positive)")
+    }
+    opResizeWindow(application: str("application"),
+                   windowTitle: str("window"),
+                   width: CGFloat(int("width", 0)),
+                   height: CGFloat(int("height", 0)))
+case "minimize_window":
+    opMinimizeWindow(application: str("application"),
+                     windowTitle: str("window"))
+case "close_application":
+    opCloseApplication(application: str("application"), force: str("force") == "true")
 case "release_all":
     opReleaseAll()
 default:

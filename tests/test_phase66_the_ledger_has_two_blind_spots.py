@@ -93,7 +93,7 @@ def _tamper_newest(db_path: Path) -> str:
     """Edit the LAST record, which is the one a bounded ASC walk never reaches."""
     con = sqlite3.connect(str(db_path))
     con.row_factory = sqlite3.Row
-    last = con.execute("SELECT log_id, result FROM action_logs ORDER BY created_at DESC, rowid DESC"
+    last = con.execute("SELECT log_id, result FROM action_logs ORDER BY rowid DESC"
                        " LIMIT 1").fetchone()
     con.execute("UPDATE action_logs SET result = 'success__edited' WHERE log_id = ?",
                 (last["log_id"],))

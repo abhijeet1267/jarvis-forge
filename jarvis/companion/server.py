@@ -91,6 +91,23 @@ class CompanionServer:
     def port(self) -> int:
         return self._s().companion_port
 
+    def _port_in_use(self) -> bool:
+        """Whether something already listens on the gateway port.
+
+        Probed on the loopback address the gateway itself binds; a foreign
+        listener there (another Mac's backend, a leaked test child) is enough
+        to make the spawn fail, so the check is deliberately conservative.
+        """
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", self.port))
+            return False
+        except OSError:
+            return True
+        finally:
+            probe.close()
+
     def start(self) -> GatewayStatus:
         """Start the gateway if LAN mode is on and it is not already running.
 
@@ -98,10 +115,24 @@ class CompanionServer:
         in ``status.detail`` so the caller can surface it instead of pretending.
         """
         s = self._s()
-        if not s.lan_mode:
-            return GatewayStatus(False, self.port, "LAN mode is off")
+        # The gateway runs whether or not LAN mode is on. LAN mode decides only
+        # how *widely* it binds. This is what lets an emulator or a USB device
+        # pair over a loopback transport (adb reverse) without the Mac opening
+        # its backend -- or this gateway -- to the local network. Before this,
+        # "LAN mode off" meant "no companion at all", so the only way to pair a
+        # phone was to widen the binding to 0.0.0.0.
         if self._alive():
             return self.status()
+
+        # A port held by another process is the one failure a retry can only
+        # repeat. Report it at once, with the real bind reason, instead of
+        # spawning a child that dies on bind and waiting out the full startup
+        # window for a "no healthy response" that hides why.
+        if self._port_in_use():
+            self._last_error = (f"port {self.port} is already in use by another "
+                                "process; the gateway was not started")
+            log.error("companion gateway not started: %s", self._last_error)
+            return GatewayStatus(False, self.port, self._last_error)
 
         try:
             cert_fp = ensure(s)
@@ -119,7 +150,12 @@ class CompanionServer:
         cmd = [
             sys.executable, "-m", "uvicorn",
             "jarvis.companion.gateway:build_companion_app", "--factory",
-            "--host", "0.0.0.0",
+            # Loopback unless the owner explicitly turned LAN mode on. A
+            # loopback bind is reachable from the Android emulator through
+            # `adb reverse tcp:<port> tcp:<port>`, and from a USB device the
+            # same way, because both make the port appear on the device's own
+            # 127.0.0.1 -- so no network exposure is needed to pair.
+            "--host", ("0.0.0.0" if s.lan_mode else "127.0.0.1"),
             "--port", str(self.port),
             "--ssl-keyfile", str(key),
             "--ssl-certfile", str(cert),

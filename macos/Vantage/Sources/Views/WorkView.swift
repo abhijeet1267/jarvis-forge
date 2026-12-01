@@ -99,7 +99,7 @@ struct WorkView: View {
                 TextField("/Users/me/code/project", text: $newPath)
                     .textFieldStyle(.roundedBorder)
                 Button("Open") { Task { await openWorkspace() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(newPath.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Text("A workspace is a folder Vantage may inspect and test, nothing more.")
@@ -153,7 +153,7 @@ struct WorkView: View {
                 TextField("What should the agent do?", text: $codingGoal)
                     .textFieldStyle(.roundedBorder)
                 Button("Start") { Task { await startCoding() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(coding?.available != true || codingBusy
                               || codingGoal.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -405,9 +405,16 @@ struct WorkView: View {
 
     private func runCommand(_ text: String) async {
         do {
-            _ = try await api.post("/command",
-                                   body: APIModels.CommandRequest(text: text),
-                                   as: APIModels.CommandResponse.self)
+            // The selected project travels with the command, as it does for
+            // voice and chat. A command issued from this screen is the same
+            // request as any other, and a mission it creates should belong to
+            // the project the person has chosen rather than to none.
+            _ = try await api.post(
+                "/command",
+                body: APIModels.CommandRequest(
+                    text: text,
+                    workspaceId: AppNavigation.shared.selectedProjectID),
+                as: APIModels.CommandResponse.self)
         } catch { errorMessage = error.localizedDescription }
     }
 }

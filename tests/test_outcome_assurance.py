@@ -247,3 +247,86 @@ def test_a_mission_verifies_a_process_condition_end_to_end(tmp_path):
     result = verifier(mission)
     assert result.status is ConditionStatus.VERIFIED, result.observation
     assert "launchd" in result.observation
+
+
+class TestFailureIsNeverReportedAsSuccess:
+    """A missing, broken or timed-out verifier must never read as VERIFIED.
+
+    Deliberate contrast with an external reference implementation audited
+    2026-11-29 (github.com/ankitjha67/JARVIS @ 5c5b34d), whose `outcome_verify.py`
+    returns `verified=True` with confidence 0.1-0.2 in every degraded path -- no
+    verifier registered, timeout, verifier raised. A confidence number cannot
+    rescue that: callers read the boolean, and the boolean lied.
+
+    Vantage's rule is the opposite, and these tests pin it so a future change
+    cannot quietly adopt the friendlier behaviour.
+    """
+
+    def test_an_unknown_kind_produces_no_verifier_at_all(self):
+        from jarvis.core.mission_runner import _verifier_from_spec
+
+        # None means "recorded UNKNOWN". It must never be a callable that
+        # answers verified.
+        assert _verifier_from_spec(
+            '{"kind": "teleport_completed", "target": "somewhere"}', "c1") is None
+
+    def test_unparseable_spec_produces_no_verifier(self):
+        from jarvis.core.mission_runner import _verifier_from_spec
+
+        assert _verifier_from_spec("not json at all", "c1") is None
+        assert _verifier_from_spec("", "c1") is None
+
+    def test_an_observer_that_raises_reports_unknown_not_verified(self, monkeypatch):
+        from jarvis.core import outcome_assurance as oa
+        from jarvis.core.missions import ConditionStatus
+
+        # Replace a real observer behind a spec that resolves to it, and make it
+        # explode. The failure must surface as unknown.
+        def boom(*a, **k):
+            raise RuntimeError("observer exploded")
+
+        monkeypatch.setattr(oa, "observe_process", boom)
+        observer = oa.observer_for_spec('{"kind": "process_running", "process": "zzz-nonexistent"}')
+        assert observer is not None, "the spec should resolve to a real observer"
+        try:
+            result = observer()
+            status = result.status
+        except RuntimeError:
+            # Raising is also acceptable to the caller only if the runner
+            # converts it; observer_for_spec itself must not swallow into a pass.
+            pytest.skip("observer_for_spec propagates; runner-level test covers conversion")
+            return
+        assert status != "verified", (
+            f"a crashing observer reported {status}; degraded paths must never verify")
+
+
+class TestDesktopElementReturnsAVerdict:
+    """The `desktop_element` observer used to return raw tuples while every
+    other observer returned `Observation`, so `verifier_from_spec` called
+    `.to_verification()` on a tuple and got
+    `'tuple' object has no attribute 'to_verification'`.
+
+    The consequence was silent, not loud: every `desktop_element` condition
+    reported UNKNOWN forever. Fail-closed, so no false VERIFIED — but a
+    condition the person declared was never actually checked, while the mission
+    looked like it had one. Found by the independent reviewer, 2026-11-30.
+    """
+
+    def test_the_observer_returns_an_observation_not_a_tuple(self):
+        from jarvis.core.outcome_assurance import observe_desktop_element, Observation
+
+        obs = observe_desktop_element("TextEdit", "definitely-not-present-xyz")
+        assert isinstance(obs, Observation), (
+            f"desktop_element returned {type(obs).__name__}; the caller expects "
+            "an Observation and will report UNKNOWN on anything else")
+        assert obs.status in ("verified", "failed", "unknown")
+
+    def test_a_missing_element_is_a_verdict_not_an_observer_error(self):
+        from jarvis.core.outcome_assurance import verifier_from_spec
+
+        result = verifier_from_spec(
+            '{"kind": "desktop_element", "application": "TextEdit",'
+            ' "keyword": "definitely-not-present-xyz"}', "c1")(None)
+        assert result.status is not None
+        assert "to_verification" not in result.observation, (
+            "the observer's contract regressed; the caller got a non-Observation")

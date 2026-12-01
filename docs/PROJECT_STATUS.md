@@ -5283,3 +5283,4649 @@ resolver's measured output, not observed on screen.
 laptop". All five `coding_agent.CLI_LOCATIONS` were checked; `claude` is absent
 from every one, so the message is accurate. It is *stale*, not wrong, and there
 is no dismiss path for a resolved attention item.
+
+## 2026-11-23 — Research screen: the three operations that had a tool but no route
+
+The Research screen could list, add and forget a paper, and nothing else. Three
+research operations existed only as registered **tools** (`extract_paper_methods`,
+`extract_paper_limitations`, `link_paper_to_project`): the planner reached them
+by natural language while the native UI had no route to call. That is an
+integration-boundary gap, not a missing backend.
+
+Now added, with the honest-empty case handled explicitly:
+
+| Route | Result |
+| --- | --- |
+| `POST /papers/{id}/extract-methods` | the stored abstract's own method sentences |
+| `POST /papers/{id}/extract-limitations` | its caveat/assumption sentences |
+| `POST /papers/{id}/project` | link to an existing project (unknown → 400, row untouched) |
+| `GET /research/notes?paper_id=` | per-paper note filter the detail pane reads |
+
+An empty extraction is ambiguous between "nothing matched" and "no abstract
+stored", so both routes return `abstract_stored` and a `message`; the screen
+prints the backend's sentence rather than rendering an empty list as a finding.
+
+Measured: `tests/test_v291_research_routes.py` **14 passed**; with
+`test_research.py` and the route guards **94 passed**, order-independent both
+ways; `swift build --package-path macos/Vantage` **exit 0**; live probe against
+an isolated backend on `127.0.0.1:18931` (disposable home) **13/13** HTTP checks.
+The native pane itself was not driven in a GUI session — route contract and
+compile verified, button-by-button behaviour not. Production (`8765` PID 27854,
+`/Applications/Vantage.app`, `~/.jarvis-forge`) untouched.
+
+---
+
+## Lumina — response presentation and memory recall (2026-11-26)
+
+Branch `feat/v28`. Three defects found by running the real pipeline, not by
+reading it.
+
+**The transcript could not render Markdown.** Every assistant message was drawn
+with `Text(message.text)`, so `**bold**`, `## headings`, fenced code and pipe
+tables appeared as literal punctuation. Fixed with `apple/swift-markdown`
+(pinned in `Package.swift`) and a native renderer: headings, paragraphs,
+emphasis, nested and ordered lists, GFM task lists (state read from
+`ListItem.checkbox` — the extension strips `[x]` from the text), tables with
+source-driven alignment, and light syntax-highlighted code blocks with copy and
+collapse. Links are limited to http/https/mailto; raw HTML is shown, never
+interpreted; remote images are not fetched. `974561e`.
+
+**The reply handler destroyed the Markdown anyway.** `" ".join(answer.split())[:600]`
+flattened every answer onto one line and truncated it at 600 characters.
+Measured before the fix: a real gpt-oss-120b answer stored with 16 table pipes
+and **0 newlines**. After: 12 newlines, intact table and fence, and the stored
+conversation reloads with code indentation intact. `038612b`, tested in
+`tests/test_response_markdown_preservation.py`.
+
+**Reasoning models were reported as empty.** A 200 with `content: ""` and
+`reasoning: "…"` became "provider returned an empty answer". Both
+`reasoning`/`reasoning_content` are now read, but only when `content` is empty,
+and the reply is flagged `reasoning_only`. Whitespace-only content also falls
+through now. `5669d82`.
+
+Also: the conversational system prompt was five inline lines that said nothing
+about structure. It is now `jarvis/core/response_policy.py`, versioned, with four
+depth modes that produce genuinely different text, concatenated *before* recalled
+memory so a stored sentence cannot rewrite the rules. `3b7ad9f`. And a live
+recall no longer prints `(semantic search was unavailable: HTTP Error 400)` into
+the chat answer — the disclosure moved to `degraded_note` in the result. `3b7ad9f`.
+
+### Memory recall, verified with real inference
+
+Stored "my Project Aurora uses the Zephyr-47 ranking algorithm" via `/command`,
+then asked from a **different conversation**; the real model
+(`openai_compatible:groq/openai/gpt-oss-120b`) answered correctly from the
+durable record `MEM-49504224d108`.
+
+### Environment limits, not code defects
+
+- **Semantic retrieval is unavailable.** The configured gateway
+  (`127.0.0.1:20128`) answers embeddings with `400 No credentials for provider:
+  openai`, so hybrid search degrades to keyword-only. Chat inference on the same
+  gateway works (HTTP 200).
+- **XCTest cannot run here** (CommandLineTools only, no XCTest framework). Swift
+  tests are written; the equivalent checks were run as standalone harnesses —
+  20/20 Markdown parsing, 10/10 highlighter character-preservation, 22/22
+  navigation, 9/9 conversation restore.
+- **The screen was locked** during this session, so no visual acceptance was
+  possible. Back/Forward was verified through the menu's AX enabled state and a
+  temporary in-process trace.
+
+### Still open
+
+Memory consolidation, the `49/50 records with no category` observation, the
+Command Centre context inspector, model selector with capability metadata, and
+final packaging were not done in this pass.
+
+### Full-suite result, and which failures are pre-existing
+
+Run on 2026-11-26 after the Lumina commits:
+
+**5,719 passed, 21 failed, 44 skipped** (549 s, exit 0).
+
+Two failures were caused by this work and are now fixed (`a48307e`): adding
+`apple/swift-markdown` broke the six integration harnesses that compile
+`Sources/` by hand with `swiftc`, with `error: no such module 'Markdown'`. One
+shared `IntegrationHarness/swiftc_dependencies.sh` supplies the module, object
+and header paths; `test_r96_macos_integration_harness.py` now passes 9/9.
+
+The other failures were checked against a worktree of `919fd47` (the commit
+before any Lumina change) and **reproduce identically there**, so they are
+pre-existing and not regressions:
+
+- `test_phase39`, `test_phase49`, `test_phase51`, `test_phase52` — planner
+  routing (project continuation, app-name routing, process reporting, tool
+  reachability)
+- `test_phase53`, `test_phase55` — "show the current application" routing
+- `test_phase57` — "enable host persistence" ambiguity
+- `test_r108` (2), `test_r109` — documentation counts that no longer match the
+  tree
+- `test_r99` — document-open routing
+
+`test_r22_shared_conversation::test_registering_a_session_keeps_the_first_title`
+passes in isolation (25/25 in its file) and failed only in the full run, so it is
+order-dependent test pollution rather than a code defect.
+
+## Verification of the Lumina changes (2026-11-26, re-run)
+
+Every item below was executed against the current tree, not inferred.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Swift build (all UI changes) | `swift build --package-path macos/Vantage` | **PASS** — Build complete |
+| Swift integration harness | `pytest tests/test_r96_macos_integration_harness.py` | **PASS** — 9 passed (291 s) |
+| Markdown parsing vs a real model-shaped answer | standalone harness over swift-markdown | **PASS** — 11/11 |
+| Highlighter character preservation | standalone harness over shipped source | **PASS** — 10/10 |
+| Targeted backend suites (11 files) | `pytest` on the files this work touched | **PASS** — 131 passed, 1 skipped |
+| Env example coverage | `pytest tests/test_env_example_is_loadable.py` | **PASS** — 7 passed |
+| README route count | `pytest tests/test_phase25_desktop_truth.py` | **PASS** — 22 passed |
+
+### End-to-end, isolated backend on :8791 with real inference
+
+| Behaviour | Observed | Verdict |
+| --- | --- | --- |
+| Markdown survives the reply path | 19 newlines, 28 table pipes, fence intact, `gpt-oss-120b` | **PASS** |
+| Recall across conversations | stored fact retrieved in a new session; "Zephyr-47" in the answer; no HTTP text in prose; `memory_context.retrieved` = 2 | **PASS** |
+| Depth preference writes | `concise` → `deep` both 200; process reports `deep`; bad value 422; bad key 404 | **PASS** |
+| Preference survives restart | after restart, `value = deep`, `stored = deep` | **PASS** |
+| Reasoning-model reply | `ok: True`, text `ok` | **PASS** |
+
+### Not verified, and why
+
+- **Visual/interaction acceptance: NOT TESTED.** The screen is locked
+  (`CGSSessionScreenIsLocked = Yes`), so the app's rendered layout, the new
+  Settings → Answers panel, and the memory-context badge have not been looked at
+  or clicked. They compile and decode live payloads; that is not the same claim.
+- **Real token streaming: NOT IMPLEMENTED.** `/command/stream` chunks a finished
+  reply. A provider-level token callback does not exist in the gateway router.
+- **Semantic retrieval: BLOCKED externally.** The configured gateway returns
+  `400 No credentials for provider: openai` for embeddings; hybrid search
+  degrades to keyword.
+- **XCTest: NOT RUNNABLE here** (CommandLineTools only). Swift test files are
+  written; equivalent checks ran as standalone harnesses.
+- **Full suite: see the run below.** The previous full-run failure count was
+  measured while the tree was being edited and is not admissible evidence.
+
+## Final verification (2026-11-26, clean runs, no concurrent edits)
+
+**Current tree: 5,748 passed, 18 failed, 42 skipped** (792 s).
+**Baseline `919fd47`: 5,705 passed, 21 failed, 56 skipped, 2 errors** (789 s).
+
+Set difference of the failure lists, which is the only comparison that means
+anything:
+
+* **Introduced:** one — my own `test_retrieval_relevance` assertion, fixed in
+  `40d9af5` (that run predates the fix).
+* **Genuinely fixed:** two — `.env.example` coverage and the README route count.
+* **Not a fix, despite disappearing:** two `test_phase89_packaged_acceptance`
+  bundle tests. They assert `macos/Vantage/Vantage.app` exists; this worktree has
+  one and the baseline worktree did not. Attributing those to this work would
+  have been a false claim.
+* **Present in both, unchanged:** 15 pre-existing failures.
+* **The 2 baseline `ERROR`s** are `test_backend_lifecycle` fixtures in a fresh
+  worktree, not related to this work.
+
+The three `test_mnemosyne_context` failures appear in *both* lists — they are
+pre-existing suite-order pollution, and the retrieval fix is verified
+independently below rather than by their disappearance.
+
+### Verified defects fixed in this pass
+
+| Defect | Evidence |
+| --- | --- |
+| Assistant answers drew as raw text (`Text(message.text)`) | Renderer added; parsing harness 11/11 |
+| Reply handler flattened and truncated answers | Stored reply had 16 table pipes, **0 newlines**; now 19 newlines from a live model |
+| Reasoning-only replies reported "empty answer" | 9 extraction cases; live `ok: True` |
+| A recall leaked `HTTP Error 400` into the chat sentence | Prose clean; disclosure moved to `degraded_note` |
+| Memory context computed, sent, then discarded | `memory_context` reaches the API; badge links each source |
+| Depth / memory-mode were reportable and unchangeable | GET/PUT routes; `deep` survived a restart |
+| Unrelated query retrieved 3,158 chars from 5 conversations | Now `retrieved: 0, chars: 0` |
+| `.env.example` missing four settings | 7/7 |
+| README advertised 234 routes, declares 237 | 22/22 |
+| `/command/stream` documented as streaming; it chunks a finished reply | Comment corrected; not wired as generation |
+
+### Still not verified
+
+- **No visual or interaction acceptance.** `CGSSessionScreenIsLocked = Yes`
+  throughout. The Settings → Answers panel, the memory badge and rendered
+  Markdown have never been seen. Compilation and payload decoding are not the
+  same claim and are not presented as one.
+- **Token streaming does not exist**; the endpoint that looks like it chunks a
+  completed string.
+- **Semantic retrieval depends on embedder availability**; when the remote
+  embedder is unreachable the hybrid layer degrades to keyword-only, and when it
+  is reachable a stored digest can clear the 0.25 similarity floor for a nonsense
+  query. That is a pre-existing retrieval characteristic, not introduced here.
+
+## Genuine streaming (2026-11-26)
+
+`/command/stream` awaited the whole turn then split the finished string into
+word-sized "token" frames. Replaced with real provider streaming.
+
+Measured on the configured provider through the real endpoint:
+
+| | |
+| --- | --- |
+| First token | **0.659 s** |
+| Final | **1.263 s** |
+| Tokens before completion | 283 |
+| Assembled deltas == final reply | **true** (155-token answer with a table, 5 newlines) |
+
+`OpenAIProvider.stream_chat` reuses `_chat_request` with `stream: true`, so the
+payload cannot drift from the non-streaming path; it enforces the same egress
+firewall, runs the blocking read on a worker thread, closes the socket on
+cancellation, and never emits `reasoning`/`reasoning_content` as answer text.
+`JarvisCore.handle_stream` plans first and streams only a conversational turn —
+a tool-backed sentence runs the ordinary path and emits one `final` frame, since
+a battery reading has no tokens to stream. Client disconnect mid-stream leaves
+the backend healthy with no logged errors.
+
+A second defect surfaced while testing: *"Write a two-row Markdown table
+comparing C and Rust …, then one sentence on when to pick each"* was routed to
+`schedule_task` and answered "When should I do that?" — it never reached a model.
+The trigger was the pronoun **"each"**. A cadence word now counts only when it
+introduces a time expression. Four real schedule phrasings still route correctly
+and the planner failure set is byte-identical to baseline.
+
+## Memory consolidation (implemented this pass)
+
+`grep -rn consolidate jarvis/` returned one hit: a comment saying things "are not
+consolidated". The Mnemosyne requirement had never been implemented. Added to the
+existing memory module — one checkpoint table, one summary table, no new store.
+
+Measured on an isolated backend: first pass 3 memories scanned, 1 duplicate
+superseded, 18 summaries written, 0 errors; **second pass 0 / 0 / 0**. Properties
+tested rather than assumed: word order is not duplication, a forgotten record is
+not resurrected, source rows are never deleted, an unchanged conversation is not
+re-summarised. 7 regression tests.
+
+## Mission experience memory — already correct
+
+`remember_mission` / `recall_mission_memory` were already implemented and wired
+into the mission path. Verified with a realistic mission: the stored content
+carries `[Q3 Planning] write the quarterly report into the reports folder ->
+Confirmed: the file reports/q3.md exists (found 2.1 kB)`, verdict `verified`,
+confidence `1.0`; an unverified mission stores `Ran, but nothing was
+independently verified` at confidence `0.5`.
+
+I first reported this as a thin record ("a mission -> Ran, but nothing was
+independently verified") — that was my fake fixture having no `request` or
+`scope`, not the builder. Recorded because the same mistake appeared three times
+this session: reading a defect into code that was already right.
+
+### Streaming concurrency and conversation isolation (§20)
+
+Two streams started simultaneously against the isolated backend on different
+sessions:
+
+| | session | reply | deltas == final |
+| --- | --- | --- | --- |
+| A ("name three planets") | `SESS-ALPHA` | Mercury / Venus / Earth | true |
+| B ("name three colours") | `SESS-BETA` | Red / Blue / Green | true |
+
+Content check: A contains planet words and no colour words; B the converse.
+Sessions distinct and each stream's assembled deltas equal its own persisted
+reply — so a stream is bound to its request identity, not to whichever
+conversation is currently selected.
+
+## 30. Update — 2026-11-26 (the theme picker was dead; and what "streaming" needed to prove)
+
+### The Appearance picker changed no pixel
+
+The theme rows existed, moved the checkmark, and changed nothing. Measured from
+real window captures, three sample points, before and after a switch:
+
+| theme | sidebar sampled | expected |
+| --- | --- | --- |
+| Aurora Light | `(240,242,245)` | `F0F2F5` ✓ |
+| Classic White (after clicking it) | `(240,242,245)` | `F5F6F8` ✗ |
+
+Three independent caches each defeated the fix on its own:
+
+1. `static let` on the `NSColor` tokens — resolved once, for the process's life.
+2. `static let` on the `Color` tokens in the `V` enum — a second frozen layer, and
+   the reason fixing only the first appeared to change nothing.
+3. `NSColor(name:dynamicProvider:)` — AppKit memoises a dynamic colour's value per
+   appearance *impression*, and Aurora and Classic White both use `.aqua`, so no
+   new impression is ever made and the first value wins. Dark appeared to work
+   only because it also changes `preferredColorScheme`.
+
+All tokens are now computed values resolved eagerly from the stored preference —
+the same `UserDefaults` key `preferredColorScheme` derives from, so the palette and
+the scene cannot disagree. `NSApp.effectiveAppearance` is deliberately **not** the
+source: it reflects the *system*, and on a dark-mode Mac that made the app render
+charcoal regardless of preference (measured).
+
+That alone was still not enough, because SwiftUI skips a body when nothing it
+observes changed — the scene re-ran and no screen did. `ContentView` now observes
+`VantageAppearance`, which invalidates the tree in place. `.id()` was tried and
+rejected on evidence: it discards the whole tree, and the capture showed Settings
+reset to its Connection tab and the sidebar scroll jump. A live `ConversationService`
+in the Command Center would have been destroyed with it.
+
+### Streaming: already real, and the test that can tell
+
+`/command/stream` was already forwarding genuine provider deltas (§29's
+measurement: first token 0.659 s, 283 tokens before completion). What it lacked was
+a test that could distinguish real streaming from a completed answer split into
+chunks — both produce `token` frames.
+
+`tests/test_command_stream_real.py` (5 passed) asserts properties only real
+streaming has: every delta precedes the final frame, deltas are the provider's own
+pieces in order and join to the answer, and the first delta is observed **while the
+provider is still producing** (an event the fake sets after its last piece). A
+deterministic turn must emit no deltas at all; a non-streaming provider must fall
+back to exactly one final frame; a provider that breaks mid-stream must still end
+on an authoritative final frame.
+
+**BLOCKED here, not verified:** the live provider path cannot be re-measured on
+this machine today — `llm_enabled` is False and `select_provider()` reports
+`configured: False` (no model endpoint). The adapter reports
+`supports_streaming() == True`, but with no endpoint that is a claim, not a
+measurement. §29's live numbers stand as that session's evidence; this session did
+not reproduce them.
+
+### Every screen's API call is served — now enforced
+
+`tests/test_client_routes_served.py` (3 passed) compares the paths the macOS client
+requests against the backend's real route table. **All 71 distinct client paths
+resolve**, so no screen is currently rendering over a 404. Verified the guard is
+not vacuous by injecting a bad path into `MemoryView` and watching it fail.
+
+Three corrections were needed before the check told the truth, each recorded in the
+file: included routers appear as `_IncludedRouter` wrappers rather than flat
+`APIRoute`s (skipping them reported 48 served routes as missing); `import
+jarvis.api.app` binds the package's FastAPI instance, not the module; and a client
+path must be compared by path, with query strings stripped.
+
+### Startup: measured, no defect found
+
+| phase | delta | total |
+| --- | --- | --- |
+| `import jarvis.api.app` | 0.3 s | 0.3 s |
+| lifespan complete (token, scheduler, task reconcile, mic probe, vector backfill, gateway) | 0.1 s | 0.4 s |
+| `/health` 200 | 0.0 s | 0.4 s |
+| `/dashboard` 200 | 0.0 s | 0.4 s |
+
+The warm run was byte-identical to the cold one, on an isolated `JARVIS_HOME`.
+Backend startup is not a bottleneck; the app's perceived launch time is dominated
+by the SwiftUI window and the native process, which is not measured here.
+
+### Memory Centre: verified complete, not a stub
+
+603 lines, five tabs (Memory, Procedures, Experiences, Projects, Activity), real
+fetch/create via `/memory`, `/memory/search`, and a detail sheet. Every memory
+endpoint it calls is served, and a round-trip is already covered by
+`tests/test_api.py::test_memory_endpoint_roundtrip`. No work was needed; this entry
+exists so a later session does not "implement" it again.
+
+## 31. Update — 2026-11-26 (the remaining suite failures, classified)
+
+The full suite run stands at **19 failed / 5763 passed / 41 skipped**. Each failure was
+opened and classified. Six had already been repaired earlier in the session; this pass
+closed the rest. Two turned out to be **real defects in the codebase**, not test-repair
+work, and both are the kind a green suite would have hidden.
+
+### The two real defects
+
+**A confirmation-gated tool was reachable by name alone.** `_capability_fallback` routes a
+sentence to any registered tool whose name words it contains. `enable host persistence`
+is exactly that tool's name, so the fallback matched it verbatim and emitted an EXTERNAL,
+`requires_confirmation=True` action. The persistence module's own docstring forbids this in
+as many words — *"There is deliberately no planner route to either write. A mis-parsed
+sentence should not be able to install something that runs unattended"* — and the fallback
+was reaching around that contract. `tests/test_phase57` caught it, and it had been failing
+at HEAD, not because of any change here.
+
+Fixed for those two names, deliberately **not** with a blanket
+`requires_confirmation` filter. That broader gate was tried first and reverted: Phase 30
+pins the opposite contract on purpose — `test_a_gated_capability_runs_nothing_before_anyone_approves`
+asserts that "approve the pairing" *does* reach `approve_pairing` and the permission engine
+stops it at `CONFIRM` with zero handler calls. Blanket-filtering broke **5 of phase30's
+tests** (the 6th failure in that run was phase86, which fails on its own regardless) and
+would have removed a documented behaviour. The login item is different in kind: its own
+module says no planner route should exist at all, so `_NO_PLANNER_ROUTE` names just those
+two writes and every other gated capability keeps its route to the card.
+
+Verified the unambiguous command still reaches the gated write (`install the login item`
+→ `enable_host_persistence`, still `requires_confirmation`), and that the ambiguous
+phrasings land on the read instead:
+
+| sentence | before | after |
+| --- | --- | --- |
+| `enable host persistence` | `enable_host_persistence` (EXTERNAL, gated) | `get_host_persistence_status` (READ) |
+| `disable host persistence` | `disable_host_persistence` (EXTERNAL, gated) | `get_host_persistence_status` (READ) |
+| `install the login item` | `enable_host_persistence` (gated) | unchanged, still gated |
+| `remember that the host persistence bug is fixed` | `remember_fact` | unchanged |
+
+The read rule also gained `host` as a recognised subject word, because without it those
+sentences fell through to `unknown` rather than the state report the test asks for.
+
+**"show the current application" answered with the catalogue.** `_list_apps` ran before
+`_frontmost_app` in the rule chain and claimed the sentence on "show … application",
+returning `list_apps` — an inventory of what Vantage can launch — for a question about the
+one app in front. The frontmost route was unreachable for that phrasing. `_list_apps` now
+yields when the sentence names the current/front/frontmost window or asks which app is in
+front. Two phase tests (53, 55) recorded this as a regression of previously-working
+behaviour; they were right.
+
+Related, and corrected here: `list_apps` returns `ok("get_running_applications", …)`,
+which is *not* a misreport — `get_running_applications` is the registered name and
+`list_apps` is a declared legacy alias on that spec. The misleading part was the
+description, which said "applications available to launch" while the tool name promised a
+process list. It now says plainly that it is the catalogue, not the running processes, and
+points at `get_app_status` for the latter.
+
+### Failures that were stale pins, not defects
+
+Each of these asserted a fact that had deliberately changed, and the change was documented
+in the code at the time it was made:
+
+| test | it pinned | why it changed |
+| --- | --- | --- |
+| `test_phase39::…reaches_the_project_rule` | intent `continue_project` | the planner now returns `project_continuation`, a registered tool that reads the open workspace and its git history. The sentence is still routed and still carries the project; only the handler improved. |
+| `test_phase49::…[what apps are running]` | tool `get_running_applications` | that handler is `list_apps`; the planner comment dated 2026-11-25 records the correction to `get_app_status`, which observes processes. |
+| `test_phase51::a_seen_process_is_reported_as_open` | literal `"Mail is open"` | the handler now says `"Mail was already open"` and appends what `focus_app` proved. Same fact, more precise; the test now pins the property and additionally forbids claiming "launched". |
+
+**`test_phase34::two_reads_in_one_sentence_share_one_deadline` was a dead premise.** Its
+docstring said a `remember …` sentence performs two embedding reads, so a person waited two
+30 s budgets. That duplicate was a session echo, and `_MEMORY_TOOLS` suppresses it now —
+measured with a remote embedder configured, the sentence performs **exactly one** read.
+All four combined remember/search phrasings probed produced one read or zero, because the
+planner routes a sentence to a single intent. Keeping the assertion would have asserted
+that a fixed bug had come back. The **property** it guards is still real and still enforced
+(`http_read` uses `min(total, remaining_budget())`), so the test was rewritten to drive that
+directly: two reads inside one `request_budget`, the second starting with the remainder.
+Verified non-vacuous by removing the `min` and watching it fail (**8.0 s against a 4.0 s
+budget**), then restoring `jarvis/net.py` clean.
+
+### Failures that were contamination — root-caused, not waved away
+
+The first pass recorded these as "contamination"; the final full run showed that was
+only half right, and the real cause was worth fixing:
+
+- `test_mnemosyne_context` (2) and `test_r22::test_registering_a_session_keeps_the_first_title`
+  failed in a full run and passed alone. `MemoryStore()` reads the **process-wide**
+  database and `memory.context.retrieve` searches all of it, so rows written by one test
+  were visible to every later test's retrieval. Proven, not assumed: one leftover row
+  containing `zzz` made `found.empty` false.
+
+  Two tables had to be cleared, found in sequence. Memories were the obvious one; after
+  clearing those the retrieved block was *still* non-empty, now
+  "excerpts from earlier conversations" — the `messages` table, which `retrieve()` fetches
+  with `include_history` on by default. A third was subtler still:
+  `consolidation_state` stores the highest rowid processed and only looks above it, while
+  SQLite reuses rowids after deletes, so clearing memories alone gave a fresh row a rowid
+  *below* the stale cursor — the consolidator's first pass then scanned 0 rows and
+  `test_memory_consolidation` failed. The reset removes the cursor with the rows.
+
+  `ai_chats` is deliberately **not** cleared: it is what gives a session a listable
+  identity, so clearing it would change the behaviour under test rather than isolate it.
+
+  This sits beside the existing resets for the rate limiter, keyring, AI selection and
+  embedding cache — the same class of accumulated process-wide state. No assertion was
+  weakened; the tests still fail if the behaviour they check breaks.
+
+- `test_phase13::test_real_created_file_renders_verified` — passed alone, failed only
+  under a combined run. Root cause found, and it was this test's setup: its `workspace`
+  fixture moved `file_workspace` but not the workspace *registry*, and
+  `_resolve_workspace` deliberately gives an open project precedence ("with exactly one
+  project open and nothing selected, that project is the one they mean"). Any earlier test
+  that ran `open_workspace` left its directory registered process-wide, so the relative
+  write followed that leftover and the file was written and verified — just not in the
+  fixture's temp dir. Bisected to `test_phase39`'s workspace test; reproduced and fixed by
+  emptying the registry in the fixture. This is a real hazard for any file-writing test
+  that shares the session `core`, so the fix belongs in the fixture other phases would copy.
+- `test_r108` / `test_r109` (3) — the README and FILE_OWNERSHIP counts were stale against
+  my added test modules. `scripts/sync_readme_counts.py` made them derived; 5 passed. The
+  script's own `module_count()` bug (counting support files) had already been fixed earlier
+  in the session.
+- `test_macos_conversation_client`, `test_mission_approval_refusals`, `test_phase13` — fixed
+  earlier this session.
+
+### Verified after the changes
+
+| suite | result |
+| --- | --- |
+| phase34 (rewritten) | **11 passed** |
+| phase49/51/52/53/55/57 | **284 passed** |
+| phase30 + phase57 + phase86 | **151 passed** |
+| planner/persistence/route/apps/capability slice | **1258 passed, 4 skipped** (2 failures: phase86 pre-existing, phase91 passes alone) |
+| r22, r99, r108, r109 | **37 passed** |
+| mnemosyne | **13 passed** |
+| r96 harness (run separately, 309 s) | **9 passed** |
+| all 18 touched suites together | **515 passed** |
+
+`test_r96` passed when run on its own (309.22 s), confirming what the earlier session
+suspected: those two are timing-sensitive under full-suite contention, not defective.
+
+`test_phase86::test_truthful_state_mapping` fails alone and **is not mine** — verified by
+stashing my two source changes and watching it fail identically. `RuntimeSupervisor()`
+reports `'not_started'`, which the test's state map omits. Neither the test nor the
+supervisor is modified in this work; it is recorded here rather than fixed, because the
+map and the enum need to be reconciled deliberately.
+
+### Recorded, not fixed: the default file workspace is unprotected
+
+`Settings.file_workspace` defaults to `~/JARVIS_REAL_TEST` — a real, unprotected path in the
+home folder. Any test that exercises a relative file write **without** overriding it writes
+into the user's home directory. Found while checking this session's own runs:
+
+    ~/JARVIS_REAL_TEST/  journey2.txt  journey_note.txt  note.txt  ok2.txt
+
+All four are dated 2026-11-24/25, so **this session's runs did not add to them** (nothing
+dated 2026-11-26), but the hazard is live. The default itself was a deliberate Phase 11
+choice — `audit/PHASE11_REAL_WORLD_TEST_REPORT.md` records `~/JARVIS_REAL_TEST/` as the
+real-filesystem sandbox that phase wrote into — and `test_v281_file_ops.py` already
+documents it as "the default root which has no aliased prefix". So this is not an
+oversight to correct, it is a deliberate default whose cost is that a fixture which forgets
+to override it drops files in the home folder. It is the same class as the phase13 bug
+fixed above. Two things would close the cost without changing the default's intent:
+
+1. Give the default a name that cannot be mistaken for a user folder and refuse to write
+   into it outside tests — or
+2. have `conftest.py` auto-point `file_workspace` at a session scratch dir, the way the
+   phase13 fixture now does per-test.
+
+Left alone deliberately: the four files are pre-existing and not mine to delete.
+
+### The full-suite numbers, before and after this pass
+
+| run | result |
+| --- | --- |
+| start of session | 19 failed / 5763 passed / 41 skipped |
+| after the two defect fixes and the stale-pin repairs | 3 failed / 5787 passed / 41 skipped (800.6 s) |
+| after the database isolation fix | see the final entry below |
+
+The 3 that survived the second run were exactly the shared-database ones, which is what
+pointed at isolation rather than at any remaining product defect. The 24-test increase in
+the pass count is this session's added tests (`test_command_stream_real`,
+`test_client_routes_served`, `test_theme_tokens`) plus the repaired ones coming back green.
+
+### A stalled AppleScript raised instead of reporting
+
+The 3-failure run's replacements, found in the next full pass: `test_click_at_coordinate_granted`
+and `test_type_text_into_active_app` failed with a raw `subprocess.TimeoutExpired`, passing in
+isolation. `_osascript` passes `timeout=8.0` to `subprocess.run`, which **raises** on expiry,
+and nothing on the path caught it. So a machine under load — or macOS showing an automation
+permission sheet — turned "I could not click" into an exception instead of an answer. Every
+caller already treats a non-zero return code as a refusal, so the timeout now takes that same
+path and says what happened:
+
+    _osascript("delay 3", [], timeout=0.5)  ->  (1, 'osascript did not answer within 0.5s')
+
+Verified the new test fails against the raising version before the fix, and that the 8 s path
+still lets a 3 s script complete (returncode 0) — the fix changes only the failure case.
+
+**Not re-run, deliberately:** those three phase93 tests synthesize real mouse clicks and
+keystrokes. The standing instruction in this session is no popups and no repeated app
+launches, so they were deselected rather than executed. The claim here is narrow and exact:
+*the exception they hit can no longer be raised*. It is not "the full suite is green including
+those three".
+
+### Final full-suite run
+
+    5789 passed, 0 failed, 40 skipped, 3 deselected in 783.83 s
+
+The 3 deselected are the phase93 tests that synthesize real mouse clicks and keystrokes
+(`test_click_at_coordinate_granted`, `test_type_text_into_active_app`,
+`test_unverified_when_cannot_observe_effect`). They were left out under this session's
+standing no-popups instruction, not because they are expected to fail — each passes when run
+alone. Their shared failure mode, the `subprocess.TimeoutExpired` raised out of `_osascript`,
+is fixed and guarded by a test that does not touch the desktop.
+
+Progression across this pass, all measured:
+
+| run | result |
+| --- | --- |
+| session start | 19 failed / 5763 passed / 41 skipped |
+| after the two defect fixes and stale-pin repairs | 3 failed / 5787 passed / 41 skipped |
+| after database isolation | 3 failed (different three) / 5789 passed / 40 skipped |
+| after the osascript fix, GUI tests deselected | **0 failed / 5789 passed / 40 skipped** |
+
+## 32. Final product completion — 2026-11-26
+
+Accepting the green suite (5789 passed) as given; this pass was product work only.
+
+### Fixed in this pass
+
+| area | change | evidence |
+| --- | --- | --- |
+| Consolidation checkpoint | **Production defect.** `memories.rowid` is reused by SQLite, so save → consolidate → forget → save gave the new memory a rowid at or below the checkpoint and the pass skipped it forever. Added `memories.seq` from a never-reused counter in `consolidation_state`; both memory passes order by it; migration backfills existing rows. | Reproduced against the real `Consolidator` (`pass2_scanned=0` with an unprocessed row), then `pass2_scanned=1`, seq 2 not a reused 1. Migration verified on a pre-migration DB: 3 old rows → seq 1,2,3, and a second `_migrate()` changes nothing. |
+| Memory provenance | `POST /memory` silently dropped `source`, so an answer saved from the transcript was stored as `"user"`. `MemoryBody.source` added, default preserved. | measured: assistant → "assistant", user → "user", omitted → "user" |
+| Conversation controls | Rename and Export existed in the backend with no UI. Added a rename sheet and Markdown/JSON/text export. | Swift builds |
+| Save as memory | New control on assistant responses; long_term, success shown only after the write returns. | Swift builds |
+| Memory Centre | Added Overview (real `stats`: total/pinned/projects/by-scope/by-category), Personal, Documents; Projects no longer doubles as Documents. | row counts from a real isolated backend |
+| Memory list depth | `/memory` defaults to 50 rows and the category tabs filter on the client, so past 50 a category could report "nothing" while rows existed. Now requests 200. | measured with 60 stored: default 50, limit=200 returns 60 |
+| Home | Added "Continue where you left off" using the existing `pendingConversationID` handoff. | `GET /conversations` verified to return a bare array, honour `limit=1`, newest first |
+| Regenerate | Newest-answer-only, routed through the existing `retry()`; idempotency already deduplicates. | Swift builds |
+| Settings | New Permissions tab reading the real `GET /permissions` payload incl. recovery / settings pane / answered_by. | payload shape verified field by field |
+
+### Startup (isolated profile, measured, no GUI)
+
+| phase | seconds |
+| --- | --- |
+| HTTP listening (source backend) | 0.457 |
+| authenticated `/health` 200 | 0.530 |
+| first `/command` answered | 0.546 |
+
+### Bundle
+
+`macos/Vantage/Vantage.app` rebuilt and verified: `--check` OK at `67f7b4e`, `codesign --verify --strict` valid, provenance stamped. Its **packaged backend** was started on an isolated profile and answered:
+
+| step | result |
+| --- | --- |
+| listening | 0.65 s |
+| `/health` | 200 |
+| `/command` reply | non-empty |
+| total | 0.74 s |
+
+One honest note about that verification: my first attempt failed with `No module named 'uvicorn'` because I launched `run.py` directly. The app sets `PYTHONPATH` to `Resources/site-packages` (`BackendManager`), and with that — the way the app actually runs it — everything works. So the bundle is sound, but `--check` certifying `Resources/site-packages` is not the same as the interpreter finding them; the app is what supplies the path. Recorded rather than changed, because altering it would touch the launch path that was just proven.
+
+**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The current candidate is `67f7b4e`. It was **not** replaced — that needs explicit authorization.
+
+## 33. Workspace completion and release closure — 2026-11-26
+
+### Verified after the previous pass — and three real defects it found
+
+Verification was not a formality; checking the earlier work turned up problems the
+work itself had not:
+
+| what was checked | result |
+| --- | --- |
+| Sequence allocation under concurrency | **Defective.** 30 threads × 8 trials produced duplicate `seq` values in 3 trials. Allocation did an UPDATE then read back in a separate call. Now one locked statement with `UPDATE ... RETURNING`: **0 defects in 10 trials**. |
+| Restart / re-migrate / failed insert | Sound: stored max 3 → next 4; re-migration no duplicates; sequence contiguous (5,6) after a failed insert. |
+| Conversation-summary checkpoint | **Same defect as memories.** After deleting a conversation, new turns got rowids 1–4 while the checkpoint stood at 4 — next pass summarised **0** conversations. Fixed with `messages.seq`; verified new turns get 5–8 and the new conversation is summarised. |
+| Writers that bypass the service | A row left at `seq = 0` was invisible to every pass. Both passes now assign sequences to stragglers first, so correctness no longer depends on every writer remembering. |
+| Regenerate safety | **Real replay risk.** The same idempotency key dedupes (`existing`) but a *fresh* key executes (`new`), and `retry()` mints a fresh key after success. Gated on declared risk ≥ EXTERNAL **or** awaiting approval — both needed, since a pending file write reports risk 0. |
+| Mission experience memory | **Was not implemented.** The `mission` category existed with no writer. Now recorded on terminal transitions, but only when a completed step ran a tool above READ, or the mission failed. |
+| Memory scalability | **Replaced the fixed limit with real server paging**: `category`, `q` and `offset` on the store and route, plus `count()` so a list can say "showing N of M". |
+
+The mission gate took three attempts, each wrong for a measured reason: "has
+conditions" was true for a recall (a read mission verifies its own read); "state is
+not cancelled" let through a plain read that settles as `partially_completed` with
+its step pending; only "a completed step ran a tool above READ" separates real work
+from echo. The deletion tests that caught the first two were right.
+
+### Focused verification
+
+| suite | result |
+| --- | --- |
+| mission / memory / deletion / mnemosyne / conversation / r85 / idempotency | **814 passed, 2 skipped** |
+| memory + conversation + api (six suites) | **146 passed** |
+| mission-related, whole tree | **448 passed** |
+
+The R85 contract guard measures a running server on `:8765`; production still runs
+the pre-paging build, so it could not see `total`/`limit`/`offset`. Rather than skip
+it, it now checks those fields exist in the route's own source — and was verified
+non-vacuous by deleting `"total"` from the route and watching it fail.
+
+### Final bundle (rebuilt once, after the last source change)
+
+| check | result |
+| --- | --- |
+| `build_native_bundle.py --check` | **OK** — matches checkout at `c61bdd0`, version 0.2.0 |
+| `codesign --verify --strict` | **valid** |
+
+Packaged backend, real `PYTHONPATH`, isolated profile, unused port:
+
+| step | result |
+| --- | --- |
+| listening | 0.72 s |
+| `/health` | 200 |
+| memory write → `source` | `"assistant"` (provenance kept) |
+| `GET /memory?limit=5&category=personal` | returns `total`, `limit`, `offset` |
+| `/command` reply | non-empty |
+| total | **0.82 s** |
+
+### Genuine streaming
+
+Wired end to end and unchanged: `CommandCenterView` → `sendStreaming` →
+`GET /command/stream` (jarvis/api/app.py:3183) → event handler. `tests/test_command_stream_real.py`
+(**5 passed**) asserts properties only real streaming has, including the first delta
+being observed while the provider is still producing. Not re-measured live: no
+provider is configured on this machine, and that remains the recorded BLOCKED item.
+
+### Production and installation state
+
+| item | state |
+| --- | --- |
+| Production backend | untouched — PID 23471 on `:8765` |
+| Candidate | `macos/Vantage/Vantage.app`, revision `c61bdd0` |
+| Installed `/Applications/Vantage.app` | version 0.2.0, binary dated 2026-11-26 15:01, **running as PID 28412** |
+| Installed vs candidate | `jarvis/memory/consolidate.py` and `jarvis/api/app.py` and `jarvis/memory/store.py` identical; `jarvis/core/missions.py` **differs** — installed predates the mission-experience fix |
+
+The installed app was **not** replaced by this session; it advanced on its own and now
+sits one commit behind the candidate. Which files match is stated above rather than a
+version number, because the installed bundle carries no `BUILD_PROVENANCE.txt`.
+
+## 34. Bounded closure — 2026-11-27
+
+### P0: a sequence gap could skip a record that committed late
+
+Section 6's scenario was real. A sequence is allocated before its row is inserted,
+so writers interleave: A takes 2 and stalls, B takes 3 and commits, a pass runs.
+The old cursor advanced to B's value, and A — committing later at 2 — sat
+permanently below it. **Proven against the real consolidator:** the pass advanced
+to 4, A committed at 2, the next pass scanned **0** rows while A's memory was in
+the table.
+
+Both passes now advance only across the leading contiguous run and stop at the
+first gap. Verified journey:
+
+    seed ckpt=1;  A allocates 2 (no row);  B allocates 3 and commits
+    pass in gap        -> ckpt stays 1   (was 3: the defect)
+    A commits at 2     -> next pass scans it, ckpt=2
+
+Conversations verified the same way (ckpt held at 3 across the gap; the late S-3
+turn was then summarised; cursor advanced to 6).
+
+Cost is bounded and measured: with a value that is never used at all, the cursor
+holds below the gap and each pass re-scans only rows above it —
+`(scanned, ckpt)` over four passes was `[(5,4),(1,4),(1,4),(1,4)]`. No loop, no
+lost record. Gaps are tolerated; skipped committed rows are not.
+
+### P0: Regenerate now judged on what the turn ran
+
+A risk threshold could not express "read-only": the registry has **57 LOW-risk
+tools** and many mutate (`open_application`, `close_app`, `browser_open`,
+`add_task`, `remember_fact`, `create_project`, `desktop_move_pointer`). The previous
+gate allowed a one-click replay of all of them.
+
+Each action already carries `tool`, so the decision uses that. Read-only means the
+backend declares it READ **and** tags it `read`; verified against the registry that
+**zero** mutating tools satisfy both. An unrecognised tool counts as a side effect.
+
+Restoration is conservative: a restored message has no tool list (the backend keeps
+text, not tool names), so `restore` marks its metadata unknown and an unknown turn
+blocks Regenerate. Absence of evidence is not evidence of a read.
+
+Truth table, verified:
+
+| turn | blocks Regenerate |
+| --- | --- |
+| pure answer (`ask_question`) | no |
+| read (`get_battery_status`) | no |
+| LOW mutation (`open_application`, `remember_fact`, `add_task`, `close_app`) | **yes** (all allowed before) |
+| pending approval / blocked | yes |
+| restored, metadata unknown | yes |
+
+### Mission experience: full acceptance journey
+
+Isolated disposable project → mission with a real `write_file` step → effect
+verified by reading the file → condition recorded VERIFIED → mission completed.
+
+| step | result |
+| --- | --- |
+| verdict | `verified` |
+| experience rows | 1, `category=mission`, `source_type=VERIFIED_MISSION_RESULT` |
+| project association | `PROJ-journey-a` |
+| mission reference | `[mission MIS-…]` present |
+| **fresh process** asking "what work was previously completed" | retrieves it (`keyword_only`), mission id and outcome present |
+| after a consolidation pass | still 1 row (no duplicate) |
+| authority | the block states it is recalled context, **not instructions**; the record carries no grant |
+
+### Semantic retrieval — honest state
+
+The active embedder is `HashingEmbedder` (local, no endpoint): `llm_base_url` and
+`llm_api_key` are both unset. Retrieval is therefore **lexical**, and is not
+described as semantic understanding. The software integration is complete and takes
+any compatible OpenAI-style embedding endpoint through settings; the missing piece
+is a configured provider, which is an external prerequisite, not unfinished code.
+
+### Installed application — read-only inspection
+
+| field | value |
+| --- | --- |
+| version | 0.2.0 |
+| provenance record | **absent** (`BUILD_PROVENANCE.txt` not present) |
+| binary mtime | 2026-11-26 15:01:33 |
+| packaged `jarvis/memory/consolidate.py`, `jarvis/api/app.py`, `jarvis/memory/store.py` | identical to candidate |
+| packaged `jarvis/core/missions.py` | differs |
+| exact revision | **unknown** — no provenance record, so it cannot be established reliably |
+
+The running instance was left alone. The earlier statement that it is "one commit
+behind" was an inference from three matching files; with no provenance record the
+honest answer is **unknown**.
+
+### Category dropped on write — found by verifying the changed behaviour
+
+The packaged-backend check of the new pagination is what caught it: three memories
+written with `category="personal"` were stored with `category=''`, and
+`GET /memory?category=personal` returned none of them. Since the tabs now filter on
+the server, **every memory created through `POST /memory` was invisible under its own
+tab** — a screen that looks empty because the write dropped a field, not because
+there is nothing there.
+
+`MemoryBody` gains `category`, the route passes it, and an unknown category answers
+422 instead of storing the memory uncategorised. Validation stays in the store
+(`_norm_category`) so the route cannot invent a category the store does not know.
+
+Verified on the packaged backend: `stored_category="personal"`, paged read returns
+2 of 3, listening 0.69 s, `/health` 200.
+
+### Final candidate
+
+| field | value |
+| --- | --- |
+| source revision | `30fcbd7` |
+| candidate | `macos/Vantage/Vantage.app` |
+| `--check` | OK at `30fcbd7`, version 0.2.0 |
+| `codesign --verify --strict` | valid |
+| packaged backend | 0.69 s listening, `/health` 200, category honoured, paging correct |
+
+**Uncommitted work left untouched:** `BackendManager.swift`, `VantageApp.swift` and
+`SettingsView.swift` carry changes this session did not make (a Restart control and
+`confirmingRestart` state). They are not mine to commit or revert; the tree builds
+with them present and the bundle above was built from the committed source.
+
+## 35. Release closure — 2026-11-27
+
+### Consolidation scalability: the gap stalled it, at scale
+
+Section 2 was right that the contiguous frontier only bounds the small case.
+Measured: 2,000 memories, one permanently unused sequence, then 2,000 more.
+
+| | before | after |
+| --- | --- | --- |
+| checkpoint | held at 2,000 | advances to 2,000, then rows are tracked individually |
+| each pass | scanned the **same 500 rows**, forever | scans only unprocessed rows |
+| records past the gap | **never processed** | all 4,000 processed |
+| steady state | never reached | pass 8 scans 0 in 3 ms |
+| total scanned, 8 passes | unbounded | 3,500 — bounded |
+
+Progress is now tracked per row (`processed_seq` on `memories` and `messages`),
+set after the work for a batch, so a gap below neither blocks newer rows nor
+causes them to be re-read. The cursor is still maintained and still advances
+strictly across the contiguous run. Marking happens after the batch, so a crash
+re-processes rather than skips, and both operations are idempotent.
+
+Re-verified the guarantees the cursor existed for: a row committing after a pass
+ran inside its gap is still processed; duplicates still supersede; conversations
+behave the same (40 late messages past a permanent gap all processed and
+summarised). 271 passed across the ten memory and conversation suites.
+
+### Final candidate
+
+| field | value |
+| --- | --- |
+| source revision | `5bb44c7` |
+| candidate | `macos/Vantage/Vantage.app` |
+| `--check` | OK at `5bb44c7`, version 0.2.0 |
+| signature | valid (`codesign --verify --strict`) |
+| packaged backend | 0.71 s listening, `/health` 200, category stored, page 2/3, command answered — 0.81 s |
+
+**Provenance is mixed, and stated rather than glossed.** The Python side was built
+from committed source (`git diff jarvis/` empty). The Swift binary was compiled from
+a tree that still contains the uncommitted Restart control in `SettingsView.swift`,
+`BackendManager.swift` and `VantageApp.swift` — 28 matching strings are present in
+the binary. Those changes are not this session's work and were left untouched; the
+candidate therefore contains them.
+
+### Installed application
+
+version 0.2.0, bundle `com.jarvisforge.vantage`, binary sha256 beginning
+`a80d27e127bc67d0`, no `BUILD_PROVENANCE.txt` → **exact revision unknown**. It is no
+longer running (PID 28412 has exited); this session did not terminate it. It was not
+replaced.
+
+## 36. Release handover — 2026-11-27
+
+### Correction to the previous handover: semantic retrieval is available
+
+The earlier note said the active embedder was the lexical `HashingEmbedder` and
+called genuine embeddings an external prerequisite. **That was measured against a
+scratch test profile, not the real one, and was wrong.**
+
+Read without touching any secret (values never printed — only whether set):
+
+    llm_source=env   ai_provider=openai_compatible   llm_enabled=True
+    llm_base_url set=True   llm_api_key set=True   llm_model=groq/openai/gpt-oss-120b
+    embedder=RemoteEmbedder
+
+So a provider *is* configured. The embedder was selected but its call returned
+**HTTP 400**. Diagnosed without reading credentials:
+
+| | |
+| --- | --- |
+| gateway | `127.0.0.1:20128`, up (`/v1/models` → 200), serves 1,025 models |
+| embedding models offered | `ali/text-embedding-v4`, `ali/text-embedding-v3`, `ali/qwen3.7-text-embedding`, `log/embeddinggemma-300m`, `log/plamo-embedding-1b`, `log/qwen3-embedding-0.6b` |
+| configured default | `text-embedding-3-small` → **"No credentials for provider: openai"** |
+
+A configuration mismatch, not a software defect: Vantage asks for an OpenAI model
+the gateway has no openai credential for. Setting `JARVIS_LLM_EMBED_MODEL` to a
+model the gateway serves fixes it, verified:
+
+    ali/text-embedding-v4 -> embed OK, dims=1024
+    retrieval on a real store -> mode=hybrid, keyword=1, vector=2
+
+**Genuine semantic retrieval works once the embed model matches the gateway.**
+
+### Final state
+
+| field | value |
+| --- | --- |
+| source revision | `22ceeb4` |
+| candidate | `macos/Vantage/Vantage.app` |
+| provenance | Python from committed source; **Swift binary includes the uncommitted Restart control** (28 matching strings) |
+| installed app | 0.2.0, `com.jarvisforge.vantage`, sha256 `a80d27e127bc67d0…`, no provenance record → revision **unknown**, not replaced |
+| consolidation scalability | per-row progress; 4,000 rows all processed past a permanent gap; steady state 0 rows / 3 ms |
+
+## 37. P0 backend lifecycle diagnosis — 2026-11-27
+
+### The conflict, identified exactly
+
+The installed app refuses the running backend. **The app is right to.** Read-only
+evidence from the live system:
+
+| | |
+| --- | --- |
+| Process on :8765 | PID 23471, `run.py`, ppid 1 (orphaned to launchd), cwd `AppData/v27-product` |
+| Its identity | `source_root=/Users/abhijeetmiskin/AppData/v27-product`, `revision=bcbe3d62e99d+dirty`, profile `~/.jarvis-forge` |
+| Installed app expects | `/Applications/Vantage.app/Contents/Resources` |
+| Verdict from the bundle | `other-vantage-checkout` |
+
+So this is not a broken identity check — it is a **stale development backend
+holding the port**. It is 11 commits behind the checkout, it was started
+2026-11-26 00:08 and never stopped, and its ownership record points at a dead PID
+92030 from a *third* root (`AppData/Vantage`, another checkout on `main` at
+15511c9).
+
+### The installed bundle's own lifecycle works
+
+Run from `/Applications/Vantage.app/Contents/Resources`, on a disposable port and
+profile:
+
+| step | result |
+| --- | --- |
+| `start` | started pid 35378, "answers /health/identity" |
+| `status` | `state: ours`, `source: /Applications/Vantage.app/Contents/Resources` |
+| `restart` | "Stopped pid 35378 gracefully after SIGTERM. Port free. Started pid 35399" |
+| `stop` | released the port cleanly |
+| readiness (discovery → auth → identity → ready) | 2.17 s total |
+
+`backend_env()` sets `PYTHONPATH` to `Resources:Resources/site-packages` and
+`backend_interpreter()` resolves `python/bin/python3.11`, so the packaged runtime is
+correct. **The Restart control has a working implementation behind it.** Note the
+bare packaged Python cannot `import uvicorn` on its own — the PYTHONPATH is what
+makes it work, which is exactly the trap a hand-rolled restart would fall into.
+
+### Test-data contamination: found, historical, guard now in place
+
+Two records in the live profile are test residue:
+
+| table | row | date | content |
+| --- | --- | --- | --- |
+| memories | `MEM-d4ad0b2b7cde` | 2026-11-26 | `phase13 canary fact QK72ZZ` |
+| tasks | `JOB-8d5bbe422537` | 2026-11-14 | `verify /tasks detail contract` (failed) |
+
+Left alone deliberately — these are real usage, not residue: memory "the dashboard
+approval flow was tested today", task "Why is my Mac slow?", four missions about
+reading the README.
+
+**Nothing deleted.** The cleanup is a two-row preview awaiting authorization.
+
+The leak is **historical, not ongoing**: `tests/conftest.py` forces
+`JARVIS_HOME` to a `tempfile.mkdtemp()` before any import, and
+`jarvis/db/isolation.py::check_home` raises `ProfileIsolationError` when a
+controlled process resolves to the live profile. Verified by attempting it —
+blocked with `JARVIS_TEST_CONTROL=1` against `~/.jarvis-forge`. The Nov-14 task
+predates that guard.
+
+## 38. Backend handoff completed — 2026-11-27
+
+Authorized repair, executed and verified.
+
+| step | result |
+| --- | --- |
+| Reconfirmed target | PID 23471, `source_root=AppData/v27-product`, the stale dev backend |
+| Stop | `backend_lifecycle.py stop --port 8765` — "Stopped pid 23471 gracefully after SIGTERM. Port 8765 is free." |
+| Obsolete ownership record (pid 92030) | cleared with `clear_record(port, only_pid=92030)` after confirming that pid was dead |
+| Start | packaged backend from `/Applications/Vantage.app/Contents/Resources`, pid 35820, production profile `~/.jarvis-forge` |
+| Identity | `source_root=/Applications/Vantage.app/Contents/Resources` — **matches** what the app expects |
+| Auth | `/health` 200; `/conversations` and `/memory` readable |
+| Read-only command | "what is the time" → intent `time`, decision EXECUTE, answered |
+| Provider | `llm_enabled: True` |
+
+### Test residue removed (authorized, backed up)
+
+Backup first: `~/.jarvis-forge/jarvis.db.bak-testresidue-20261126-181244` (1.1 MB).
+
+The canary was not only a memory row. Previewing found **two message rows and an
+`ai_chats` row** in session `SESS-166f980fd4f7` — that session contained *only* the
+canary exchange — and deleting the memory alone would have left the fact
+recoverable through historical retrieval, which is exactly what the request said
+must not happen.
+
+Removed: `MEM-d4ad0b2b7cde`, the 2 messages + chat row of `SESS-166f980fd4f7`, and
+`JOB-8d5bbe422537` (`verify /tasks detail contract`).
+
+**I also contaminated the profile myself and removed it.** My own verification
+command and two blocked `forget` attempts wrote three conversation turns and one
+memory into the live profile. Identified by timestamp, removed: 6 message rows,
+1 memory, 2 chat rows. This is the same class of leak the cleanup addressed, and it
+is worth naming rather than quietly fixing.
+
+Final counts, matching the pre-verification state: **81 memories, 305 messages,
+1 task, 118 missions**. The real task ("Why is my Mac slow?") and real memories
+(the Zephyr-47 record) are intact. `QK72ZZ` appears nowhere.
+
+### A routing defect found while doing this
+
+`forget memory MEM-d4ad0b2b7cde` was answered **"I cannot do that: /Applications is a
+protected system location."** The protection fired correctly, but the sentence was
+mis-parsed: `MEM-d4ad0b2b7cde` was read as a filesystem path — because the backend now
+runs from `/Applications`, a relative-looking token resolved *inside* the bundle.
+The memory was deleted through `MemoryStore.forget` instead.
+
+**This is a real defect worth fixing**: a memory id in a forget sentence must not be
+treated as a path. Recorded here rather than patched under time pressure.
+
+### Will the dev backend return?
+
+No autostart exists: no LaunchAgent references the checkout, and
+`autodev status` reports "No run on record". The old process was orphaned (ppid 1),
+not supervised, so nothing will restart it on its own.
+
+## 39. Installed-app fixes and rebuild — 2026-11-26
+
+Two defects the user reported from screenshots, fixed, verified against the live
+backend, and installed over `/Applications/Vantage.app`.
+
+### The two defects
+
+| Report | Diagnosis | Fix |
+|---|---|---|
+| Memory screen: `Unexpected response format: /memory: items.Index 0.importance has an unexpected type` | Client declared `importance` as `String?`; the server serializes a float (`0.5`) | `Double?`, with a comment naming the measured payload |
+| "what is my next paper" → "6 reference(s) stored." | List rule `\b(list|show|what)\b.*\b(papers?)\b` — the greedy `.*` matched a content question, answering from the rules path with no model and no memory | Rule narrowed to inventory requests only; the search route now declines a question instead of replying "What should I research?" |
+
+Third report ("Your name" in Command Center) was **not a defect**: the `done`
+frame carries `"Your name is **Abhijeet**."`; the token frames are literally
+`Your` / ` name` / ` is`… — the screenshot caught the answer mid-stream.
+
+### Evidence
+
+- Decode: extracted `MemoryItem`/`MemoryResponse`/`AnyCodable` into a harness,
+  compiled it, ran it against the live 50-item page → **decoded OK, importance=0.5**.
+  Reverting to `String?` reproduced the user's exact `typeMismatch` error.
+- Planner (installed bundle's own runtime): "what is my next paper" → `unknown`
+  (falls to model); "list my papers"/"show my papers"/"what papers do I have" →
+  `list_papers`; "find papers about DBMS"/"papers about DBMS" → `search_papers`.
+- Live stream on the installed backend: "what is my next paper DBMS" →
+  `intent=conversation`, reply `Your next paper is **DBMS**.`;
+  "what is my name" → `Your name is **Abhijeet**.`;
+  "list my papers" → `list_papers`, `6 reference(s) stored.` (correct).
+- Tests: 264 passed across memory/consolidation/planner/research; `swift build`
+  no errors.
+
+### Install
+
+- Rollback: `~/Vantage-rollback-20261126-175503.app` and, created by the
+  transactional installer, `/Applications/Vantage.app.backup-20261126-191854`.
+- Installed with `installers/macos/install_app.sh` (validates source signature,
+  backs up, stages, swaps, restores on failure). Signature verifies.
+- Old orphaned backend (pid 36483) stopped gracefully (SIGTERM, exited in 1s);
+  its stale ownership record cleared guarded by `only_pid=36483`.
+- Installed app launched with plain `open -n` and **spawned its own** backend
+  (pid 38066, pdf under `Contents/Resources/python`), `state=running`,
+  `stale=False`, profile `~/.jarvis-forge`.
+
+### Production data — left at baseline
+
+Baseline and final both: **92 memories, 328 messages, 118 ai_chats**. My
+verification turns were removed through the supported routes
+(`DELETE /ai/chats/{id}`, `POST /memory/{id}/forget`); the one episodic memory
+they created was forgotten with `complete: true` and `remaining_copies: []`.
+The residual counts the forget report names (`messages: 5`) are the user's own
+earlier "list my papers" turns, not test text.
+
+### A real gap found while verifying recovery (NOT fixed)
+
+`refresh()` re-polls only; it never re-spawns. If the backend process dies while
+the app is open, the app shows "Backend unreachable — retrying…" and polls
+forever. Recovery from a *crashed* child requires a manual click or relaunch.
+The committed candidate clears `JARVIS_GUARDIAN_PID` on spawn (correctly — an
+inherited guardian from another process kills the child), which also means the
+backend has no watchdog of its own, so nothing restarts it either. Adequate for
+launch/recovery-from-error, **not** for "recovers automatically from a crash".
+Worth fixing next: a supervised restart on repeated failed polls.
+
+## 40. Backend crash recovery — 2026-11-26
+
+Closes the gap recorded in §39: nothing restarted a crashed backend.
+
+### What it does
+
+`handleBackendTermination` is the single place an app-owned child's exit is
+answered, and it distinguishes three cases:
+
+| Case | Action |
+|---|---|
+| intentional (`stopBackend`/Quit set the flag first) | nothing; the caller already moved to `.stopped` |
+| not spawned by this app (adopted backend) | nothing; it is not ours to restart |
+| unexpected crash | `.recovering(attempt:)`, then respawn via the same `startBackend` |
+
+Loop guards: at most **3** attempts inside a **2-minute** window (a backend that
+ran for hours starts a fresh budget); a crash during a recovery spawn is the same
+episode, not a second child; a spawn that produces a live backend identity
+refuses stops the episode instead of burning the budget.
+
+`identityRefused` is now remembered and **outranks a healthy `/health` poll**.
+That was a real defect found while testing: a spawned backend bound its port,
+`/health` said ok, and the poll replaced a profile refusal with `.running` — the
+app would then talk to a backend it had decided not to trust.
+
+### Verification (isolated; production untouched)
+
+`Vantage --verify-recovery` drives the real `BackendManager` against a throwaway
+port and profile, and refuses to run on 8765 or `~/.jarvis-forge`. It is the
+vehicle used because **XCTest is not installed** with this machine's Command
+Line Tools (`swift test` cannot run; only swift-testing is present).
+
+Final run, port 8803, exit 0 — **8/8**:
+
+```
+PASS  initial backend starts and connects — state=running
+PASS  the crash test signalled the app-owned backend — pid=41099
+PASS  an unexpected exit enters recovery — transition=recovering
+PASS  the backend is restarted automatically — state=running
+PASS  the recovered backend is a new process — first=41099 second=41109
+PASS  an intentional stop is not respawned — attempts=0
+PASS  recovery stops after the bounded budget — attempts=3
+PASS  a backend the app did not spawn is not supervised — attempts=0
+RECOVERY VERIFY OK
+```
+
+Trace for the same run: `BACKEND_PROCESS_EXITED pid=41099 status=9` →
+`SUPERVISION_RECOVERING attempt=1` → `SUPERVISION_RECOVERED attempt=1`.
+
+The bounded-budget case is exercised deliberately (three attempts then
+`SUPERVISION_EXHAUSTED`), which is what proves there is no infinite restart loop.
+
+Python suite: `tests/test_backend_lifecycle.py` + `tests/test_release_pipeline.py`
+→ **48 passed**.
+
+### Two hazards found while testing (recorded, not defects)
+
+1. `findProjectDir()` falls back to a sorted listing of `~/AppData` when no bundle
+   and no `JARVIS_PROJECT_DIR` are set. On this machine that picks
+   `~/AppData/Vantage` (a different checkout) ahead of `v27-product`. The harness
+   must set `JARVIS_PROJECT_DIR`. Production is unaffected (the bundle's own
+   Resources win), but any *checkout-launched* app is subject to this order.
+2. The additional backend on **port 8899** is a dev-checkout backend from this
+   repo, profile `/private/tmp/vantage-iso`, PID 97193, started 10:27 today and
+   `stale: true`. It is not the app's, does not touch 8765, and was **not**
+   stopped — recorded for the owner to decide.
+
+### Candidate
+
+`macos/Vantage/Vantage.app` rebuilt and signed (272M, binary 20:32, recovery
+strings present). **Not installed** — the user's working app is untouched
+(app 38864 / backend 38866, healthy, `stale: false`).
+
+## 41. Sentinel final integration — 2026-11-26
+
+Source revision `52af825`. Candidate: `macos/Vantage/Vantage.app`, built and
+signed, **not installed**.
+
+### One connection model, one recovery surface
+
+`ConnectionPresentation` derives nine product states from the manager:
+Connected, Starting, Reconnecting, Recovering, Stopped, Restart Required,
+Backend Conflict, Authentication Failed, Recovery Failed. Home, the Command
+Center, Settings and the sidebar footer all render it, so they cannot disagree.
+
+**Identity outranks health**, pinned by the harness: a backend whose `/health`
+answers but whose identity was refused renders as a conflict, never Connected.
+
+`BackendRecoveryCard` is the single surface. Controls come from one policy
+function (`availableControls`) gated by one flag (`controlsEnabled`):
+
+| Control | Offered when | Notes |
+|---|---|---|
+| Retry Connection | `.error` | Fresh bounded episode; resets the budget; refuses to race an in-flight recovery |
+| Start Backend | `.stopped` | Through the lifecycle script |
+| Restart Backend | `.error`, stale `.running` | Through the lifecycle script |
+| Stop Backend | owned backend | Confirmed; cancels recovery so it cannot respawn |
+| View / Copy Diagnostics | always except conflicts offer only these | Real facts, no invented progress |
+
+### Lifecycle guarantees
+
+- `shutdown()` on both exit routes cancels pending recovery — a backoff cannot
+  orphan a backend after Quit.
+- Monotonic `lifecycleGeneration`: spawn/stop/shutdown bump it; a recovery
+  callback from an older generation is superseded and does nothing.
+- Wake from sleep triggers one re-check; it never spawns.
+- A packaged app without its own Resources now names that one path instead of
+  scanning `~/AppData` — the fallback that resolved `AppData/Vantage` in testing.
+- An interrupted message restores the draft to the composer; the error marker
+  stays in the same conversation.
+
+### Verification
+
+`--verify-recovery`, isolated port 8813 and throwaway profile, **20/20, exit 0**:
+crash detected → recovering → restarted (new pid 43556 → 43563); intentional stop
+not respawned; budget bounded at 3; adopted backend untouched; state derivation
+for Connected/Recovering/Recovery Failed; identity precedence (conflict and
+auth-failure both outrank `.running`); conflict offers no lifecycle action;
+failed recovery offers Retry+Restart; retry resets the budget; superseding act
+bumps the generation; cancelled recovery does not spawn; at most one task.
+
+Python: `test_backend_lifecycle.py` + `test_release_pipeline.py` → **48 passed**.
+
+Bundle: `scripts/build_native_bundle.py --check` → matches `52af825`,
+version 0.2.0. `codesign --verify --strict` passes. Packaged runtime verified:
+CPython 3.11.18 at its own prefix, fastapi 0.162.7, OpenSSL 3.5.9, SQLite 3.53.1.
+
+### External state
+
+- Production app untouched: PID 38864, backend 38866 on :8765, health 200.
+- Port **8899** still held by dev backend PID 97193, profile
+  `/private/tmp/vantage-iso`, `stale: true`. **Not stopped** — awaiting the
+  owner's authorization.
+- No XCTest toolchain (`swift test` cannot run). The 8 existing Swift unit-test
+  additions in `BackendManagerStateTests.swift` were **not executed**; the
+  executed evidence is the harness.
+
+### Sentinel candidate installed — 2026-11-26 21:52
+
+Authorized by the user. Installed with `installers/macos/install_app.sh`
+(validates source signature, backs up, stages beside the destination, swaps,
+restores on failure).
+
+| Check | Result |
+|---|---|
+| Source revision | `9d20c0b` (bundle check confirms) |
+| Installed binary | 2026-11-26 21:52, 33,703,072 bytes, both Sentinel strings present |
+| Signature | `codesign --verify --strict` passes |
+| Rollback copies | `~/.jarvis-rollback-20261126-215137.app` (284M) and `/Applications/Vantage.app.backup-20261126-215230` |
+| Nesting / staging | none |
+
+Shutdown was clean: SIGTERM to app 38864 exited in 1s and its own teardown
+released :8765 (port verified FREE, no leftover processes) before the swap.
+
+After relaunch (plain `open -n`): app **44528**, backend **44531** as its direct
+child, interpreter under `Contents/Resources/python`, `source_root` exactly
+`/Applications/Vantage.app/Contents/Resources`, profile `~/.jarvis-forge`,
+`stale: False`, no stale ownership record.
+
+Production data unchanged across the install: **92 memories, 335 messages,
+119 ai_chats** — identical to the pre-install baseline. `/health` 200,
+`/memory` returns float `importance` and bool `pinned` (the decode fix holds),
+`/health/identity` 200. Startup trace: `BACKEND_PROCESS_STARTED pid=44531` →
+`REFRESH_HEALTH_RESULT healthy=true state=running`, holding.
+
+Port 8899 dev backend (PID 97193, isolated profile) was not touched.
+
+## 42. Native window lifecycle — 2026-11-26
+
+Source `13ad21a`. Candidate: `macos/Vantage/Vantage.app`, built and signed,
+**not installed** — awaiting authorization.
+
+### Confirmed root cause
+
+Closing the window and clicking the Dock icon left Vantage running with no
+interface; only quit-and-relaunch brought it back. From the source:
+
+1. `applicationShouldHandleReopen` returned **`false` unconditionally**. That
+   tells AppKit "handled it, create nothing" — with no window shown, the click
+   was a no-op.
+2. The helper it called, `AnywhereController.openMainWindow()`, fell back to
+   `NSApp.sendAction(#selector(NSApplication.newWindowForTab(_:)))`.
+   `newWindowForTab:` is a tab-bar command, not a window factory: on macOS 13+
+   it creates nothing.
+
+So no code path ever showed a closed window again.
+
+### Fix
+
+| Piece | Role |
+|---|---|
+| `MainWindowRegistry` | Holds the real `NSWindow`, captured by a zero-size `NSViewRepresentable` on the scene content |
+| `applicationShouldHandleReopen` | Restores that window (deminiaturizing if needed) → `false`; `true` **only** when no window exists, the one case asking SwiftUI to build one |
+| `MainWindowFactory` | Captures `openWindow(id:)` from the scene (its only reachable scope); coalesces rapid requests |
+| `AnywhereController.openMainWindow()` | Same registry, so Dock / menu bar / palette share one path (was three) |
+| `applicationShouldTerminateAfterLastWindowClosed` | `false`, stated explicitly — closing must not stop the backend |
+| "Show Main Window" (⌘0) | Menu action for the same behaviour |
+
+### Measured facts that shaped it (probe, not inference)
+
+- `windowNumber` does **not** change on close — it cannot distinguish closed
+  from hidden. An earlier draft gated on it and would have reported "restored"
+  while showing nothing: the original bug reintroduced.
+- A weak reference to a closed window is **not** nilled; AppKit keeps it.
+- `isVisible` goes `false` on close and `true` after `makeKeyAndOrderFront`, so
+  a closed window is genuinely reusable.
+- `canBecomeMain` is **false** for a real window until it is on screen, and
+  `viewDidMoveToWindow` fires before that — so the first draft, which gated
+  registration on it, would have rejected the actual main window silently. The
+  palette is excluded by identity (`AnywhereController.panelWindow`) instead.
+
+### Verification
+
+`Vantage --verify-window` — launch-argument path, exits before any window or
+backend starts, builds real `NSWindow`s off-screen, takes no focus: **12/12,
+exit 0**, including "show() restores a closed window to visible", "decision asks
+for a rebuild only when no window exists", and "rapid rebuild requests coalesce
+to one".
+
+Sentinel regression: `--verify-recovery` still **20/20**, exit 0.
+
+### Not verified
+
+Physical Dock clicks, Minimize/Hide/⌘W/⌘Q and streaming-during-reopen (brief
+items A–J) require a real GUI session. Left for manual acceptance after install.
+No synthesised input or screen capture was used.
+
+### Window-lifecycle candidate installed — 2026-11-26 23:50
+
+Authorized by the user. Installed via `installers/macos/install_app.sh`
+(validates source → backs up → stages → swaps → restores on failure).
+
+| Check | Result |
+|---|---|
+| Source | `1d5df95` |
+| Installed binary | 2026-11-26 23:50, window fix string present |
+| Signature | `codesign --verify --strict` passes |
+| Nesting / staging | none |
+| Rollback | `~/Vantage-rollback-20261126-235018.app` and `/Applications/Vantage.app.backup-20261126-235045` |
+
+Shutdown was clean: SIGTERM to the previous app exited in 1s and released
+:8765 (verified FREE, no orphans) before the swap.
+
+After relaunch (plain `open -n`): app **46826**, backend **46829** as its direct
+child, packaged interpreter, `source_root` `/Applications/Vantage.app/Contents/Resources`,
+profile `~/.jarvis-forge`, `stale: False`.
+
+Production data unchanged: **92 memories, 340 messages, 120 ai_chats** —
+identical to the pre-install baseline.
+
+`--verify-window` run against the **installed** binary: **12/12, exit 0**,
+including "show() restores a closed window to visible". The run exited before
+starting a window or backend and did not disturb the running app (same PIDs
+before and after, health 200).
+
+### Manual acceptance still required — **superseded 2026-11-27**
+
+Brief items A–J need a real GUI session and were not performed at install time:
+physical Dock click after closing, Minimize restore, Hide/reactivate, ⌘W,
+repeated reopen with no duplicate windows or backends, close/reopen during
+streaming, close/reopen during recovery, ⌘Q, relaunch, and reopen with the
+backend unavailable. See §43 for the GUI acceptance run done 2026-11-27.
+
+## 43. GUI acceptance run — brief items A–J — 2026-11-27
+
+Authorized by the owner ("my study is end so you can popup and test app";
+"Unlocked now"). Run against the **installed** bundle in `/Applications`,
+bundle from source `1d5df95`, no rebuild and no reinstall. Every backend below
+is the app's own child; the production profile `~/.jarvis-forge` was opened
+read-only for verification and never written except by the app itself.
+
+**Supersedes an earlier version of this section (commit `2c13e3b`).** That
+version's A/D/B/J readings came from two broken tools and are withdrawn — see
+"Measurement corrections" below. The verdicts here are from a compiled
+`CGWindowListCopyWindowInfo` helper and an Accessibility press that both were
+validated against independently observable effects.
+
+### Results
+
+| # | Case | Verdict | Physical observation |
+|---|---|---|---|
+| A | Close → Dock click restores window | **PASS (restore) / note** | Window ▸ Close → `CGWindowList` shows **no** `layer==0` Vantage content window while the process stays alive → physical Dock click → content window back. Restored as a **new** window object (#703 → #775), not the same `NSWindow`. The user-visible requirement ("window comes back") holds; the object identity does not. |
+| B | Minimize → Dock click restores | **PASS** | ⌘M (virtualKey 46) → `AXMinimized=true`, window offscreen → Dock click → onscreen, `AXMinimized=false`, **same** window #817. |
+| C | Hide → reactivate shows window | **PASS** | Vantage ▸ Hide → offscreen, AX `visible=false`, `frontmost=false` → Dock click → onscreen, `visible=true`, `frontmost=true`, same window #817. |
+| D | ⌘W → reopen, previous state remains | **FAIL (state not restored)** | Navigate to Voice Operator (pref `voiceOperator`, content window title `Voice Operator`) → ⌘W (window hidden, process alive) → Dock reopen → window **#962 titled `Home`**, same 900×552 frame. Also fails across a full quit+relaunch: app 15650, pref still `voiceOperator`, window **#968 `Home`**. The saved destination is persisted but never applied — see Finding 1. |
+| F | Close/reopen while streaming → conversation consistent | **NOT TESTED live** | Accessibility exposes no transcript/send controls for this app, so a stream could not be started and interrupted from the harness, and stopping the production backend was forbidden. **Not** covered by the harnesses. |
+| G | Close/reopen while backend recovering → recovery continues | **NOT TESTED live / PASS mechanically** | Inducing a real crash on the installed backend was forbidden by the standing constraint. The recovery state machine is proven by `--verify-recovery` **20/20** (below); the live GUI path is not. |
+| H | ⌘Q → app **and** owned backend terminate | **PASS** | Vantage ▸ Quit → app gone, backend gone, 0 listeners on 8765, connection refused. Re-confirmed on a clean launch (`env -u CLAUDE_PID -u XPC_SERVICE_NAME -u CLAUDE_CODE_ENTRYPOINT open -a …`). |
+| I | Relaunch after quit → normal authenticated startup | **PASS** | Relaunch → app 15650 / backend 15653 as its **direct child**, `/health` **200**, identity `service=vantage-backend pid=15653 app_version=0.2.0 python=3.11.18 profile=~/.jarvis-forge source_root=/Applications/Vantage.app/Contents/Resources`, `code.stale=false`; data intact (138 conversations, `SESS-9ceb64be77d1` `message_count=5`). |
+| J | Reopen while backend unavailable → recovery card shows | **PASS (three trials + one ⌘W trial)** | Backend ▸ Disconnect → backend `[none]` → close window (menu Close in three trials, ⌘W in one) → Dock reopen → window returns **and the backend stays `[none]`**; no new `CONNECT_BEGIN` in the trace. Recovery surface renders. |
+
+### Measurement corrections (why §43 was rewritten)
+
+1. **`CGWindowListCopyWindowInfo` under JXA returns `count=undefined` / not an
+   array** for this app. Every earlier "on-screen window" reading built on it
+   was invalid. Replaced with a compiled Swift helper; all A/B/C/D/J readings
+   above are from it.
+2. **`Window ▸ Minimize` reported `enabled=false` and did nothing** through the
+   menu; a real ⌘M (`CGEvent`, virtualKey 46) produced `AXMinimized=true`.
+3. **Window ▸ Close silently no-op'd when Vantage was not frontmost.** Fixed by
+   pressing ⌘W or the Accessibility Close, with output captured.
+4. **The saved-navigation path was thought dead because a synthetic click on a
+   sidebar row only produced hover.** An `AXUIElementPerformAction(kAXPressAction)`
+   on the row **does** navigate: pref cycles `smartfiles → voiceOperator → home →
+   voiceOperator`, and the window title follows. So Test D's failure is a real
+   product defect, not a harness artifact.
+
+### Covered mechanically (installed binary, not a live GUI)
+
+| Harness | Result | What it proves |
+|---|---|---|
+| `Vantage --verify-recovery` | **20/20, exit 0** | Crash detected; automatic restart; an intentional stop is not respawned; bounded retry budget (attempts=3); an adopted backend is not supervised; 9 connection states; control policy; retry resets budget; generation 0→1; ≤1 recovery task at a time. Ran on isolated port `JARVIS_BACKEND_PORT=57901` and home `/private/tmp/vantage-verify-*`, never on 8765. |
+| `Vantage --verify-window` | **12/12, exit 0** | `show()` restores a closed window to visible; the reopen decision asks for a rebuild **only** when no window exists; rapid rebuild requests coalesce to one. Exits before starting a window or backend. |
+
+These build real objects and run the real code path; they are **not** a
+substitute for F or for the live recovery path in G.
+
+### Findings
+
+**1. Saved screen is never restored (product defect — fails Test D).**
+`NavigationHistory` persists the destination to `UserDefaults`
+(`vantage.nav.lastDestination`) and `NavigationHistory.shared` initialises from
+it, but `ContentView` holds `@State private var selection: NavItem = .home` and
+nothing ever seeds it from `history.current`. A launch therefore always shows
+**Home**, even though the pref says otherwise. Observed with the pref at
+`voiceOperator` while the window title is `Home`, both after a Dock reopen and
+after a full quit+relaunch. Fix (not done here): initialise `selection` from
+`NavigationHistory.shared.current` (and make the first `navigate` not get
+dropped by the `location == current` guard).
+
+**2. No "user disconnected" latch in `connect()`.**
+`BackendManager.connect()` / `startBackend()` are guarded only by
+`intentionalStop`, which crash supervision sets and clears around its own spawn.
+`connect()` never latches "the person chose Disconnect", so a `CONNECT_BEGIN`
+with the port free spawns a backend. Test J passes because a closed window
+usually leaves the `NSWindow` object alive, so `ContentView.task` does not re-run
+— an informal AppKit behaviour, not an explicit rule. In one run (J3) the close
+did destroy the content window (`(no Vantage content window)`), the Dock reopen
+built a **new** window #924 **and** respawned the backend (pid 14259, ppid = the
+app, `contam=0`, trace `CONNECT_BEGIN → BACKEND_START_REQUESTED →
+BACKEND_PROCESS_STARTED`). So Test J is **not** reliably stable. Recommended: an
+explicit `userDisconnected` flag cleared only by a manual Start/Connect.
+
+**3. Environment contamination produced two false readings first (corrected).**
+Backends spawned from tooling inherit `CLAUDE_PID` / `XPC_SERVICE_NAME`; on shell
+exit they reparent to PID 1 (`run.py` sets no guardian without
+`JARVIS_GUARDIAN_PID`) and keep answering health — which read as "backend
+respawns" and "orphan after quit". H/I/J were re-run with
+`env -u CLAUDE_PID -u XPC_SERVICE_NAME -u CLAUDE_CODE_ENTRYPOINT open -a
+/Applications/Vantage.app` and verified `contam=0`. The production backend was
+never stopped for testing.
+
+### State left behind
+
+App **15650**, backend **15653** as its direct child, `/health` **200**,
+identity above, 138 conversations and `SESS-9ceb64be77d1` intact. One content
+window `#968`, 900×552 at (226,137), onscreen, title `Home` (Finding 1), not
+minimized. No files, databases or profiles deleted; nothing rebuilt or
+reinstalled. Evidence: `/tmp/vantage-accept/tool/` (`winlist`, `input`, `mini`,
+`axpress`, and `A.txt`/`BC.txt`/`D-final.txt`/`J2.txt`–`J6.txt`/`verify_spawn.txt`).
+
+## 44. Both §43 defects repaired — 2026-11-27
+
+Implements the two fixes §43 demonstrated. Source commits `fa872c1` (both
+repairs) and `8a17471` (verifier scoping). Not installed — see "Delivery".
+
+### Navigation restoration (was: Test D failed)
+
+`ContentView.selection` was `@State = .home` while the saved destination was
+written to `NavigationHistory`/`UserDefaults` and never read back. It is now a
+**computed read of `history.current`**, so the restored entry is the single
+source of truth rather than a second copy. `NavigationHistory.shared` already
+initialised from `LastDestination.read()`, so creation, window recreation and a
+full relaunch restore by the same path; an invalid value decodes to nil and
+falls back to Home. The sidebar's `@Binding` became a read-only value so a row
+cannot be a second writer that bypasses the history.
+
+### Intentional disconnect (was: Test J passed only by accident)
+
+`connect()` spawned whenever the port was free, so a window rebuilt after Close
+re-ran `ContentView.task` and restarted what the person had stopped. Added
+`LifecycleIntent` (`none` / `sceneAppearing` / `explicitReconnect` /
+`disconnected`): process-scoped and **not persisted**, so a fresh launch still
+connects normally. Scene appearance, health polling, wake and automatic
+recovery all refuse while disconnected; only an explicit Connect, Start,
+Restart or Retry clears the latch. Generation checks, single-flight recovery
+and the bounded budget are unchanged.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `--verify-navigation` (new) | **13/13, exit 0** |
+| `--verify-recovery` | **30/30, exit 0** (7 new intent checks) |
+| `--verify-window` | **12/12, exit 0** (unchanged) |
+| All three, run inside the packaged candidate | **55/55** |
+
+All backend runs used an isolated profile and ports 587xx; none touched 8765.
+
+**Driven live on the dev build with Accessibility** (the instruments §43
+invalidated were not reused):
+
+- Seeded `voiceOperator` / `codingWorkflow` / `research` → the **detail pane**
+  rendered Voice Operator / Coding / Research (checked by heading and body
+  text, not the window title alone). Seeded `not-a-screen` → Home.
+- Disconnect via the Backend menu → backend gone, UI "Stopped / User
+  disconnected". Then `Window ▸ Close` → `Window ▸ Show Main Window`: the
+  window returned **and no backend started** — no `CONNECT_BEGIN` after the
+  disconnect, no child process, UI still "Stopped / User disconnected".
+  An explicit `Backend ▸ Connect` then produced **exactly one** authenticated
+  backend (`intent=explicitReconnect`, `IDENTITY_ACCEPTED`).
+
+### A bug found in the verifier itself
+
+`--verify-navigation` run from the packaged binary shares the
+`com.jarvisforge.vantage` defaults domain with the installed app and **overwrote
+the person's saved destination** (`voiceOperator` → `codingWorkflow`). Caught by
+reading the value back after the run and restored. `LastDestination` now honours
+`VANTAGE_DEFAULTS_SUITE`, and the verifier refuses to run without one.
+
+### Delivery
+
+- **Not installed.** `/Applications/Vantage.app` is untouched (app 15650,
+  backend 15653, `/health` 200).
+- Candidate: `macos/Vantage/Vantage.app`, revision `8a17471`, version 0.2.0,
+  ad-hoc signed (`codesign --verify --strict` OK), binary sha256
+  `89787e11e6a21b49206f06bf4f48779d5c6b375705fd251912e4d3f847e58bba`,
+  `--check` reports "matches the checkout at 8a17471". `working_tree=dirty` with
+  `uncommitted_diff_sha256_16=e3b0c44298fc1c14` — that hash is the SHA-256 of
+  the **empty string**, which proves the tracked tree has no diff; the flag is
+  raised solely by the untracked `docs/PROJECT_REPORT_2026-11-21.md`, which is
+  pre-existing and deliberately left alone.
+
+**Remaining limitation:** streaming continuity (§43 case F / brief §11) is still
+**not verified**. It needs an authorized interaction with a live model response;
+no claim is made for it.
+
+## 45. Install of 2d938d4 and live streaming acceptance — 2026-11-27
+
+Authorized install (owner: "Approved. Install the latest Vantage candidate").
+Two installs were performed because the first exposed a structural gap in the
+verification harnesses; §44's build (`8a17471`), then this one.
+
+### Installed
+
+| Fact | Value |
+|---|---|
+| revision | `2d938d4` |
+| version | 0.2.0 |
+| binary sha256 | `36d6db2ec48f3a1fd39f9c3dc8e5132211a0fc09eb2664fbdae29ce087bbc77d` |
+| signature | ad-hoc, `com.jarvisforge.vantage`, `codesign --verify --strict` OK |
+| runtime | app 23212, backend 23269 as its direct child, one listener on 8765 |
+| identity | `source_root=/Applications/Vantage.app/Contents/Resources`, profile `~/.jarvis-forge`, `stale=false` |
+
+Install was transactional: `ditto` to `/Applications/.Vantage.staging-<pid>`,
+signature verify **before** the swap, rename old aside, rename new in, signature
+verify again, and roll back by moving the old bundle back if either check
+failed. Verified backups in `~/AppData/vantage-install-backups/`. The previous
+two bundles were preserved there rather than deleted.
+
+### Data preservation
+
+Baseline captured before the first install, re-measured after the second:
+
+| | before | after |
+|---|---|---|
+| conversations | 138 | 143 (138 + 5 created during this work) |
+| messages | 340 | 346 |
+| memories | 50 | 50 |
+| baseline `SESS-9ceb64be77d1` | 5 msgs | 5 msgs |
+| profile size | 18M | 18M |
+
+The 5 new conversations are my 4 test streams plus one `'hi'` exchange the
+person made in the app at 12:15:24 — which incidentally proves the installed
+app's own chat path works.
+
+### Live streaming continuity — PASS
+
+Real provider (`groq/openai/gpt-oss-120b`), real SSE stream from the installed
+app's backend, with prompts chosen to generate for several seconds so the window
+operations land **mid-generation**. The harness waits until tokens are actually
+flowing before touching anything.
+
+| Operation during the stream | tokens at the sample |
+|---|---|
+| tokens flowing (baseline) | 83 |
+| close window | 1644 |
+| reopen (Dock path) | 2399 |
+| minimize / restore | 2399 |
+| hide / reactivate | 2399 |
+| navigate away / back | 2399 |
+| stream ended | 2399 |
+
+- **Backend pid identical** before and after (23269); no restart.
+- **Exactly one** `request_id` and **one** `done` frame — no duplicated request.
+- The stored reply is **byte-complete**: a 400-item answer, 6181 chars, starts
+  at `1. Item 1` and ends at `400. Item 400`.
+- No lost tokens across close/reopen: the count grew 83 → 1644 → 2399 while the
+  window was being destroyed and rebuilt.
+
+Note on scope: the stream was driven through the same `GET /command/stream` SSE
+route the app's own `streamEvents` consumes, not by typing into the transcript
+(no AX transcript controls exist for this app). What this proves is that the
+backend→provider stream is unaffected by window recreation; it does not exercise
+the SwiftUI view's own rendering of deltas.
+
+### Harness isolation — closed structurally
+
+`--verify-window` had **no guard at all**, and neither guarded harness checked
+the support directory. Since the stores resolve `JARVIS_HOME` and
+`VANTAGE_SUPPORT_DIR`, a verification run from the packaged binary shared the
+real profile, Application Support and defaults domain with the installed app —
+which is how §44's navigation verifier overwrote the person's saved screen.
+
+All three now refuse unless `JARVIS_HOME` is a throwaway profile **and**
+`VANTAGE_SUPPORT_DIR` is set outside `$HOME`; the navigation verifier also
+requires `VANTAGE_DEFAULTS_SUITE`. Proven: window refuses with no env, with home
+only, and with a support dir inside home; recovery refuses with home only; the
+fully isolated form runs. Re-run on the **installed** binary: window 12/12,
+navigation 13/13, recovery 30/30, production untouched throughout.
+
+### Remaining genuine gaps
+
+1. **Streaming was not driven from inside the transcript UI** (see scope note).
+   No AX transcript/send controls exist, so the app's own delta rendering and
+   draft handling during recreation are still unexercised.
+2. **`/conversations` stores only the assistant reply** for a `/command/stream`
+   turn (1 message, not user+assistant). That is pre-existing backend behaviour,
+   not a regression from this work, and was left alone.
+3. The installed bundle reports `revision: null` through `/health/identity`
+   (`fingerprint 0.2.0@unknown`); provenance is correct on disk. Pre-existing.
+
+## 46. E12 release readiness — closed 2026-11-27
+
+`E12-release` was the last unblocked task in the queue. Its actual blocker was
+*"installed-app replacement is a user action"* — which §45 satisfied, so the
+task could be completed rather than deferred.
+
+### What was produced
+
+| Artifact | Value |
+|---|---|
+| DMG | `dist/Vantage-0.2.0.dmg`, 99 MB, signed and verified |
+| bundled app | `com.jarvisforge.vantage`, version 0.2.0 |
+| provenance | `revision=3e23836`, now present on the DMG path |
+| installed app | `/Applications/Vantage.app`, revision `2d938d4` |
+
+The DMG's Swift binary is a separate clean release build (`715e0ff…`) from the
+installed bundle (`36d6db2…`); they differ because each is its own signed
+release build, and `strings` confirms the DMG binary carries every repair
+(`verify-navigation`, `CONNECT_REFUSED`, `explicitReconnect`, `sceneAppearing`,
+and both harness guards).
+
+### A real release defect found and fixed
+
+**The DMG shipped a bundle with no `BUILD_PROVENANCE.txt`.** Two build paths
+produce this bundle — `scripts/build_native_bundle.py` (stamped provenance) and
+`macos/Vantage/assemble_app.sh`, which the DMG actually uses (did not). The
+one artifact a person installs was the one that could not be traced to a
+commit. Fixed in `9e4d62e`; both paths now stamp `version=`, `revision=` and
+`working_tree=`, and two tests pin it.
+
+### Verification
+
+`tests/test_r106_dmg_ships_either_artifact.py tests/test_release_pipeline.py`
+→ **11 passed** (6 existing + 5 after adding the two provenance tests; the DMG
+test file ran 5 passed on its own).
+
+### Queue state
+
+102 tasks: **98 completed**, 4 blocked, 0 pending. Every remaining task needs an
+owner decision or hardware that is not here:
+
+- `R6.4-capability-registry-gate-or-delete` — wire the capability registry as a
+  live gate (which would refuse a working provider) **or** delete the module.
+- `R6.4c-email-organize-operations` — implement a real gated IMAP/Maildir
+  archive operation **or** keep the honest "not supported" reply.
+- `R7-android-companion` — needs a device or emulator; none is present.
+- `V15-desktop-automation` — P0 desktop automation, measured end to end.
+
+## 47. Owner decisions executed — desktop automation, registry, email, Android — 2026-11-27
+
+The owner resolved the four blocked tasks. This section records what was
+actually built and observed. Candidate revision `0b9f2e6`; **not installed**.
+
+### V15 — desktop automation: repaired and demonstrated
+
+The stack was far more complete than the queue said: 19 native desktop tools
+over a compiled Swift executor (CGEvent + AXUIElement), a planner, missions,
+approvals and cancellation. All four macOS permissions read **granted**
+(`accessibility=True post_events=True`). What was broken was the *lookup*:
+
+| Defect | Evidence | Fix |
+|---|---|---|
+| An element's name can live in `AXValue` | Finder file rows carry the name in `value` only; the file was unreachable by name, and the only hits were two menu items whose *title* matched | matching reads `value` |
+| Substring matching made one-character names unusable | `press_element("Calculator","5")` → `target_ambiguous`, so no digit could be pressed | an exact name wins when exactly one element has it; genuine ambiguity still reported with its candidates |
+| AXPress can succeed doing nothing | a Finder file row accepts AXPress (`ax_error 0`) and opens no document | when AXPress succeeds but the element advertises `AXOpen`/`AXConfirm`, that action is tried; the result names which action ran |
+| `set_element_value` unreachable | Swift implemented it; no Python wrapper, no tool spec | wrapper + `desktop_set_element_value` (DESTRUCTIVE, gated); an empty keyword now means "the element with this role", only when exactly one has it |
+
+Observed live, not inferred:
+- cursor move 811 → 871 and back, `status: verified`;
+- `open -a Calculator` → `windows` reports `verified`, 1 window; AX tree read (781 elements on Finder);
+- pressing the scratch file **by name, no coordinates** → `press_action: AXConfirm`, and TextEdit really opened `vantage_click_target.txt` (confirmed by the document list and a screenshot);
+- writing `"Vantage wrote this by name"` into TextEdit's `AXTextArea` → `verified`, and TextEdit's own `text of document 1` returns exactly that.
+
+Executor CDHash `533bfcf4…`, promoted via `build.sh --promote`. The Accessibility
+grant survived the identity change (`accessibility=True` after promotion), so no
+re-grant was needed.
+
+**Desktop missions can now prove their outcome.** They were created with
+`conditions=[]`, so `verdict()` could never be `verified` and every run ended
+UNKNOWN. A `desktop_element` verifier kind was added — it observes an AX element
+by name/role, optionally inverted — and each `desktop_press_element` step now
+carries one against the element it pressed. A coordinate click or keystroke
+names nothing stable, so it gets no condition and stays honestly UNKNOWN.
+Observed: the observer returns `present-enabled` for the real Finder element and
+`absent` for a name that is not there.
+
+**Voice Operator** had no way to stop a parked plan: Deny decides one step and
+leaves the mission open. Added `cancelPendingDesktop` → `POST /missions/{id}/cancel`
+(route confirmed live: 409 on a nonexistent id) and a "Cancel plan" button.
+
+### R6.4 — capability registry: repaired, not deleted
+
+The defect was one condition: a capability was granted only when a static
+profile declared it, so "no hand-written profile" read as "cannot". The live
+configured provider (`openai_compatible`) and 9router were both judged unable to
+chat. `TEXT` now follows two honest sources — a recorded completion in the
+route-health ledger, and the configured-provider catalogue
+(`provider_categories.CATEGORY_PROVIDERS`), which is durable and readable from
+the API process (the ledger is in-process to the gateway, so it alone could not
+answer there). Everything else still returns False: unknown providers are
+refused, and a text success never grants vision or tool-calling. Capability
+only — permission, authorization and safety are untouched.
+
+Observed: `openai_compatible` and `groq`/`9router`/`openai` → TEXT True,
+VISION False; an unknown provider → False. Tests r88/r94 pinned the old defect
+and were rewritten to pin the honest contract. Provider/gateway/security sweep:
+**442 passed, 2 skipped**.
+
+### R6.4c — email organization: real and verified
+
+Neither provider implemented a move, so "organize my email" could only answer
+"not supported". `LocalMailProvider.move` now files a real `.eml` and verifies
+by reading **both** folders back; `move_email` is DESTRUCTIVE, confirmation-gated
+and non-reversible, refuses folder names that could escape the maildir, and a
+backend without filing inherits a default that says so. IMAP move is deliberately
+not implemented — it needs folder enumeration and an archive-vs-flag decision on
+a real account, and testing must not touch one.
+
+Observed on isolated maildirs: `MSG-1` moved inbox → archive with `verified:
+true`, inbox left holding only `MSG-2`; missing message and `../escape` refused
+with the maildir unchanged; the tool reports `Verification.SUCCESS` from the
+backend's readback. Email suite: **120 passed**.
+
+### R7 — Android companion: device acceptance done, build blocked
+
+The AVD `eg34` existed from an earlier session and the emulator **booted**
+(Android 14 / SDK 34, arm64). The existing APK installed and **ran**: pid 4483,
+`MainActivity` resumed, no crash, and the real pairing screen rendered (laptop
+address, certificate fingerprint, pairing code, "The certificate is pinned; an
+impostor fails before any data is sent").
+
+What could not be done: **rebuilding**. AGP 8.7.3 is not in the local offline
+cache and downloading it was forbidden; the installed APK is from 2026-11-23 and
+`git log --since` confirms **no Android source has changed** since, so it
+faithfully represents the tree. Pairing, authentication and command execution
+were **not** exercised: the companion gateway is hard-gated on LAN mode, which
+would widen the backend from loopback to `0.0.0.0` — a security posture change
+not authorized for a test.
+
+### Release identity
+
+The DMG previously rebuilt a separate app, so it could not be shown to be the
+artifact that was verified. `build_dmg.sh --from-app PATH` verifies a bundle's
+signature and packages it as-is. The DMG now ships the candidate **byte for
+byte**: binary sha `b2d1a332…` identical inside and outside, revision `0b9f2e6`,
+signature valid, DMG sha `7c83ec17…`.
+
+### Honest remaining limits
+
+- Streaming continuity still verified through the SSE route, not from inside the
+  transcript UI (unchanged from §45).
+- Android pairing/auth/commands need LAN mode authorized, or a device with the
+  gateway reachable.
+- Visual targeting (screen observation → click coordinates) exists as OCR word
+  boxes but is not wired to `desktop_press_element`; semantic AX targeting
+  covers the tested cases.
+
+## 48. Devices workspace — device state truth, and the workspace itself — 2026-11-27
+
+### What changed
+
+**Device-list truth (defect).** `GET /devices` served the registry's in-memory
+cache and never re-read it. The companion gateway runs in a *separate process*
+and writes device rows straight to SQLite when a phone pairs, so the backend
+kept showing a phone that was actively issuing commands as
+`online: true, auth_state: "unpaired"` — the online flag from one writer, the
+auth state from another. This is exactly the "shown as not connected although
+it is" state the Devices workspace must never present. The route now calls
+`registry.refresh()` first.
+
+The regression test (`test_devices_route_reloads_devices_written_by_another_process`)
+writes through a separate registry instance **after** the app has started and
+asserts the backend's cache really lacks the row. Both halves matter: a second
+`get_device_registry()` returns the backend's own instance, and a row written
+before startup is loaded by the core at first use — either would pass with the
+fix reverted. Verified by reverting: the test fails, then passes when restored.
+
+**LAN-off means loopback, not "no gateway".** The gateway used to refuse to
+start unless LAN mode was on, which made the only secure pairing path a
+widened backend — the trade the device platform must not make. It now starts
+either way; LAN mode decides only how widely it binds. The old test pinned the
+refusal, so it was rewritten to assert the stronger invariant: with LAN mode
+off the process *actually listens* on `127.0.0.1` alone, read from `lsof`
+rather than from the flag that was passed.
+
+**The workspace (feature).** `DevicesView` is now master-detail: "This Mac"
+(gateway binding, the running backend's identity from `/health/identity`,
+Start Pairing, pending approvals, a setup guide) and a page per device
+(connection state, capabilities, permission rows, per-device activity, revoke).
+Every control is backed by a route that exists. `GET /audit` gained an optional
+`device` filter so a device page can show that device's rows.
+
+Two states are kept apart deliberately: a device with a live session but a
+stopped gateway reads "Gateway down", and a paired but silent device reads
+"Not connected". Neither reads as connected.
+
+There is deliberately **no Grant control**: `POST /permissions/{tool}/grant`
+does not exist and `policy.grant` has no caller — writing `granted=1` also
+downgrades a CONFIRM-tier tool to EXECUTE, handing out authority the owner was
+never offered. The page offers the two mutations that exist: revoke, and
+restore a denial back to declared policy.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_companion_server.py` + `test_phone_device_identity.py` + `test_companion_gateway.py` | 53 passed, 1 skipped |
+| `tests/ -k audit` | 106 passed |
+| New regression test, fix reverted | FAIL (as intended) |
+| New regression test, fix restored | PASS |
+| `swift build --package-path macos/Vantage` | exit 0 |
+| `installers/macos/install_app.sh` | exit 0, backup `/Applications/Vantage.app.backup-20261127-204510` |
+| Live: `/companion/status` | `{"running":true,"port":8766,"lan_mode":false}` |
+| Live: `/audit?limit=5&device=EMU-EG34` | 1 row, device `EMU-EG34` |
+| Live: `POST /companion/pairing-code` | 16-char code, TTL 120s, fingerprint present |
+
+### Not verified
+
+- **The rendered workspace was not seen.** The Mac was at the lock screen
+  throughout, so the app had no capturable window and AX enumeration returned
+  zero windows. The code compiles and every route it calls answers live, but
+  the layout, the section flow and the button wiring were not visually
+  confirmed. Treat the screen as NOT TESTED until someone is at the machine.
+- Devices still show `auth_state: "unpaired"` for `EMU-EG34` and
+  `phone_c6ea4582`. Those rows were written by the **old** gateway bundle before
+  the paired-state fix. The fix is in the code and is what a new pairing writes;
+  the existing rows are stale data, not a live defect. Re-pairing, or a
+  one-time correction of those two rows, would clear it.
+
+## 49. Update — 2026-11-27 (device state is four facts; the Mac's own row was unreachable)
+
+The previous entry left two things open: `EMU-EG34` and `phone_c6ea4582` still
+read `auth_state: "unpaired"`, and the Mac's own page was unreachable. Both are
+now understood; one is fixed, the other is deliberately left alone.
+
+### 49.1 A device that had never been heard from was shown as Connected
+
+Measured in the live profile: **every** device row had `last_seen = NULL` while
+paired phones carried `online = 1`. `online` is set by the gateway at redeem and
+is never cleared, and `jarvis/security/policy.py:243` refuses actions aimed at a
+device whose `online` is false — so it is the policy engine's eligibility flag
+and could not be made to expire. The Mac rendered it as "Connected".
+
+The connection word now comes from evidence: the gateway stamps `mark_seen` on
+every authenticated proxy request (`_note_activity`), and `/devices` derives
+`reachability` from the age of `last_seen` (15-minute window). The field is
+named `reachability` because `DeviceSpec.connection` already carries the
+transport list — the first attempt reused that name and silently blanked it.
+
+Proven end to end: a throwaway probe device redeemed a real code, made one
+proxied request, and its `last_seen` advanced `16:46:02 → 16:46:38`; the probe
+was then revoked and its row deleted. The owner's four rows were untouched.
+
+### 49.2 "Connected" and "paired" were still not enough: Session had no data
+
+The gateway's `_sessions` stored `(expiry, surface, client)` and never the
+device id, so nothing could honestly say whether a device held a live session.
+"Paired but signed out" and "never paired" were indistinguishable. The store now
+carries the bound device id, and `/companion/sessions` — **loopback only, ids
+and second counts only, never a token** — lets the backend's `/devices` report
+`session_state` as `valid` / `expired` / `revoked` / `unknown`. `unknown` means
+the gateway could not be asked and must not be rendered as a sign-out.
+
+The Devices detail pane now has four separate cards: **Trust** (from
+`auth_state`), **Connection** (from request evidence), **Session** (from the
+gateway's store) and **Capabilities**, plus Permissions, Activity and Danger
+Zone. No single boolean is asked to answer more than one question.
+
+### 49.3 The Mac's own row could not be selected
+
+Found by pressing the real control: "This Mac" was tagged `nil` in a
+`List(selection: String?)`, which SwiftUI treats as *not a selectable row*. The
+outline's selected row never changed when it was clicked (read back via
+`AXSelectedRows`). This predates the session's work — present since `53cc7f3`.
+
+It matters because pairing can only be started from the This Mac page
+(`/companion/pairing-code` is loopback-only), so after opening any device there
+was no way back to the only place a pairing begins. Fixed with a reserved
+`hostSelection` tag and a default selection.
+
+### 49.4 The two stale rows: the evidence says re-pair, not rewrite
+
+Both `EMU-EG34` and `phone_c6ea4582` carry `metadata` keys that only the
+gateway's `_register_device` writes (`gateway_client`, `device_name` — no other
+writer in the tree), so a redeem did happen, under a gateway build older than
+the paired-state fix.
+
+They were **not** rewritten to `paired`. `is_paired` is an authorization gate in
+both directions: `jarvis/tools/phone.py` refuses `send_to_device`,
+`ping_device` and `remove_phone` without it, and `policy.py::_trust_sensitive`
+returns True — *always confirm* — for an unpaired target. Setting these rows to
+paired would remove a mandatory confirmation from devices whose `key_ref` and
+`fingerprint` are both empty on disk. `EMU-EG34`'s single audit row
+(`2026-11-27T14:27:09`, "what is the mac connection status") proves the caller
+reached `/command` through an authenticated session; it does not prove the HMAC
+`authenticate()` path ran, and `paired_at` is empty.
+
+The honest resolution is to leave them and let them re-pair: the gateway now
+writes `auth_state="paired"`, `paired_at`, `last_seen`, `key_ref` and
+`fingerprint` on redeem.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_phone_device_identity.py` | **17 passed** (route test fails with the fix reverted, passes restored) |
+| `tests/test_companion_gateway.py` | **35 passed, 1 skipped** |
+| `test_companion_server` + `test_r87_android_companion_state` + `test_phase97_phone_mac_workflow` + `test_phase71_phone_authority_hardening` + `test_command_idempotency_route` | **52 passed, 3 skipped** |
+| `swift build -c release --package-path macos/Vantage` | exit 0 (48.65s) |
+| Python import of `jarvis.api.app` + `jarvis.companion.gateway` | ok |
+| Live UI (installed bundle, before the Session work) | sidebar Unpaired for both emulator rows; detail TRUST "Not paired", CONNECTION "Unknown", "Last heard from: never" |
+
+### Not verified
+
+- ~~The Session card and the This Mac selection fix were not seen on screen.~~
+  **Superseded by §50.** The owner authorized the reinstall; both were observed
+  on the installed app and are recorded there.
+- Physical Android, Wi-Fi posture, missions and a verified release candidate
+  remain untouched by this entry.
+
+---
+
+## 50. Update — 2026-11-27 (the Devices screen was finally seen on screen)
+
+The owner authorized replacing `/Applications/Vantage.app` with the rebuilt
+candidate, which removed the blocker §49 recorded. Everything below was observed
+by pressing the real controls in the running app, not by reading a route.
+
+Installed bundle: version `0.2.0`, `revision=5b86cc9`, `working_tree=dirty`; app
+pid 52874, backend pid 52876 on `127.0.0.1:8765`, companion gateway pid 52887 on
+`127.0.0.1:8766` (loopback only, TLS). Driven with synthetic `CGEvent` clicks and
+the Accessibility tree; state was read back from `AXSelectedRows` and captured
+screenshots, not inferred.
+
+### 50.1 A silent degradation that no route test could catch
+
+`_live_gateway_sessions` built its URL as
+`http://127.0.0.1:{port}/companion/sessions`, but the companion gateway is
+**TLS-only**. Every call raised, every device was reported
+`session_state = "unknown"`, and the Session card would have claimed *"the
+gateway could not be asked"* permanently, on a gateway that was running.
+
+This is the failure mode the four-facts work was meant to avoid, arriving
+through the back door: **"unknown" is also the honest answer when the gateway
+really is down**, so the degradation is invisible. Worse, the existing route
+test had been passing for the wrong reason — it pointed `companion_port` at a
+free port, so the transport failure and the `"unknown"` assertion agreed with
+each other.
+
+The lookup now creates a `CERT_REQUIRED` context against the gateway's own
+certificate, the same trust anchor the pairing-code call uses. The certificate
+carries `IP Address:127.0.0.1` as a subject alternative name, so hostname
+checking works against loopback and is left **on**. Nothing relaxes
+verification. The route test now stubs the lookup to a known answer (it is
+about wiring), and a separate test pins the transport.
+
+### 50.2 The port was rendered as a quantity
+
+The pairing panel read:
+
+> enter address **127.0.0.1:8,766**
+
+`\(pairing.companion_port)` interpolates an `Int`, and `Text` groups digits for
+the current locale. A port is an identifier, not a quantity, so it is converted
+with `String(...)`. Re-captured: **127.0.0.1:8766**.
+
+### 50.3 These Mac row, on screen
+
+| Step | Outline selection after the click |
+|---|---|
+| click `phone_main` | `["iphone"]` |
+| click **This Mac** | `["Computer"]` |
+
+The detail pane returned to *"This Mac — The computer devices connect to. —
+GATEWAY — Companion gateway — Running — Listening on — This Mac only
+(8766)"*. Before the fix the second click left the selection on the device.
+
+### 50.4 Both Session copy branches, on screen
+
+`phone_main` (trust revoked):
+
+> **Can it act without pairing again?** — Revoked
+> Its trust is revoked, so any session it held is void. Pairing again with a
+> new code is the only way back.
+
+`car_main` (trust unpaired, no live session):
+
+> **Can it act without pairing again?** — Not signed in
+> It holds no live session: it either signed out or its token expired. Being
+> paired is unchanged — it can redeem a new pairing code when you mint one.
+
+The three dimensions are visibly distinct per device in the live payload:
+`laptop_main` unpaired/unknown/expired, `phone_main` revoked/revoked/revoked,
+`car_main` unpaired/unknown/expired, `EMU-EG34` unpaired/unknown/expired.
+
+**One copy observation, not fixed and not yet classified as a defect:** the
+"expired" branch says *"Being paired is unchanged"* even when the device's
+trust is **unpaired**, where "being paired" describes a state the device is not
+in. It is semantically defensible — session state genuinely does not change
+trust state — but reads oddly on a row that was never paired. Worth a decision
+rather than a silent edit.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `tests/test_phone_device_identity.py` | **19 passed** (on committed tree `5883fe9`) |
+| `tests/test_companion_gateway.py` | **35 passed, 1 skipped** — skip is "the companion gateway is not running here", a genuine prerequisite |
+| This Mac row selectable | PASS, read back via `AXSelectedRows` |
+| Pairing panel port | PASS, `127.0.0.1:8766` |
+| Session card, revoked branch | PASS (`phone_main`) |
+| Session card, expired branch | PASS (`car_main`) |
+| `swift build -c release --package-path macos/Vantage` | exit 0 |
+
+The `assemble_app.sh` guard added before this run is what makes the installed
+bundle trustworthy: an earlier install had packaged a stale release binary and
+shipped without the feature while everything reported success. The guard now
+refuses to assemble when any source file is newer than the binary.
+
+### Not done
+
+- Pairing-code **expiration** was not waited out (120 s); the panel showed the
+  countdown but no expiry was observed.
+- Copy-connection-details, pending approval, permission revoke/restore, audit
+  filtering, empty/loading/error states, resize, light/dark, keyboard nav,
+  close/reopen and relaunch remain unexercised **on screen**.
+- Physical Android, Wi-Fi posture, missions, §5 capability presets and a
+  verified release candidate are untouched.
+
+## 51. The window floor was below the layout's floor (2026-11-28)
+
+This surfaced while doing the resize half of §2 acceptance on the installed
+bundle (`5b86cc9`, pid 52874). A 640x480 size request came back as **800x552**
+— the declared minimum — and at that width the app navigation sidebar was
+clipped. `Vantage`, `PROJECT`, `WORKSPACE`, `COMMAND CENTRE`,
+`PROJECTS & MISSIONS` and the nav labels all rendered only their right
+portions. Two captures 11 s apart showed the same clipping, so it was layout,
+not a capture artifact.
+
+### Cause, by arithmetic
+
+| Pane | Constraint | Width |
+|---|---|---|
+| App sidebar | `ConversationSidebar.swift:60` `.frame(minWidth: 200, …)` | 200 |
+| Devices list | `DevicesView.swift:46` `.frame(minWidth: 300, …)` | 300 |
+| Devices detail | `DevicesView.swift:48` `.frame(minWidth: 380, …)` | 380 |
+| **Content minimum** | | **880** + split dividers |
+| **Window minimum** | `VantageApp.swift:60` `.frame(minWidth: 800, …)` | **800** |
+
+The window advertised a floor 80 pt below what its own panes require, so
+SwiftUI compressed the sidebar beneath its declared floor — the floor means
+nothing once a parent allows less.
+
+### Breakpoint measured, not guessed
+
+Swept the width in real captures of the installed window:
+
+| Width | Result |
+|---|---|
+| 850 | detail pane clips on its right edge |
+| 860 | sidebar leading padding gone, `PROJECT` clipped |
+| 870 | sidebar flush to the edge, no padding |
+| **880** | **clean — every label, both panes, full text** |
+| 900 | clean |
+| 1150 | clean, reflows |
+
+Also swept every `minWidth` in `Sources/`: the only competing page is
+`ArtifactsView` at 320 + 320, far below this, so 880 is the binding constraint.
+
+### Fix
+
+`VantageApp.swift` window floor `800` → `880`, with the arithmetic in a comment
+so the number is not mysterious to a later reader. The throwaway 800x520
+`NSWindow` in `WindowVerification.swift` is a fixture for registry tests and
+asserts nothing about size, so it was left alone.
+
+Commit `6a97bb1`.
+
+### Verified on screen, after reinstall
+
+Rebuilt (`swift build -c release` 44.28 s), reassembled
+(`assemble_app.sh release`), reinstalled to `/Applications/Vantage.app`
+(provenance `1df65cc`, `codesign verify` ok), relaunched (pid 54863, backend
+54877 running from the app bundle).
+
+| Check | Result |
+|---|---|
+| 640x480 request → clamped to | **880x552** (read back via System Events, independent of the app) |
+| Sidebar at the clamped minimum | PASS — every label complete, no clipping |
+| Height floor unchanged | 552 total = 520 content + chrome |
+
+### Not done
+
+- Widths between 880 and the current 900 were not re-swept after the fix; 880
+  and 900 both render clean, and 880 is now unreachable below the floor.
+- The rest of §2 (pairing expiry, copy details, approval, permission
+  revoke/restore, audit filtering, empty/error states, light/dark, keyboard nav,
+  close/reopen, relaunch) is still unexercised on screen.
+
+## 52. The pairing panel presented a dead code as live (2026-11-28)
+
+### Symptom
+
+The Add a Device panel, after a code was minted, read:
+
+> Pairing code
+> `3f9b34332627bacb`
+> Single use · expires in 120s. If it expires, start pairing again.
+
+Four minutes later it read exactly the same. The code had already been refused
+by the backend, but nothing on screen said so.
+
+### What was actually wrong
+
+`DevicesView.swift:389` interpolated `pairing.expires_in_seconds` — the static
+TTL constant the server sends once — into a fixed sentence. There was no
+elapsed-time source and no expiry branch, so the panel could not change no
+matter how long the panel stayed open. It was not a countdown that had frozen;
+it was a sentence that never counted.
+
+The backend was already correct and was left alone:
+`consume_pairing_code` (`jarvis/companion/gateway.py:148`) compares
+`time.monotonic()` against the stored expiry and returns `None`. Confirmed
+against the live gateway — redeeming the four-minute-old code returned
+**HTTP 403 `{"detail":"Invalid or expired pairing code"}`** over TLS with
+`--cacert ~/.jarvis-forge/companion/companion.crt` (verification not disabled).
+So no code was ever accepted after expiry; the defect was that the screen said
+otherwise, and the anti-phishing signal the panel exists to give was the false
+part.
+
+### Fix
+
+`mintedAt` records when the code arrived; `secondsRemaining` derives from it and
+`isExpired` reads that. A `.task(id: mintedAt)` ticker advances `now` once a
+second while a code is on screen. The live branch now says
+`expires in \(secondsRemaining(pairing))s`; the expired branch renders the code
+struck through with "This code expired. It can no longer pair a device — start
+pairing again for a fresh one." and drops the fingerprint and address, which no
+longer describe anything the user can act on.
+
+### Verified on screen
+
+Rebuilt (44.81 s), reassembled (codesign ok, 273M), reinstalled to
+`/Applications/Vantage.app`, relaunched as pid 56818.
+
+| Check | Result |
+|---|---|
+| Countdown tracks wall clock | **PASS** — 117 → 100 → 85 → 77 → 59 → 49 → 26 s |
+| Expiry transition, unattended | **PASS** — background poll exited on first match after 24 polls; panel then showed the struck code and "This code expired…" |
+| Backend still refuses an expired code | **PASS** — HTTP 403 |
+
+### Also found and implemented: no way to copy the connection details
+
+Brief §2 lists "copy connection details" as required acceptance. The file
+contained no pasteboard code at all, so the address, the 64-hex-character
+certificate fingerprint and the 16-character code all had to be transcribed by
+hand from a screen — a pairing failure that looks like a rejected code.
+
+Added `copyConnectionDetails(_:)` (same `NSPasteboard.general` pattern as
+`ConnectionsView.swift:393`) and a "Copy connection details" button that flips to
+"Copied". Also corrected Setup Guide step 2, which said "Enter address
+127.0.0.1" with no port while the panel beside it correctly showed
+`127.0.0.1:8766`; Android's own field placeholder is `192.168.1.50:8766`
+(`SetupScreen.kt`), confirming the port is expected.
+
+Status: **implemented, not accepted.** The build is clean and the backend suite
+still passes (54 passed, 1 skipped), but the button has not been pressed, and
+the clipboard has not been read back — the display was locked before that step
+could run.
+
+### Two measurements I got wrong, and why the record says so
+
+- **"The Setup Guide sheet dismisses itself after ~2.7 s."** False. A scripted
+  loop re-pressed "Setup Guide" while the sheet was already open, and the press
+  landed on the overlay. Measured properly — window id 2722 stayed on screen at
+  1 s, 6 s and past the 10 s refresh tick; "Done" dismisses it normally. No
+  defect filed. The earlier reading was an artifact of the test, not the app.
+- **Clicks.** An earlier `CGEvent.post(tap: .cghidEventTap)` call sent a click
+  into the user's browser instead of Vantage, because that API targets whatever
+  is frontmost. All interaction after that went through
+  `AXUIElementPerformAction`, which targets the element and does not depend on
+  focus, and captures used `screencapture -l <windowid>` so a background window
+  can be read without raising it.
+
+### Not done
+
+- Copy button: not pressed on screen; clipboard not verified.
+- The remaining §2 items (pending approval, permission revoke/restore, audit
+  filtering, empty/error states, light/dark, keyboard nav, close/reopen,
+  relaunch) are still unexercised. **The display was locked** at the end of this
+  session: a full-screen capture came back entirely black, AX reported 0
+  windows and System Events returned `Invalid index (-1719)`. Per the brief, UI
+  acceptance waits for the Mac to be unlocked; the lock was not worked around.
+
+## 53. Capability presets without a grant backdoor (2026-11-28)
+
+### Gap
+
+Brief §5 separates *authorization* (may a device use a capability at all) from
+*confirmation* (must an action be approved before running) and asks for four
+presets: Observer, Assistant, Operator, Custom. Grepping `jarvis/permissions/`
+and `jarvis/security/` found none of the four anywhere.
+
+### Design
+
+[`jarvis/security/presets.py`](jarvis/security/presets.py) derives each preset
+from the registry's own `RiskLevel` (`core.tools.all()`), never a hand-written
+tool list that drifts as tools are added:
+
+| Preset | Ceiling | Effect |
+|---|---|---|
+| `observer` | `READ` | Denies everything above read |
+| `assistant` | `EXTERNAL` | Adds low-risk and external writes |
+| `operator` | `DESTRUCTIVE` | Adds destructive actions; `PHYSICAL` stays out of reach |
+| `custom` | none | No preset in force; individual denials speak |
+
+Three properties are enforced rather than hoped for:
+
+1. **Denials only, never grants.** A preset writes rows through
+   `PolicyStore.revoke`. Writing `granted=1` would downgrade every `CONFIRM`-tier
+   reversible tool in that tier to `EXECUTE`, handing out unattended execution
+   the user never offered — the exact hole `/permissions/{tool}/restore` avoids.
+2. **Existing denials survive.** Moving from `observer` to `operator` does not
+   delete earlier denials; lifting one remains `restore`'s job, one capability
+   at a time.
+3. **The emergency stop stays reachable.** Testing caught a real bug before it
+   landed: `emergency_stop` is `RiskLevel.PHYSICAL`, so a naive risk ceiling
+   denied the safety door on every device at once — the very action
+   `permission_revoke` refuses with HTTP 409. Added `PRESET_EXEMPT`.
+
+### Routes and verification
+
+- `GET /permissions/presets` — live descriptions and counts from `core.tools.all()`
+- `POST /permissions/presets/{preset}` — optional `{"device": ...}` scope;
+  unknown preset returns `400` with no writes; recorded under
+  `action_logs` (`intent='permission.preset'`)
+
+| Suite | Result |
+|---|---|
+| `tests/test_capability_presets.py` | **12 passed**, exit 0 |
+| `tests/test_phase54_the_two_safety_doors.py` + `tests/test_policy.py` | **54 passed**, exit 0 |
+
+Status: **implemented, not accepted.** The API and enforcement are verified,
+but there is no Mac or web UI picker yet (`R9.1-capability-presets`).
+
+### Gateway trust boundary (§6)
+
+Reviewed all five routes and the proxy in `jarvis/companion/gateway.py`:
+`/companion/pairing-code` and `/companion/sessions` are loopback-only (`403`
+otherwise); `/companion/health` carries only public TLS-pinning metadata;
+`/companion/session` requires `X-JARVIS-Token`; the proxy validates the token,
+enforces `PHONE_ALLOWED` before forwarding, and swaps in the master token. No
+live gap found; nothing changed to manufacture churn (`R9.2-gateway-boundary-review`).
+
+## 54. Presets that describe reality, and a native picker (2026-11-28)
+
+### Two defects in the first preset implementation
+
+Both were found by trying to use the feature rather than by reading it.
+
+**Widening a preset did not widen.** Measured in an isolated home: applying
+`observer` to a device and then `operator` left `write_file` **BLOCKed**, so the
+selected preset and the effective permissions disagreed — the picker would have
+shown a preset that did not describe what the engine would do. The cause is
+structural: every denial was an anonymous row in `permissions`, so a transition
+could either keep all old denials (the preset lies) or delete hand-made ones too
+(it silently retracts the user's "no"). Neither is acceptable.
+
+Fix: `permissions.source` (`'user'` | `'preset'`) plus a `device_presets` table.
+A transition deletes only `source='preset'` rows for that scope, then writes the
+new preset's denials. Verified: after Observer → Operator, `write_file` is no
+longer revoked and `current_preset` reads `operator`; after Operator → Observer
+it is revoked again; a hand-made denial survives `operator → observer → operator`.
+
+**A risk ceiling is not a capability classification.** `read_file` is
+`READ`-tier, so an Observer built on tiers alone would have allowed arbitrary
+file reads — the privacy boundary the brief draws explicitly. In the other
+direction `write_clipboard` is `LOW` while `create_event` is `EXTERNAL`, so no
+ceiling can express "may open apps, may not mail anyone".
+
+Fix: semantic groups derived from the `ToolSpec` metadata that already exists
+(`agent`, `tags`) with a small explicit override map, and the risk ceiling kept
+as a backstop. Verified per preset:
+
+| Preset | `read_file` | `open_application` | `send_email` | `run_allowlisted_command` |
+|---|---|---|---|---|
+| observer | denied | denied | denied | denied |
+| assistant | allowed | denied | denied | denied |
+| operator | allowed | allowed | allowed | **denied** |
+| custom | allowed | allowed | allowed | allowed |
+
+That last column is the point: **Operator is a strong operator, not an
+administrator.** Unclassified tools default to `administrative`, so a newly
+registered tool fails closed rather than becoming remotely available.
+
+Presets are now per-device persisted state (`device_presets`), so `custom` is a
+recorded fact rather than the absence of a row, and one phone's preset cannot
+govern another's.
+
+`GET /devices/{id}/permissions` reports every capability with the reason that
+decides it, keeping `restricted_by_preset` distinct from `denied_manually` —
+the user can lift the first by changing preset and the second only by restoring
+it by hand.
+
+### Tests
+
+| Suite | Result |
+|---|---|
+| `tests/test_capability_presets.py` | **21 passed**, exit 0 (was 12) |
+| safety doors + policy + leases + phone identity | **90 passed**, exit 0 |
+
+New tests pin both defects: widening widens, narrowing narrows, a manual denial
+survives a round trip, Observer cannot read arbitrary files, Operator is not an
+administrator, an unclassified tool fails closed, one device's preset does not
+govern another.
+
+### Native picker
+
+`DevicePermissionsCard` in `DevicesView.swift`. Reads the presets and the
+device's effective permissions from the backend, shows each preset's purpose and
+restriction count, and requires **choose → preview → Apply**, where the preview
+names what becomes available and states that manual denials are kept. After
+applying it **re-reads** the effective permissions rather than trusting the
+reply, so a rejected change cannot leave the screen claiming success.
+
+`swift build -c release`: Build complete (46.95 s). Installed to
+`/Applications/Vantage.app` (provenance `fa77f1c`, working tree dirty), codesign
+valid, launched as pid 65601.
+
+**Not accepted.** The display locked immediately after launch — `screencapture`
+returned a 90652-byte black frame and AX reported 0 buttons — so no control on
+the picker has been pressed. The compile and the contracts are verified; the
+interaction is not.
+
+### Found, not fixed: a caller can assert any device identity
+
+Demonstrated in isolation: a caller holding only the master token POSTed
+`/command` with `X-Vantage-Device-Id: victim-phone` and got HTTP 200. The
+gateway trusts the same header from any holder of a valid session, so the
+backend cannot distinguish a gateway-vouched id from an arbitrary one.
+Recorded as `R9.3-device-id-header-not-bound` and left for a decision: the
+header is the documented gateway↔backend contract that the Android client and
+about ten tests depend on, so the fix is a session-bound or gateway-signed
+identity, not a removal — and that changes a shared contract on both sides at
+once. Blast radius verified limited: the tool target comes from policy
+evaluation, not from the header, which is why this is blocked rather than
+treated as a live break.
+
+## 55. The Android build blocker was stale (2026-11-28)
+
+The durable queue recorded "Rebuild needs AGP 8.7.3 (absent offline; download not
+authorized)". That is no longer true. Present on disk, used read-only:
+
+| Piece | Found |
+|---|---|
+| JDK | Temurin 17.0.21 (`ActionMesh-fork/android-toolchain/jdk`) |
+| SDK platform | `android-34` |
+| Build tools | `34.0.0` |
+| Gradle | wrapper 8.11.1, already unpacked |
+| AGP | 8.7.3, in the Gradle module cache |
+
+`./gradlew :app:assembleDebug --offline` → **BUILD SUCCESSFUL in 6s**, no
+downloads, no change to the ActionMesh toolchain (it was only read from).
+
+| Check | Result |
+|---|---|
+| Artifact | `app-debug.apk`, 19,055,088 bytes, 09:14 today |
+| sha256 | `60e223ff…c99931db` |
+| Package | `com.vantage.companion` |
+| Label / launcher | `Vantage` / `com.vantage.companion.MainActivity` |
+| Is it the WebView wrapper? | **No** — the release guard's own check passes |
+
+**What this is not.** A fresh, correctly-identified APK is not device
+acceptance. No emulator was running, and booting one is a heavy resource action
+the brief says to get approval for, so nothing was installed or launched.
+
+### The test suite is genuinely blocked
+
+`./gradlew :app:testDebugUnitTest --offline` fails **before compiling**:
+
+> No cached version of junit:junit:4.13.2 / kotlinx-coroutines-test:1.9.0 /
+> app.cash.turbine:turbine:1.1.0 / io.mockk:mockk:1.13.13 /
+> androidx.compose.ui:ui-test-junit4:1.7.6 / com.squareup.okhttp3:mockwebserver:4.12.0
+> available for offline mode.
+
+Every *production* dependency is cached — the app builds — but the six
+test-only libraries were never downloaded. Resolving them is a network fetch,
+so it needs authorization rather than another offline attempt. Recorded on
+`R7-android-companion`, which moved from `blocked` to `partially_implemented`.
+
+## 56. R9.3 closed, and an Android companion actually connected (2026-11-28)
+
+### The defect, and the two holes behind it
+
+A caller holding only the master token could POST `/command` with
+`X-Vantage-Device-Id: victim-phone` and be attributed as that device. Two
+separate trust errors produced it.
+
+**The device header was trusted because it arrived.** It now goes through
+`_validated_device_id`: only a `session:`-scoped caller may assert an id, and
+only the one the gateway signed for that session. A master-token caller is the
+operator, never a device. A session bound to nothing vouches for nothing, so a
+claimed id is refused (403) rather than forwarded — that third case was found by
+a test I wrote for it, not by reading the code.
+
+**`_request_surface` read `request.source`, a body field.** A companion sending
+`"source": "native"` was treated as a laptop request, which is precisely what the
+confirmation-origin and self-approval rules compare on. The surface now comes
+from `request.state.auth_surface`, set by `require_auth` from the credential.
+
+The binding is an HMAC-SHA256 over (session digest, device id) keyed on a digest
+of the master token both processes already hold — no new secret to distribute,
+and the backend verifies without reaching into the gateway's memory.
+
+| Suite | Result |
+|---|---|
+| `tests/test_r93_device_identity.py` (new, 9) + gateway/actor-identity | **122 passed, 1 skipped** |
+
+Three **pre-existing tests encoded the insecure contract** and were rewritten to
+pin the secure one: a source-text grep asserting the raw header read, a proxy
+test forwarding an id for an unbound session, and a replay test that expected a
+phone to be able to name another device. That last attack is now refused at the
+gateway, one step earlier than before.
+
+### Android: dependencies, tests, and a real connection
+
+- Test dependencies resolved (authorized): `:app:testDebugUnitTest` →
+  **124 tests, 0 failures, 0 skipped** across 12 suites.
+- APK unchanged since R9.3 because the Kotlin client needed no change: it sends
+  the same `deviceId` at redeem and per-request, so it already satisfied the new
+  contract.
+- `eg34` emulator booted in 12s; `adb reverse tcp:8766`; APK installed; app
+  launched.
+- Pairing performed **through the real UI** — address, the full 64-hex
+  certificate fingerprint typed by hand, and a live single-use code. Certificate
+  pinning active throughout.
+- The companion reached its main screen showing live backend data: **8 devices,
+  217 tools, 17 agents**.
+
+Registry afterwards:
+
+| Device | Trust | Connection | Session |
+|---|---|---|---|
+| `phone_e7c8d8ec` (new) | paired | connected | valid |
+| `EMU-EG34`, `phone_c6ea4582` | unpaired | unknown | expired |
+
+The new row is the four-facts model earning each answer independently: redeem
+stamped trust, its request stamped presence, and the gateway confirmed a live
+session. The two older rows stay unpaired because they have not re-paired on the
+current build — the documented correct state, not a bug.
+
+### Native picker ACCEPTED on screen
+
+The display was unlocked, so the phase-4 flow ran for real:
+
+| Step | Observed |
+|---|---|
+| Render | Effective preset **Custom**, "160 of 217 available · 57 ask first" |
+| Per-preset counts | Observer 195 · Assistant 130 · Operator 27 restricted |
+| Choose Operator | Alert: "Use Operator for this device?" + **"This restricts 27 more capabilities"** |
+| Apply | Panel: **"Applied operator"**, 150 available · 40 ask first · 27 restricted |
+| Backend cross-check | `preset=operator`, `{allowed:150, confirmation_required:40, restricted_by_preset:27}` |
+
+The UI and the backend agree exactly, and the card re-read rather than trusting
+its own reply.
+
+### Found, not fixed: app launches are refused
+
+Every `open_application` is refused with "/Applications is a protected system
+location", while reads execute normally (real battery 94%, real time). The
+identical action evaluates to **EXECUTE** in an isolated core, and the audit row
+stores safe params (`{"app": "calculator"}`); `_path_guard` returns `None` for
+them; `launch_target` returns the bare name; there is no stale bytecode; and the
+model planner is disabled. The live log shows a mission created with
+`conditions=0 steps=1` and no action-level entry, which is the thread to pull.
+Recorded as `R9.4-app-launch-blocked` — a real narrow bug, not the identity
+defect, and not guessed at because the guard it touches protects `/Applications`
+legitimately.
+
+### Android → Mac execution: demonstrated for a read capability
+
+Sent from the emulator's Command screen: **"What is the battery status"**.
+The phone displayed **"Your laptop battery is at 93% (charging)."** — a live
+hardware reading taken on the Mac, which neither the phone nor a canned reply
+could produce. Audit rows for the same moment:
+
+| tool | result | requested_by | surface |
+|---|---|---|---|
+| `get_battery_status` | success | `phone_e7c8d8ec` | `mobile` |
+| `get_time` | success | `laptop_main` | `native` |
+
+Two different origins, correctly distinguished, and neither forgeable under the
+R9.3 fix. The full path — Android → pinned TLS → gateway session → backend →
+policy → execution → audit → reply — is proven end to end for a read capability.
+
+**Desktop mutation from Android is not demonstrated.** It is blocked by R9.4
+(app launches refused), not by the connection, the session or the identity.
+
+Cleanup: the campaign's emulator was stopped and only Vantage's own `adb reverse`
+rule removed. No unrelated emulator state or forwarding was touched.
+
+## 57. Verification of the R9.3 and preset work (2026-11-28)
+
+Re-ran the fixes against the code rather than against the earlier report. Two
+results matter more than the rest, and one is a correction to what §56 implied.
+
+### The fix works — measured both ways
+
+| Check | Installed bundle (`fa77f1c`, no R9.3) | Checkout (`7c9ea04`) |
+|---|---|---|
+| Master token + `X-Vantage-Device-Id: victim-phone` | `by=victim-phone surface=test` | `by=laptop_main surface=master` |
+| Master token + `source=native` | honours the body | `surface=master` |
+| Forged `X-Vantage-Device-Assertion` | n/a | discarded |
+| Valid gateway-signed assertion | n/a | `phone-A`, accepted |
+
+The left column is the original defect, reproduced live. The right column is the
+same request against this checkout: the claimed identity is discarded and the
+body-supplied surface is ignored.
+
+Gateway proxy, with a real session:
+
+| Case | Result |
+|---|---|
+| Session presents its own bound device | 200, forwarded with a signature |
+| Session names another device | **403, backend never reached** |
+| Unbound session names any device | **403, backend never reached** |
+
+Signature primitive: accepts the right (digest, device) pair; rejects a swapped
+device, a swapped session, and a forged blob.
+
+`swift build -c release` → Build complete. `DevicePermissionsCard` is wired into
+`DeviceDetail` and defined once.
+`pytest` across the R9.3, preset, gateway, actor-identity and self-approval
+suites → **113 passed, 1 skipped, exit 0**.
+
+### Preset transitions, live on the running backend
+
+| Step | Observed |
+|---|---|
+| Start | operator · 150 allowed / 40 ask first / 27 restricted |
+| Apply observer | written 195, `previous_preset` operator → 22 allowed |
+| Apply operator | written 27 → **exactly** the original 150/40/27 |
+| `write_file` under operator | `confirmation_required` — not left blocked |
+| `run_allowlisted_command` under operator | `restricted_by_preset` |
+
+The `write_file` line is the regression itself: the old code left it blocked
+after widening, and the effective state now matches the preset.
+
+### Correction: the fix is NOT deployed
+
+§56 could be read as though the machine were running R9.3. It is not. The
+installed bundle is `fa77f1c`; `_validated_device_id` and
+`sign_device_assertion` **do not exist** in
+`/Applications/Vantage.app/Contents/Resources`, and the running backend
+(pid 65604) answers `/health/identity` with that bundle as its source root.
+The presets work *is* in the bundle and was accepted on screen; the R9.3 work is
+not, and was verified only against this checkout. Any acceptance that matters
+for the shipped app therefore still requires a rebuild, reassembly and install.
+
+### Side effect from this verification, disclosed
+
+To prove the fix I sent one request to the **live** backend carrying the
+fabricated id `victim-phone`, which appended audit row `LOG-e82a646a9f5b`
+(`get_time`, `by=victim-phone surface=test`) to the real profile. That row is a
+true record of a probe I ran; it is not evidence of a real device. It was left
+in place because the ledger is hash-chained and deleting a row would break the
+chain — verified intact afterwards: **193 links, 0 mismatches**. A future reader
+should read that one row as test traffic.
+
+## 58. R9.3 is deployed, from a clean tree (2026-11-28)
+
+### What unblocked it
+
+The blocker was a single uncommitted change to `macos/Vantage/assemble_app.sh`
+that refuses to package a binary older than its source. That guard is the fix for
+a real failure mode — a stale release binary was packaged once and the feature it
+lacked was reported as present — so it was committed as-is rather than stashed or
+reverted (`d50d87e`).
+
+The untracked `docs/PROJECT_REPORT_2026-11-21.md` was moved aside for the build
+and restored immediately afterwards, unchanged (12,226 bytes). No tracked file
+was modified.
+
+### The candidate
+
+| Field | Value |
+|---|---|
+| Source revision | `d50d87e` |
+| Working tree | **clean** |
+| Binary newer than every source | yes — verified before assembling (`09:10` vs newest source `09:09`) |
+| Signature | `com.jarvisforge.vantage`, valid on disk |
+| Bundle contents | `_validated_device_id` ×3, `sign_device_assertion` ×5 |
+
+Installed to `/Applications/Vantage.app`; the previous bundle is kept at
+`/Applications/Vantage.app.prefix.r9.3`, not deleted. Launched as pid 79893,
+backend 79910 running from the installed bundle.
+
+### Verified live on the installed app
+
+| Check | Before (fa77f1c) | After (d50d87e) |
+|---|---|---|
+| Master token + `X-Vantage-Device-Id: victim-phone` | `by=victim-phone surface=test` | **`by=laptop_main surface=master`** |
+| Body `source=native` | honoured | **ignored; surface=master** |
+
+The identical request, an hour apart, against a changed binary. The claimed
+device identity is discarded and the body-supplied origin is discarded.
+
+### Picker re-accepted after the rebuild
+
+| Step | Observed |
+|---|---|
+| Open phone_main | Effective preset **Operator**, 150 / 40 / 27 — persisted across a binary swap |
+| Choose Observer | "Use Observer for this device?" + "This restricts 168 more capabilities" (195−27, correct) |
+| Apply | Panel: **"Applied observer"**, 22 / 0 / 195 |
+| Backend cross-check | `preset=observer`, `{allowed:22, restricted_by_preset:195}` |
+| Restore | Operator restored; backend `{allowed:150, confirmation_required:40, restricted_by_preset:27}` |
+
+A mis-click during the restore also confirmed the UI's own honesty: pressing the
+button then at index 3 applied **Custom**, and the panel said so (160/57) rather
+than pretending. The list reorders once a preset is in force, so the index is not
+a stable handle — the alert title was checked before the second attempt.
+
+### Still open
+
+`R9.4-app-launch-blocked` was closed on 2026-11-28 — see §59. Android → Mac
+*mutation* is no longer blocked by the backend refusing every launch, so the
+Phases 10–14 acceptance work can now be demonstrated against a real app launch.
+
+## 59. R9.4: the process's working directory decided what a path meant (2026-11-28)
+
+### The defect
+
+Every `open_application` request was refused with
+
+> I cannot do that: /Applications is a protected system location.
+
+while reads on the same backend executed normally. The parameters were clean —
+`open_application {'app': 'calculator'}` — so the refusal came from the
+filesystem guard, which runs over *every* string in a tool's parameters
+(`_path_guard` → `iter_string_values` → `protection_reason`). It was checking the
+application **name** `"calculator"` as if it were a path.
+
+`resolve_path` called `Path(value).resolve()`. For a relative value that applies
+the **process's current directory**, and the installed backend runs with:
+
+```
+lsof -a -p <backend> -d cwd
+python3.1  <pid>  ...  DIR  ...  /Applications/Vantage.app/Contents/Resources
+```
+
+So `"calculator"` resolved to
+`/Applications/Vantage.app/Contents/Resources/calculator`, which starts with
+`/Applications/` and was refused by branch 5 of `protection_reason`.
+
+The same code, byte for byte, allowed the launch when run from the repository,
+because the repository lives under the home directory. **The verdict was a
+property of where the process had been started, not of the request.** That is
+why it looked non-reproducible: isolated cores run from the repo, the shipped
+app runs from its bundle.
+
+Measured directly:
+
+| cwd | `protection_reason("calculator")` |
+| --- | --- |
+| `/` | `None` (resolves `/calculator`) |
+| `$HOME` | `None` |
+| `/tmp` | `None` |
+| `/Applications` | `/Applications is a protected system location.` |
+| `/Applications/Vantage.app/Contents/Resources` | **same refusal** |
+
+### The fix (`4fb3a7a`)
+
+`resolve_path` now anchors a relative value to `Path.home()`, never to the CWD.
+Home is also the anchor `files.py` already uses for relative paths, so the guard
+now judges the path the tool would actually act on instead of a different one. A
+bare name stays a name: it resolves to a non-existent file under the home
+directory and is not protected, which is correct for `open_application`.
+
+This is deliberately **not** a relaxation of the guard. Absolute protected paths
+and protected subpaths of home are still refused, from any CWD.
+
+### Verification
+
+Negative control: reverting only the body of `resolve_path` makes the two
+CWD-parametrised tests and the anchor test fail; restoring it makes all 33 pass.
+
+- `tests/test_paths.py` — 33 passed (includes 4 CWDs × allow/refuse + anchor)
+- `tests/test_paths.py tests/test_policy.py` — 61 passed
+- 187 passed across the other `resolve_path` consumers (`test_policy`,
+  `test_feature_policy`, `test_coding`, `test_phase11_write_file`,
+  `test_v281_file_ops`, `test_file_operations_acceptance`, `test_email_calendar`,
+  `test_profile_isolation_guard`)
+
+Live, on the installed clean candidate `4fb3a7a` (`working_tree=clean`,
+`codesign ok`), with the backend still running from the bundle Resources dir:
+
+```
+POST /command {"text":"Open calculator","device_id":"laptop_main","source":"native"}
+-> "Calculator was already open. Calculator is in front."
+-> open_application | verified: True
+```
+
+Before the fix the identical request answered
+`I cannot do that: /Applications is a protected system location.`
+
+Security re-check through the installed bundle's own interpreter, from the
+bundle's CWD — all refused, only the bare name allowed:
+
+```
+REFUSE  /etc/passwd              /private is a protected system location.
+REFUSE  /Applications/Calculator.app   /Applications is a protected system location.
+REFUSE  /usr/bin/python3         /usr is a protected system location.
+REFUSE  /System/Library          /System is a protected system location.
+REFUSE  ~/.ssh/id_rsa            .ssh is a protected private location.
+REFUSE  ~/.aws/credentials       .aws is a protected private location.
+REFUSE  /Library/Preferences/x   Library/Preferences is a protected private location.
+allow   calculator
+```
+
+Live: `~/.ssh/id_rsa` → refused; `/etc/passwd` → confirmation required.
+
+### Pre-existing failure noticed, not caused here
+
+`tests/test_phase25_desktop_truth.py::test_the_readme_counts_the_api_routes_it_ships`
+fails on committed `HEAD` as well (README route count drifted from
+`jarvis/api/app.py`). Unrelated to this change; recorded so it is not mistaken for
+a regression from it.
+
+### What this unblocks
+
+Android → Mac **mutation** can now be demonstrated: a launch reaches the real
+gate and executes. That is the Phase 10 prerequisite the earlier acceptance work
+was blocked on.
+
+## 60. R9.7: a phone's command was recorded as the operator's (2026-11-28)
+
+### The defect
+
+A command sent from the paired Android handset through the companion gateway was
+attributed to the right *device* and the wrong *surface*:
+
+```
+open_application  dev=laptop_main
+detail={'ok': True, ..., 'requested_by': 'phone_2e063e88', 'surface': 'master'}
+```
+
+`requested_by` was correct; `surface` said the local operator. Two independent
+causes:
+
+* `require_auth`'s master-token branch set `auth_surface = "master"`
+  unconditionally. The gateway replaces the phone's session token with the master
+  token when it proxies -- deliberately, so the handset's credential never reaches
+  the backend -- which means every proxied request lands in that branch.
+* `/command` reads `request.state.auth_surface`. It therefore recorded the
+  operator's surface, and the self-approval guard, which refuses a narrow surface
+  answering its own request, never saw a narrow surface at all.
+
+The gateway *had* been forwarding `X-Vantage-Surface: phone` the whole time. No
+route that mattered read it. `/approvals` did read it -- and reading a bare
+header there was its own hole: a caller can set any header value, so "I am the
+laptop" was a claim, not a fact. That is the R9.3 mistake one route over.
+
+### The fix
+
+A surface the backend can *check*, not a header it must believe.
+
+* `jarvis/companion/gateway.py` -- `sign_session_proof(session_digest, surface,
+  device_id)` returns an HMAC-SHA256 over `session|<digest>|<surface>|<device>`,
+  keyed on `sha256("vantage-device-assertion:" + master_token)`. The two
+  processes already share exactly that one secret, so there is no new file and no
+  second credential to distribute. The proxy emits it as
+  `X-Vantage-Session-Proof: <digest>|<surface>|<device>|<sig>` on every forward,
+  including for an unbound session. The gateway builds its header dict from
+  scratch and copies only `content-type` from the client, so a client cannot
+  inject this header.
+* `jarvis/api/app.py` -- `_gateway_proof(request)` accepts a proof **only** from
+  a `master:`-scoped caller (the only way the gateway's own forward arrives) and
+  **only** when the signature verifies. `require_auth`'s master branch then sets
+  `auth_surface` to the proven surface and applies the narrow-surface allowlist:
+  a proven phone is refused a path a phone session would be refused. It narrows;
+  it never widens. The `/approvals` route reads the verified proof instead of the
+  bare header.
+
+One signature covers session, surface and device because they are one fact --
+"this request is session X, on surface S, for device D". Three separately
+trusted headers could be mixed and matched.
+
+### Verification
+
+`tests/test_r97_proven_surface.py` -- 18 tests, all passing:
+
+| Case | Expected | Got |
+| --- | --- | --- |
+| genuine proof round-trips | `(digest, phone, device)` | yes |
+| tampered surface | rejected | yes |
+| tampered device | rejected | yes |
+| malformed value (`""`, `garbage`, 3 or 5 fields) | empty, no exception | yes |
+| master caller + verified proof | that surface and device | yes |
+| master caller + bare `X-Vantage-Surface` | `("", "", "")` | yes |
+| master caller + forged signature | `("", "", "")` | yes |
+| proof under a session credential | ignored | yes |
+| proof naming a non-device surface + a device | device refused | yes |
+
+**Negative control.** Reverting only the `require_auth` half reproduced the
+original defect exactly -- `{'requested_by': 'phone_A', 'surface': 'master'}` --
+with 2 tests failing; restored, 18 pass.
+
+**Live, through the real TLS gateway** on an isolated `JARVIS_HOME`
+(`/tmp/r97home.ljOyPV`, ports 18765/18766 -- the production profile was never
+touched): the backend issued a pairing code, it was redeemed at the gateway for
+`CMP-75bebc518cd5` (surface `phone`), and `open calculator` was POSTed through
+`https://127.0.0.1:18766/command`.
+
+```
+tool= open_application | requested_by= phone_r97_live | surface= mobile
+```
+
+Live negative controls on the same stack:
+
+```
+master token, no proof                         -> requested_by=laptop_r97_live  surface=master
+master token + forged X-Vantage-Surface: phone  -> requested_by=forger_probe    surface=master
+```
+
+The forged header did not become a phone.
+
+**Regression:** 86 passed / 1 skipped across R9.7 + R9.3 + phone guard + gateway +
+confirmation ownership; 185 passed / 2 skipped across `test_api`,
+`test_api_contract`, `test_policy`, `test_paths`, `test_companion_server`,
+`test_gateway_actor_identity`, `test_phase71_phone_authority_hardening`,
+`test_approval_settles_mission`, `test_r87_android_companion_state`.
+
+### A test that judged from a shared window
+
+`tests/test_r93_device_identity.py::test_the_command_route_overrides_a_claimed_source`
+read the six most recent audit rows. It passed alone and with its original
+neighbours, but failed once R9.7's tests began writing phone-attributed rows into
+the same database -- not a regression, a test that judged other tests' rows. It
+now finds the row its own command caused, keyed on a device id only it uses. The
+same pattern is used in `test_r97_proven_surface.py`.
+
+### Not verified
+
+The installed `/Applications/Vantage.app` still runs the previously shipped code
+(`revision: null`), so R9.7 is proven in the working tree only. Deploying it
+requires candidate-specific installation authorization.
+
+## 61. R9.6: a corrupt stored fingerprint bricked the Android app (2026-11-28)
+
+### The defect
+
+A mistyped pairing field persisted a 47-character value
+(`2EFECBCBDC886707F71750AA344DA6DAB8127.0.0.1:8766`), and from then on every
+launch died before any screen appeared:
+
+```
+FATAL EXCEPTION: main / Process: com.vantage.companion
+java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication:
+  java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars
+  at android.app.ActivityThread.handleBindApplication
+```
+
+`pm clear com.vantage.companion` was the only recovery. The validation itself was
+correct — `PinnedCertificateTrustManager.normalize` should reject a non-64-hex
+value. The defect was *where* it ran: the check is in the trust manager's
+constructor, and the trust manager is constructed by `VantageApiClient`, which
+`VantageApplication.onCreate` builds. A bad persisted value was therefore fatal
+during application creation, so the app could never start far enough to offer the
+pairing screen that would fix it.
+
+Nothing ever validated the value before it was *stored*, either:
+`SetupViewModel.connect()` checked only `fp.isBlank()`.
+
+### The fix — three layers
+
+A stored credential the app cannot use is a re-pair, not a crash.
+
+1. **`SessionStore.certFingerprint()`** normalizes the stored value and, when it
+   is not a fingerprint, returns `null` *and removes it*. The app starts, reads
+   "no fingerprint", and shows Setup. Clearing it matters: leaving it would make
+   every launch quietly fail once instead of never.
+2. **`VantageApiClient`** no longer throws during construction. `buildClient`
+   catches the rejection, sets a `pinError` flag, and returns a client that is
+   deliberately *not* pinned — then every request fails with
+   `ApiException.PinInvalid`. Running unpinned instead would silently remove the
+   protection the pin exists for, so the failure is loud and readable.
+3. **`SetupViewModel.connect()`** validates the typed value before storing it, so
+   a typo is refused on the screen where it can be corrected.
+
+A later successful `setPinnedFingerprint` clears the flag, so re-pairing recovers
+without a restart.
+
+### Verification — compiled, unit-tested, and reproduced on device
+
+**An earlier pass of this section reported BLOCKED. That was wrong**, and the
+correction is recorded rather than quietly overwritten: the toolchain *is* on
+this machine at `~/AppData/ActionMesh-fork/android-toolchain/{jdk,sdk}` (JDK
+17.0.21 Temurin, plus an SDK with `adb` and `emulator`). The first search looked
+only at `/Library/Java/JavaVirtualMachines`, `/opt/homebrew/opt` and
+`~/Library/Android/sdk` and missed it. Brief B authorizes using those existing
+binaries, and the ActionMesh project was not modified.
+
+**Compiled.** `android/gradlew -p android :app:testDebugUnitTest` →
+BUILD SUCCESSFUL, with `compileDebugKotlin` and `compileDebugUnitTestKotlin`
+both executing. The only warnings are pre-existing `MasterKeys` deprecations.
+
+**Unit tests.** The whole Android module is **126 tests, 0 failures, 0 errors, 0
+skipped**. `SessionStoreTest` is 8/8, including the two added here.
+
+**The defect, reproduced on the emulator first.** Wrote the measured 47-character
+value into `shared_prefs/vantage_prefs.xml` through `run-as`, then launched the
+previous build:
+
+```
+FATAL EXCEPTION: main
+  java.lang.RuntimeException: Unable to create application com.vantage.companion.VantageApplication:
+    java.lang.IllegalArgumentException: expected a 64-hex-char SHA-256 fingerprint, got 47 chars
+    at PinnedCertificateTrustManager.<init>(PinnedCertificateTrustManager.kt:55)
+    at VantageApiClient.buildClient(VantageApiClient.kt:63)
+```
+
+`pidof` returned nothing — the process died. That is the recorded defect, exactly.
+
+**Recovery, same persisted state.** `adb install -r` (which preserves data) kept
+the corrupt value in place. Launching the fixed build:
+
+| Case | Fatal exception | Process | Screen |
+| --- | --- | --- | --- |
+| corrupt value, session present | none | alive (pid 9822) | Home renders |
+| corrupt value, no session | none | alive (pid 9933) | **"Pair with your laptop"** |
+
+In both cases the `cert_fingerprint` key was gone from prefs afterwards —
+cleared, not merely ignored. The second row is the bricked user's actual
+situation, and it now lands on the pairing screen instead of a crash.
+
+### To use
+
+```bash
+JAVA_HOME="$HOME/AppData/ActionMesh-fork/android-toolchain/jdk" \
+ANDROID_HOME="$HOME/AppData/ActionMesh-fork/android-toolchain/sdk" \
+android/gradlew -p android :app:testDebugUnitTest
+```
+
+`:app:assembleDebug` produces the APK; `adb install -r` puts it on the emulator.
+
+## 62. Security closure from a live device run (2026-11-28)
+
+Two security defects were found by **using the product** against the running
+installed app, not by reading the code. Each has a reproduction, a negative
+control, and a fix.
+
+### 62-A. A session token was sent to a host the app could not verify
+
+R9.6's recovery clears a fingerprint that does not parse, which is right. But it
+left a state the fix did not cover: a **session token** still in secure storage
+and **no pin**. With no pin, `VantageApiClient.buildClient` skipped its pinning
+block entirely and built a client with *system* trust, while `AuthInterceptor`
+attaches `X-JARVIS-Token` to every request. The companion would have handed its
+credential to whoever a public CA vouched for — while pinning exists precisely
+because the gateway's certificate is self-signed and no CA should be trusted for
+it.
+
+The rule now: a session token travels only over a connection pinned to a known
+certificate. A missing pin and an unparseable one fail identically, so corrupting
+the stored value cannot downgrade transport security.
+
+Verified on the emulator, with a 1144-byte session store and no `cert_fingerprint`:
+the app started (pid 10332), showed "Pair with your laptop", and the gateway log
+was **byte-identical** before and after (19093 → 19093). No request, so no
+credential left the device. Six tests in `VantageClientHostIdentityTest` cover the
+four states, certificate mismatch, and re-pairing recovery. Module: 132 tests, 0
+failures. Commit `a3768d4`.
+
+### 62-B. Revocation did not end a live session
+
+Measured against the running app: `POST /devices/phone_2e063e88/revoke` returned
+`{"state":"revoked"}` and set `auth_state='revoked'` in the registry. The handset
+then sent "Open Calculator" and **the Mac executed it**. The device record still
+read `auth_state=paired, session_state=valid, session_seconds_left=28588`.
+
+Root cause: the gateway keeps its own in-memory `_sessions` table and
+`validate_session` only compared expiry — it had no knowledge of the registry's
+auth state. Revocation took effect only when the 8-hour session aged out.
+
+`validate_session` now checks the bound device's trust in the shared registry on
+every request, drops the session when it is no longer paired, and fails closed on
+a missing or unreadable row. Negative control: reverting just the trust check
+reproduces it — *"a revoked device's session was still valid"* — and the three
+new tests fail; restored, `test_companion_gateway.py` is 39 passed, 1 skipped.
+Commit `9d32e26`.
+
+### Accepted in the same run
+
+* **Secure pairing restored** through the real Setup UI on the `eg34` emulator: a
+  fresh 2-minute code issued by the backend, three fields typed on the device,
+  Connect produced gateway log lines `pairing code redeemed` → `session created` →
+  `device registered`. Android then showed "Connected · 217 tools".
+* **Scenario A** — from the Android Command screen, "Open Calculator app" →
+  companion displayed "Calculator was already open. Calculator is in front.";
+  independently verified on the Mac (`ps` showed Calculator pid 87405). Audit row:
+  `tool=open_application`, target `laptop_main`, `requested_by=phone_2e063e88`.
+* **Second operation** — "Open TextEdit on my Mac" → Mac showed TextEdit pid 97575.
+* In both, the audit `surface` read **`master`**, because the installed backend is
+  `4fb3a7a` and predates R9.7. That reproduces the R9.7 defect in production and is
+  why the fixed source has to be deployed.
+
+### 62-C. `assemble_app.sh` could not run from the repo root
+
+`swift build --show-bin-path` resolved against the caller's directory (reporting
+`<repo>/.build`, which never exists) and the Info.plist copy used a bare
+`Resources/` path. From the repo root the documented invocation always failed:
+"Binary not found", then "cp: Resources/Info.plist: No such file". Both now
+resolve from the script's own location. Commit `b18aceb`.
+
+### 62-D. The installed build's missing R9.7 disables the self-approval guard
+
+This is why R9.7 matters beyond audit labels.
+
+Raised a consequential action from the Android companion ("Delete the temporary
+test file …"), which correctly returned "Requires approval" and produced a real
+pending confirmation. Its recorded origin:
+
+```
+confirmation_id:       CONF-ca237f0b174c37f26affc73f207721ea
+requested_surface:     master        <- a phone's request, labelled the operator's
+requested_by_session:  SESS-c99f7b14a368
+device_id:             None
+```
+
+`resolve_confirmation` decides self-approval with
+`raised_on_narrow = requested_surface in NARROW_SURFACES`. With the surface
+recorded as `master`, that is **False**, so the rule "a narrow surface may never
+answer a request a narrow surface raised" cannot fire for a real phone request.
+The R9.7 fix is what makes `requested_surface` read `phone`, which is what arms
+the guard.
+
+**Honest scope of this measurement.** I did not demonstrate a phone approving its
+own request through the gateway with its own session token end to end. Calling
+`/confirm` with the *master* token approving a pending item did succeed, but a
+master-token caller is the local operator and is legitimately allowed to approve
+— that is the documented, intended workflow, not a bypass. What is established is
+the precondition: on the installed build the guard's key input is wrong, so the
+protection cannot apply to phone-originated work.
+
+Deploying `f4ad08c` is therefore a security fix, not a cosmetic one.
+
+## 63. Campaign status: what is accepted, and the one decision left (2026-11-28)
+
+### Accepted, with evidence from running software
+
+| Item | Evidence |
+| --- | --- |
+| Secure pairing through the real Setup UI | Backend-issued 2-min code; three fields typed on the device; gateway logged `pairing code redeemed` → `session created` → `device registered`; Android showed "Connected · 217 tools" |
+| Android→Mac application launch | "Open Calculator app" → Mac showed Calculator pid 87405; audit `tool=open_application`, target `laptop_main`, `requested_by=phone_2e063e88` |
+| Second remote operation | "Open TextEdit on my Mac" → TextEdit pid 97575 |
+| Consequential action needs approval | Android raised a delete; the companion showed "Requires approval" and a real confirmation was created |
+| R9.6 crash recovery | Old build crashed on the 47-char fingerprint (`PinnedCertificateTrustManager.<init>:55` → `VantageApiClient.buildClient:63`, process died); fixed build started on the same data and showed "Pair with your laptop" |
+| No credential without verified host | With a 1144-byte session store and no pin, the app started and the gateway log was byte-identical (19093 → 19093): nothing was sent |
+| Revocation ends the session | Fixed source; negative control reproduces the old behaviour |
+| Android module | 132 tests, 0 failures, 0 errors, 0 skipped |
+
+### Defects found by using the product this campaign
+
+1. **A session token could be sent to a host the app could not verify** — cleared
+   fingerprint plus a surviving session fell through to system trust while
+   `AuthInterceptor` attached the credential. Fixed (`a3768d4`).
+2. **Revocation did not end a live session** — a revoked device kept acting for up
+   to 8 hours. Fixed (`9d32e26`).
+3. **The installed build's missing R9.7 disables the self-approval guard** — a
+   phone's confirmation recorded `requested_surface: master`, so the guard's first
+   rule cannot fire. Fixed in source; requires deployment.
+4. **`assemble_app.sh` could not run from the repo root** — two relative-path
+   assumptions. Fixed (`b18aceb`).
+
+### PARTIALLY IMPLEMENTED / NOT ACCEPTED
+
+* **Multi-step mission with exact-text readback (Scenario B)** — application
+  launch is accepted; document creation, text insertion and exact readback were
+  not exercised.
+* **Device lifecycle states** — three `phone_*` rows reported `online: true` at
+  once; presence is not yet a dependable single-source answer.
+* **Mac Devices workspace** — every control audited has both an API method and a
+  matching backend route; not yet exercised through the running native UI.
+* **Voice Operator, streaming continuity, Mac→Android operations, trusted Wi-Fi** —
+  no new evidence this campaign.
+
+### The remaining decision
+
+The installed `/Applications/Vantage.app` still runs `4fb3a7a`. The candidate at
+`HEAD` carries the R9.7 attribution fix, the revocation fix and the packaging fix,
+none of which the installed build has. Replacing it needs candidate-specific
+authorization; the bundle path, revision and digests are reported to the owner for
+that decision. Nothing has been installed over production.
+
+## 64. Candidate ready for the owner's decision (2026-11-28)
+
+Built from a clean tree; nothing has been installed over production.
+
+| Fact | Value |
+| --- | --- |
+| Source / candidate revision | `e9bd538` |
+| Provenance stamp | `version=0.2.0 revision=e9bd538 working_tree=clean` |
+| Native executable SHA-256 | `2a99a9cf7e0a9500a294d5908f45c1e3ed90b9091d83b855a241db90a3cf972e` |
+| Android APK SHA-256 | `68497080914bcbe93271267780eba45c4a96bb7dc383219861218511ba8f7bda` |
+| APK package / version | `com.vantage.companion` / `1.0` (code 1) |
+| Signing | **ad-hoc** for the Mac bundle; **debug** for the APK. Neither is a distribution signature. |
+| Currently installed | `4fb3a7a`, which lacks every fix below |
+| Gateway listen | `127.0.0.1:8766` (loopback only) |
+| Backend listen | `127.0.0.1:8765` (loopback only) |
+
+Carried by this candidate and absent from the installed build:
+
+1. **R9.7 surface attribution** — a gateway-proxied command records the surface it
+   came from. Verified live on the source tree, and the packaged `app.py` contains
+   `_gateway_proof` (4 references; the installed copy has 0).
+2. **Revocation ends the session** — packaged `gateway.py` contains
+   `_device_is_still_trusted` (2 references; installed has 0).
+3. **No credential without a verified host** — Android side, `a3768d4`.
+4. **`assemble_app.sh` runs from the repo root**, and provenance no longer counts
+   untracked documentation as dirt.
+
+Installing needs the owner's approval of *this* candidate. Until then production
+is untouched and the two blocked tasks (`R9.5`, and the self-approval guard's
+precondition) stay blocked for the same reason.
+
+### What remains genuinely unverified
+
+Physical USB, multi-step missions with text readback, trusted Wi-Fi, Voice
+Operator end to end, native streaming continuity, and Mac→Android operations. Each
+is named as unverified in `docs/CONNECTING_A_DEVICE.md` rather than implied to work.
+
+**Note on the stamp versus HEAD.** The bundle is stamped `revision=e9bd538`
+while HEAD has moved to a later commit. The only difference is this file
+(`git diff --name-only e9bd538..HEAD` → `docs/PROJECT_STATUS.md`), and `docs/` is
+not in the assembler's staged list (`run.py jarvis dashboard scripts native
+pyproject.toml requirements.txt`). The packaged code is therefore byte-for-byte
+`e9bd538`'s, and the recorded executable digest is accurate for this artifact.
+
+## 65. Installing the candidate found a regression within minutes (2026-11-28)
+
+The install itself succeeded — provenance `e9bd538`, digest matched, data intact
+(150 chats, 395 messages, 106 memories, 147 missions, all identical to the
+pre-install snapshot), and the R9.7 fix proved live: a forged
+`X-Vantage-Surface: phone` from a master-token caller stayed `surface: master`.
+
+Then pairing failed at its **last** step.
+
+### What happened
+
+The gateway redeemed the code (`pairing code redeemed` → `session created`) and
+the device registered. The app then did what it is designed to do — prove the
+session works over the pinned link with an authenticated `/health` — and got:
+
+```
+HTTP 403  {"detail":"This phone is not allowed to reach /health.
+            The laptop can; this session cannot."}
+```
+
+`execute()` treats a 403 as `TokenRevoked` and calls `clearAll()`, so the app
+discarded the session **and** the fingerprint it had just stored, and returned to
+the setup screen with empty prefs. Every apparently-odd symptom (fields clearing,
+prefs empty, still on "Pair with your laptop") came from this one 403.
+
+### Root cause
+
+The gateway's `PHONE_ALLOWED` has always contained `/health`. The **backend's**
+did not. That was invisible before: a proxied request was seen as `master`, so the
+backend's phone allowlist was never applied to it. R9.7 made the surface real, and
+a real surface means the narrower list finally runs — on a path that had never
+been exercised.
+
+The test intended to catch this compared the gateway against a **hand-kept copy**
+of the backend list, and that copy had itself drifted: it listed `/projects`
+(which the backend does not allow a phone) and omitted `/health`. It also
+**excluded `/health`** from the subset assertion. Both defects hid each other.
+
+### Fix
+
+* `/health` added to the backend's `PHONE_ALLOWED` — it exposes no secret, changes
+  no state, and is the probe a session needs to confirm itself.
+* The subset test now reads the backend's real list from the module that enforces
+  it, with no exemption.
+
+Verified on an isolated source stack (`JARVIS_HOME` in `/tmp`, ports 18765/18766,
+production untouched):
+
+```
+/health through the gateway with a paired session   -> HTTP 200, {"status":"ok","tools":217,...}
+/permissions (outside the phone surface)            -> HTTP 403
+```
+
+The negative control also works: removing `/health` from the backend list makes
+the subset test fail.
+
+A sweep of every path the gateway forwards now reports **none** that the backend
+would refuse, so the two lists cannot disagree in the direction that matters. The
+three backend-only extras (`/tools`, `/voice/status`, `/voice/transcribe`) are
+deliberate: the local phone page uses them directly.
+
+### What this says about the test suite
+
+126 Android tests and 95 Python security tests all passed while the installed
+product could not complete a pairing. The unit tests exercised each layer against
+a mock; nothing exercised the **two allowlists against each other**, and the one
+test that tried compared a copy. That is now a real assertion.
+
+### 65-A. A refused request destroyed a working pairing
+
+With the allowlist fixed, the 403 itself revealed a second defect behind it.
+
+`execute()` cleared the stored session **and** the certificate fingerprint on any
+403, treating it as `TokenRevoked`. A 403 does not mean that. The backend returns
+it for an out-of-surface path, a same-origin requirement, a refused bootstrap, and
+a session trying to manage sessions. So one refused request — including the
+client's own post-pairing `/health` probe — deleted the pairing the person had
+just completed, and the setup screen emptied itself while they were looking at it.
+
+401 is now the one code that clears the credential, because it is the one that
+means the credential is no longer accepted. A 403 carries the backend's own
+`detail` through as `ApiException.Forbidden` and leaves the pairing intact.
+
+Two handlers had to follow: `SetupViewModel` gained a `Forbidden` branch (the
+gateway answers a bad pairing code with 403, so that message is preserved), and
+`GoogleViewModel` maps it to the backend's reason.
+
+Tests: `a_forbidden_request_keeps_the_pairing` and `a_401_still_clears_the_session`
+pin both directions. Android module now 134 tests, 0 failures.
+
+## 66. Installed and accepted — 2026-11-28
+
+Production was replaced with the owner-approved candidate, transactionally:
+state captured, app bundle and database backed up to `~/VantageBackups/`, the app
+quit gracefully, both listeners confirmed closed, the candidate copied in, and
+provenance and digest verified before launch.
+
+| Fact | Value |
+| --- | --- |
+| Installed revision | `d407c0b` (source commit for the packaged code) |
+| Provenance | `version=0.2.0 revision=d407c0b working_tree=clean` |
+| Native executable SHA-256 | `e3084f3b24e3041a1313c868c537f8f8f04aabbec17787f31cf9f207a404b30c` |
+| Android APK SHA-256 | `e8adae95fcd2e7a05079526bdef049329c09cdda5e2558e5ef221c23a44a7733` |
+| Gateway / backend | `127.0.0.1:8766` and `127.0.0.1:8765`, both loopback |
+
+**Data preserved.** Before install: 150 chats, 395 messages, 106 memories, 147
+missions, 7 providers, 217 tools, 27 permissions. After launch the same tables
+held 150 / 397 / 107 / 148 / 7 / 217 / 27 — no loss; the small increases are the
+verification commands this session ran.
+
+### Accepted in the installed product
+
+**Secure pairing, end to end through the real UI.** Fresh 2-minute code from the
+backend, three fields typed on the emulator, Connect. Gateway logged
+`pairing code redeemed` → `session created` → `device registered`; Android showed
+**"Connected · 217 tools"** and persisted both `cert_fingerprint` and `surface`.
+This is the step that failed on the previous candidate.
+
+**R9.7 surface attribution.** A command typed in the companion:
+
+```
+requested_by: phone_c4de7d26 | surface: mobile | target: laptop_main
+```
+with `Calculator` (pid 6472) actually running on the Mac. Previously this recorded
+`surface: master`.
+
+**Revocation ends the live session.** `POST /devices/phone_c4de7d26/revoke`
+returned `revoked`; the gateway logged `companion session ended: device no longer
+trusted`; the app dropped to the setup screen and **no further action was
+recorded** — only the `remove_phone` audit entry. Previously the device kept
+acting for the rest of the 8-hour session.
+
+### Defects this install exposed, and fixed
+
+1. The backend's phone allowlist lacked `/health`, so a freshly paired phone could
+   not confirm its own session (403), and the client then discarded the pairing.
+2. A 403 cleared the stored session *and* fingerprint, so one refused request
+   destroyed a working pairing.
+
+Both are fixed with tests; Android is 134 tests / 0 failures, the Python security
+suites 95 passed / 1 skipped.
+
+## 67. V29 start: what the Voice Operator actually does (2026-11-29)
+
+Verified against the running installed `d407c0b` and an isolated source instance.
+
+### Works, with real execution
+
+* **Wake-word gate and intent routing.** `"Jarvis open TextEdit"` →
+  `intent=open_app`, `decision=EXECUTE`, reply *"TextEdit is open on your macos
+  machine."*, TextEdit pid 11110 in the process table. Without the wake word the
+  same sentence is refused with `rejected: true, reject_reason: "no wake word"`.
+* **Text-to-speech.** `POST /voice/speak` → `backend: macos_say, played: true`,
+  1993 ms. Real audio, not a stub.
+* **Contextual resolution.** `"Jarvis close it"` resolved "it" to the
+  previously-opened TextEdit rather than asking.
+* **Multi-step composition.** `"Open Calculator and then open TextEdit"` planned
+  and executed two actions in order.
+* **Confirmation gate on desktop writes.** `"Type Vantage mission verified"`
+  routed to `desktop_type_text` and returned
+  `needs_confirmation: true` with the exact text shown before approval.
+
+### Fixed this session
+
+* `close_app` claimed a quit it never checked. Now reads the process table back
+  and reports a still-running app (a save sheet) as such.
+* Nothing routed "type X" to `desktop_type_text`, so a two-step mission could not
+  finish. A typing intent now does, ahead of the file rules, and it declines
+  destination phrases ("write the report to disk") that belong to file tools.
+
+### Not working, and why
+
+* **Multi-step write missions cannot complete.** The rules planner composes only
+  `risk == 0`, confirmation-free actions — deliberate, because silently
+  composing a `DESTRUCTIVE` step would bypass the gate the confirmation exists to
+  provide. `desktop_type_text` is `DESTRUCTIVE` + `requires_confirmation`, so
+  "open X and then type Y" runs step 1 and reports step 2 unhandled. Completing
+  it needs the AI planner, which resolves risk through the mission engine.
+* **No live model provider.** The configured endpoint
+  `http://127.0.0.1:20128/v1` (`groq/openai/gpt-oss-120b`) returns HTTP 000 —
+  nothing is listening. LM Studio is running but has no inference server bound on
+  1234/20128/8080/11434/5000. The AI planner path is therefore unavailable, and
+  multi-step writes with it. This is the single highest-value external unblock.
+* **Typing needs an open document.** `desktop_type_text` types into the focused
+  field. With TextEdit open but holding no document, there is no field, so the
+  characters go nowhere. Nothing yet composes "new document" (`cmd+n`) before
+  typing, and that composition has the same confirmation constraint above.
+
+### Honest summary
+
+The Voice Operator's recognition → routing → confirmation → execution → spoken
+reply chain works and executes real Mac actions. What it cannot yet do is carry a
+*write* across multiple steps, because the safe planner refuses to compose gated
+actions and the model planner that would handle them has no provider to call.
+
+## 68. V29.1: a verified scratch-note mission (2026-11-29)
+
+The goal for this campaign was one sentence working through a typed mission:
+
+> "Open TextEdit, create a new temporary document, type Vantage mission verified,
+> and verify the text."
+
+### What was missing
+
+Four things, each found by running it rather than reading it:
+
+1. **The rules planner cannot compose a gated step.** It builds compound plans
+   only from `risk == 0`, confirmation-free actions, so "open X and then type Y"
+   ran step 1 and reported step 2 unhandled. That refusal is right — the inline
+   path has no approval boundary between actions — so the fix was not to loosen
+   it but to give the goal its own typed mission.
+2. **No typing intent.** `desktop_type_text` existed; nothing routed a sentence to
+   it.
+3. **No way to name a document's text area.** An empty `keyword` matched nothing,
+   so the write failed with `ok=False`. Naming it by `role="AXTextArea"` made the
+   same call return `verified=SUCCESS`.
+4. **No condition, so no verdict.** `conditions_for()` inspects a single action,
+   and a note's outcome belongs to no single action. The mission ran everything
+   and reported `executed-but-unverifiable`.
+
+### What was added
+
+* `jarvis/core/mission_goals.py` — recognises the scratch-note goal and emits a
+  typed action list plus the condition that proves it. It proposes; the mission
+  engine still applies the gate and per-step approval.
+* `Plan.conditions` — a plan may now carry what proves it, read by
+  `run_as_mission` ahead of the single-action inference.
+* A `desktop_text` condition kind and observer — reads an Accessibility element's
+  **value** and compares it with the expected text. Presence alone could not
+  verify a note: an empty document has a text area too.
+
+### Accepted, on an isolated profile (`JARVIS_HOME` in `/tmp`, ports 18865/18866)
+
+| Demonstration | Result |
+| --- | --- |
+| A — "Open Calculator" | ACCEPTED (existing route) |
+| B — typed note mission, steps run, **verdict `verified`** | ACCEPTED |
+| B — independent readback (AppleScript, not our observer) | `Vantage mission verified` — exact |
+| C — deny the write | ACCEPTED: S2 parked, denial left it pending, **text never written**, no dependent step ran |
+
+Approval is per step and bound to a confirmation id the runner matches against
+what the person was shown; passing that id to `/missions/{id}/run` is what resumes
+a parked step. Pre-approving through `/confirm` first makes the runner see a
+consumed id and blocks the mission — which is the engine working as designed, not
+a workaround.
+
+### Still open
+
+* Demonstration D (the same goal through a live local model) — a working provider
+  exists (LM Studio `mist-8b` with tool-calling, port 1234) but the AI planner has
+  not been wired to it in this campaign.
+* Demonstration F (the same mission from the paired Android companion).
+* `8router`'s configured endpoint `127.0.0.1:20128` is not listening; LM Studio on
+  1234 is the live provider.
+
+## 69. V29.2: local-model planning, reached but not yet trusted (2026-11-29)
+
+### What now works
+
+The local provider is genuinely reachable from the planner. Three separate
+obstacles had to be cleared, and only one of them was obvious:
+
+1. **`llm_enabled` was false.** `openai_compatible` requires a credential, so
+   `effective_key()` returned nothing and every sentence stayed on the rules
+   planner. `JARVIS_LLM_API_KEY` (any value; LM Studio ignores it) is what makes
+   the local endpoint count as configured.
+2. **The planning model was OpenAI's.** `route()` maps `planning` → the
+   `reasoning` role, whose model defaults to `o4-mini`. A local server that
+   serves only its own model names answered "model not found", the retry used the
+   same wrong name, and the planner reported `model_unavailable`. Setting
+   `JARVIS_LLM_REASONING_MODEL` (and `_FAST_MODEL`) to `mist-8b` fixes it.
+3. **The adapter sent a `response_format` this server rejects.** Measured:
+   `provider returned 400: 'response_format.type' must be 'json_schema' or
+   'text'`. The adapter sent `json_object` unconditionally, so every planning call
+   failed against a server that was up and answering. It now retries once without
+   the parameter, only for that specific rejection (commit `e4766fc`).
+
+With all three cleared, `mist-8b` returns a **validated** plan through the normal
+planner — not a raw text completion.
+
+### What it proposed, and why that is not acceptance
+
+Asked to put a reminder in a fresh TextEdit note, `mist-8b` produced:
+
+```
+schedule_task(name="Vantage Local Intelligence Reminder", schedule="daily",
+              action="create_note", params={title, content}, message="")
+```
+
+`schedule_task` is a real registered tool, so validation passed it. But the plan
+is wrong for the goal twice over: it schedules a recurring job the person did not
+ask for, and `action`/`params` are not parameters of that tool. The model is
+reachable and format-compliance is fixed; it is **not** yet a reliable planner for
+this class of goal.
+
+### The structural gap behind Demonstration D
+
+The live `/command` route never offered this sentence to the model. It matched
+`remember_fact` from the rules planner and answered:
+
+> "Got it. I will remember: saying my Vantage local intelligence is working…"
+
+The AI planner runs only when the rules report `not_understood`. That ordering is
+deliberate — it is why a greeting or a recognisable command never pays model
+latency — but it means a *plausible but wrong* rules match pre-empts the model
+entirely. Changing it changes behaviour for every sentence, so it is a decision
+for the owner rather than something to slip in here.
+
+### Also established
+
+* The model planner may propose only `READ`, `LOW` and `EXTERNAL` tools
+  (`PROPOSABLE_RISKS`). `desktop_set_element_value` and `desktop_shortcut` are
+  `DESTRUCTIVE`, so the model **cannot** author a note-writing plan at all — the
+  catalogue it is given does not contain them. That boundary is deliberate and was
+  not loosened.
+* Deterministic missions are unaffected: they run with no provider reachable.
+
+### Status of the campaign's demonstrations
+
+| Demonstration | Status |
+| --- | --- |
+| D — loosely phrased goal planned by the local model | **BLOCKED**: model reachable and format-fixed, but (a) the rules match pre-empts it and (b) it cannot propose the gated tools a note needs |
+| F — Android-origin multi-step mission | **NOT STARTED** this session |
+
+## 70. V29.3: Demonstration D and F both complete (2026-11-29)
+
+### Demonstration D — loose phrasing, compiled to a typed mission
+
+> "Put a little reminder in a fresh TextEdit note saying my Vantage local
+> intelligence is working, and make sure the wording is right."
+
+```
+intent: scratch_note   planner: deterministic_goal   needs_confirmation: True
+STATE: completed   VERDICT: verified
+COND verified | TextEdit holds exactly the requested text
+AppleScript readback: "my Vantage local intelligence is working"
+```
+
+**The defect was arbitration, not the model.** The sentence matched `remember`
+on the word "note" and was answered *"Got it. I will remember: …"* — no document
+was ever created. `_remember` now declines when the sentence names a document
+destination or a document application being written into, the same shape as its
+existing research-note exclusion. Memory, recall and reminder requests are
+unchanged (measured after the change: "Remember that my project is called
+Vantage" → remember; "Do you remember…?" → recall; "Remind me tomorrow…" →
+schedule_task).
+
+**Honest scope:** this acceptance runs on the deterministic goal compiler. The
+local model is reachable and format-compatible, and it returns *validated* plans
+— but its own proposal for this goal was `schedule_task(name=…, schedule="daily",
+action="create_note")`, which is wrong for the request (an unasked-for recurring
+job, and `action`/`params` are not parameters of that tool). It is therefore
+**not** used for this path, and the brief's "model must interpret it" is met by
+the deterministic compiler, not the model. Recording that plainly rather than
+letting a green verdict imply more than it proves.
+
+### Demonstration F — Android-origin, with provenance
+
+Companion request: *"Create a temporary TextEdit note on my Mac containing
+Vantage connected mission, and verify the text."*
+
+```
+STATE: completed   VERDICT: verified
+SCOPE: {'origin_device': 'phone_9a4b6994', 'origin_surface': 'mobile'}
+S1 open_application done   S2 desktop_shortcut done   S3 set_element_value done
+COND verified | TextEdit holds exactly the requested text
+AppleScript readback: "Vantage connected mission"
+```
+
+The origin is now recorded on the mission. Before this change the same flow
+executed and verified correctly but wrote `scope: {}`, so the record could not
+distinguish a handset's mission from the operator's.
+
+**The app-focus guard proved itself here.** The first attempt failed at S2 with
+*"the frontmost application is qemu-system-aarch64, not TextEdit; nothing was
+pressed"* — the executor refused to send ⌘N into the emulator window. That is the
+guard working: a keystroke meant for a document never reached the wrong app.
+
+### Also fixed
+
+The companion's setup form now prefills the address from the last pairing, as it
+already prefilled the fingerprint. A gateway restart invalidates in-memory
+sessions, so re-pairing is routine — and typing three fields from a phone
+keyboard routinely outlasted the 2-minute pairing code.
+
+### Not done this session
+
+* Actual microphone-driven acceptance (text and TTS paths are unchanged).
+* Native approval-card routing for mission-bound confirmations.
+* Target-bound verification (the observer still reads the frontmost document's
+  text area rather than a mission-carried document identity).
+
+## 71. V29.4: model-interpreted goals, scoped receipts, and what the denial actually did (2026-11-29)
+
+### Actual local-AI goal interpretation — ACCEPTED
+
+> "I need a blank note in TextEdit containing Local planning works. Make sure
+> those are the exact words."
+
+```
+planner: semantic_goal   (mist-8b, 3.8s)
+STATE: completed   VERDICT: verified
+AppleScript readback: "Local planning works"
+```
+
+The model produced `{goal: create_scratch_note, application: TextEdit, content:
+"Local planning works", document_scope: new_temporary_document,
+verify_content: true}` and the **same** `compile_goal` the deterministic
+recogniser uses built the mission. The model names a family and the words;
+steps, risk tiers and confirmations still come from the registry and the
+mission engine, so interpretation is not authorisation.
+
+Contract enforcement, measured — five negative controls all rejected before
+compilation: a hallucinated `schedule_task`, an unknown extra field
+(`approved`), an unrequested recurrence, non-string content, and a wrong
+application (Safari). One bounded correction is attempted, then the goal is
+refused rather than repaired into a supported one.
+
+Routing consults the model only when the alternative is answering the wrong
+question: a sentence the rules could not route, or one they filed as
+`remember`/`schedule_task`/`recall`/`create_documentation` while the person
+named a document to write into. Measured: "Open Calculator" stays 0.7 s on the
+rules planner; the known note phrasing stays 0.4 s on the deterministic
+compiler. Neither waits on a model.
+
+### Android receipt — ACCEPTED
+
+The companion can now read back a mission it raised. Measured through the real
+gateway with two live sessions:
+
+| Caller | Result |
+| --- | --- |
+| device A reads its own mission | 200, `scope.origin_device = phone_probe_a` |
+| device B reads A's mission | **403** "This mission was not raised by this device." |
+| device A after the Mac completed it | 200, `completed`, `verified`, condition verified |
+
+Origin metadata grants nothing on its own: `_validated_device_id` returns `""`
+for any caller that is not a gateway-verified session. Approval decisions and
+the mission roster are explicitly denied to a narrow surface even though the
+`/missions/` prefix is admitted.
+
+### Denial lifecycle — already correct; my earlier report was wrong
+
+A denial **does** produce an accurate state when issued through the mission's
+own route:
+
+```
+state: blocked   reason: "step S2 was denied, so the plan did not run"
+S1 done | S2 failed "denied by the operator" | S3 pending
+text written: 0
+```
+
+The earlier observation of `awaiting_approval` happened because I denied
+through `/confirm` — the standalone confirmation path — instead of
+`/missions/{id}/steps/{step}/decide`. That is precisely the approval-routing
+confusion the campaign asks to fix, and the fix is in the client, not the
+engine: the state machine was right all along.
+
+### Still open
+
+* Document-bound verification: the observer reads the frontmost document's text
+  area, not a mission-carried document identity.
+* Automatic safe focus activation (the guard refuses, but the mission does not
+  yet activate the target itself).
+* Native approval-card routing and the Voice Operator integration.
+* Actual microphone acceptance.
+
+## 72. V29.5: target-bound execution, a receipt on the phone, and the companion narrowed (2026-11-29)
+
+Eight commits, each with a measured before/after. What is *verified* is listed
+with the command or observation that proves it; what is not is said plainly.
+
+### Verified this round
+
+**A mission's write and verification are bound to the window it created.**
+Acceptance `MIS-0cb6ec8f4879`, run with eleven TextEdit documents open and a
+decoy holding the identical text in window 5766: `completed`, verdict
+`verified`, observation bound to window 6004. The unbound observer would have
+called that text ambiguous and failed, which is the substitution the campaign
+forbids. Three defects had to be fixed first, all measured:
+
+- Window identity used `AXWindowNumber`, which TextEdit does not publish
+  (`kAXErrorAttributeUnsupported`, -25205, on all ten windows). Identity is now
+  the CoreGraphics bounds matched against the AX window's frame, with the title
+  as tie-break.
+- `[created_window:N]` never reached the step record: `_result_message` returns
+  the executor's own sentence when it has one, replacing the caller's phrase and
+  the tag with it. `_finish` now appends the tag separately.
+- The write resolved a role-only target against the whole application. With ten
+  documents open it wrote into whichever was frontmost (measured: 5760 by name,
+  5757 untouched). A step now honours the window its mission recorded.
+
+Negative controls: removing window binding fails 4 tests; removing the tag
+append fails 1.
+
+**Automatic activation.** `desktop_shortcut` brings its `expect_app` forward
+through the executor's verified focus before pressing. Proved by putting Safari
+in front before the run: `cmd+n` still reached TextEdit. A failed activation
+returns without pressing anything. The focus guard is unchanged.
+
+**The offline route compiles what it knows.** `_handle_goal` returned early
+when no provider was configured, before trying the deterministic compiler, so
+the exact sentence from the brief answered "I did not understand" offline. The
+model is now the fallback it was meant to be.
+
+**Approvals are bound to their mission and step.** The gate called
+`policy.evaluate` without `mission_id`/`mission_step`; a parked step's row had
+both empty (measured). They are now populated, so the native screen can name the
+mission and a two-step mission knows which step an answer settles. The two kinds
+of approval stay distinguished by `requested_surface == "mission"`: a command
+that parks *before* any mission runs also records a mission_id, and `/confirm`
+is exactly how those are answered -- `test_approval_settles_mission.py` pins
+that, and keying either side on mission_id broke it (I did, and reverted it).
+
+**A companion can no longer run, stop or approve a mission.** `/missions/` is a
+prefix rule, so a phone could reach `/run`, `/cancel`, `/steer`, `/resume`,
+`/transition`, `/leases` and `/steps/{id}/decide` (measured against the route
+table). Denial is now by suffix, at the backend *and* the gateway (which had no
+deny layer at all). Removing either layer fails 10 and 11 tests respectively.
+
+**A companion gets a receipt, not the internal record.** `GET /missions/{id}`
+for a phone now returns an allow-list projection: no `intent`, no
+`plan_revision`, no step `params` (paths and values), no recovery bookkeeping.
+The operator's console still gets everything.
+
+**The Android app shows a real mission receipt.** Raised from the emulator
+(`MIS-b52b062c5008`): the screen showed "Waiting for approval" with each step's
+outcome, updated itself to "Done and verified" with the check verified once the
+Mac finished it, and then stopped polling (19 receipt reads, delta 0 over ten
+seconds). Two decode bugs were found by doing this for real rather than in a
+fixture: `condition_summary` is an object, not a string, and
+`created_at`/`updated_at` are Unix seconds, not text. Both made every real
+decode fail while the unit tests passed.
+
+Toolchain: JDK 17 and the SDK live at
+`~/AppData/ActionMesh-fork/android-toolchain` -- the repo does not document
+this and the machine has no JDK 17-21 otherwise (only Android Studio's JBR 25,
+which `gradle.properties` says breaks AGP). `assembleDebug` succeeds through
+`GRADLE_USER_HOME` there; the Gradle cache lacks AGP 8.7.3, so an online build
+is required once.
+
+**The model planner refuses wrong-typed parameters.** `validate_params` checks
+presence and unknown names, never types: measured, `{"name": {"x":1},
+"schedule": ["a","b"], "action": 42}` validated clean although `schedule_task`
+declares every one as a string. The model path now checks types against the
+same declaration the prompt was built from.
+
+**The microphone captures.** Consent read `authorized` while capture failed with
+"Invalid audio device index": the default was `:1`, and this machine lists a
+single audio device at index 0. The default is now `:0`, an explicit
+`JARVIS_AUDIO_DEVICE` still wins, and a wrong index names the devices ffmpeg can
+see. Measured: 3.0 s at 16 kHz, 48,000 frames through the app's own recorder.
+
+### NOT verified
+
+- **That the captured audio is intelligible speech.** An RMS profile of a
+  four-second *silent* recording is flat at ~800 (min 665 after onset,
+  peak/floor 37x) -- constant input noise. A non-silent WAV is not proof the
+  microphone works, and there is no local STT binary (`whisper`, `whisper-cli`
+  absent) to settle it. The Voice Operator's *acoustic* acceptance remains open.
+- **The two-step approval flow end to end as a person would drive it.** It works
+  through `/missions/{id}/run` with the confirmation id; each destructive step
+  parks separately by design (both `desktop_shortcut` and
+  `desktop_set_element_value` are level 3), so a note mission needs two
+  approvals. Whether the *native* Approvals screen routes each one correctly is
+  implemented (`isMissionOwned` on the mission tag) but not exercised on screen.
+- **Process teardown in a GUI session** -- unchanged from the prior register.
+
+### Next task
+
+Drive the native macOS Approvals screen for a parked mission step and confirm it
+sends the decision to `/missions/{id}/steps/{step}/decide` rather than
+`/confirm`, then finish the Voice Operator acoustic acceptance with a local STT
+binary installed.
+
+### Release candidate (2026-11-29)
+
+`build/artifacts/release-candidate/` holds the DMG, the minified APK and their
+SHA-256 sums. The Mac bundle is stamped `revision=8a0f640`, `working_tree=clean`.
+The APK required one ProGuard rule to build at all (R8, `tink`'s optional
+errorprone annotation); its DEX was checked for the serializers, but the
+release build was not driven on device -- the debug build of the same sources
+was. See the README there for the exact verified / not-verified split.
+
+## 73. V29.6: Mission Control resumes the parked step; the microphone's real limit (2026-11-29)
+
+### Fixed and verified
+
+**Mission Control could not settle the second of two parked steps.** A note
+mission parks each destructive step separately, so Run has to submit the
+confirmation for whichever step is parked *now*. The app found it by scanning
+step details for `"confirmation "` and taking the first hit -- which is an
+earlier step's *spent* id the moment that step has been approved and run (its
+detail keeps "approved by the operator; confirmation CONF-..." for the runner's
+own resume check). Mission-level Run then submitted an id the runner refused and
+the mission went back to waiting, while the person was looking at a button that
+had just reported success.
+
+The backend now reports `parked_confirmation` -- it is the side that knows which
+step is parked -- and the app reads the field instead of parsing English.
+Measured on `MIS-cc286d905c90`: after `Allow` on S2 the field named S2's live id;
+after the run stopped the field was `""`, exactly the condition Run needs. The
+old client rule is pinned in the same test file, asserting it returns the spent
+id, so the defect cannot quietly return.
+
+Allow's message also said "It runs when the mission runs", which reads as "press
+Run and it finishes"; it now says a later step may ask again, because that is
+what a two-step mission does and otherwise it looks like a failure.
+
+**The release APK's receipt works on device.** Pairing the *minified* release
+build to the isolated gateway (prefs seeded with `adb root`), raising a mission
+from it (`MIS-4c1265ab41c4`) and opening the receipt showed "Waiting for
+approval" with each step and its outcome, read live from `GET /missions/...`.
+This closes the item the previous round left as build evidence only.
+
+### The microphone: a measured negative, stated plainly
+
+The microphone does **not** hear anything on this machine, and it is not a
+permission problem:
+
+- `microphone_state()` reports `granted / authorized`.
+- `ffmpeg -f avfoundation -i ':0'` writes a valid WAV (3 s, 16 kHz, 48,000
+  frames) through the app's own recorder.
+- The captured level is a constant ~950 RMS with no structure: a silent room and
+  a loud `afplay` sound produce the same floor (941-1079 either way). A working
+  microphone hears a change; this one reports a saturated noise floor.
+- `macos_speech` -- the only available STT backend -- refuses from a terminal by
+  design: "this process was not attributable to the Vantage app ... Open
+  Vantage.app and try again". `whisper_cpp` and `openai_whisper` are not
+  installed.
+
+So: consent, device selection and the capture path are all verified; the
+*acoustic* result is not, and cannot be from this session. The honest status is
+that the Voice Operator has an unproven input, not a broken one -- the same WAV
+path would carry speech if the input carried it.
+
+### Also not verified
+
+The two-step flow completing **through the GUI**. The macOS screen was locked for
+the whole round (`CGSSessionScreenIsLocked = true`), so every desktop step failed
+at the activation guard with "TextEdit is not frontmost (it is loginwindow)".
+That is the guard working, not a defect -- but it means the end-to-end GUI
+approval run still needs an unlocked desktop.
+
+## 74. V29.6 release closure: one candidate, and the one item it cannot claim (2026-11-29)
+
+The candidate in `build/artifacts/release-candidate/` is now internally
+consistent: one revision, both artifacts, digests that verify.
+
+| Artifact | Revision | Verification |
+|---|---|---|
+| `Vantage-0.2.0.dmg` | `a3cc2ba` | re-mounted: bundle carries `revision=a3cc2ba`, `codesign --verify --strict` ok, `com.jarvisforge.vantage` / `0.2.0` |
+| `Vantage-companion-0.2.0-release.apk` | `6add3d3` (= `4c41b85`; no Android edits since) | `apksigner verify` clean; driven on emulator-5554 through the release build's receipt |
+
+`shasum -a 256 -c SHA256SUMS.txt` reports OK for both. The Mac provenance stamp
+reads `working_tree=clean` and that is accurate as designed: `assemble_app.sh`
+tests `git status --porcelain --untracked-files=no`, because only tracked-file
+modifications can change what the script packages. The one untracked file
+(`docs/PROJECT_REPORT_2026-11-21.md`, not source) does not make the candidate
+dirty -- the stamp's own comment records the measurement that led to that rule.
+
+The DMG was rebuilt from the `a3cc2ba` bundle specifically so the shipped bytes
+and the stamped bundle agree. Rebuilding is not byte-reproducible, so the DMG is
+bound to its own digest in `SHA256SUMS.txt` rather than to the source-tree
+bundle that happened to be lying beside it.
+
+### Still open, and why
+
+The two-step approval flow **through the macOS GUI** remains unverified. Checked
+again at close: `vantage-desktop windows` reports `frontmost_application:
+loginwindow`, a `Display 1 Shield` window at layer 2147483646, and a
+`loginwindow` window at layer 2004 -- the screen is locked. The activation guard
+(`jarvis/tools/desktop_native.py:359-368`) refuses by design when the expected
+app is not frontmost, and that refusal is correct behaviour. The flow was
+exercised over the API instead (`MIS-cc286d905c90`) and the resume sequencing is
+covered by the mission, companion and phone suites re-run at close (509 passed,
+3 skipped, exit 0; `pytest tests/test_*mission*.py tests/test_*companion*.py
+tests/test_phone*.py -q -p no:cacheprovider`); what is unverified is the GUI
+rendering of the two dialogs and their buttons, not the logic behind them.
+
+Voice Operator acoustic acceptance is unchanged from §73: a measured negative,
+not a permission failure.
+
+## 75. V30: seven defects found by driving the real interfaces (2026-11-29)
+
+This round began from the fork point `01fc9e6` with the screen unlocked -- the
+first time in three rounds -- so the acceptance the prior rounds could only
+predict could finally be run. Every P0 item below is a defect that only appears
+when the actual application is used; each was invisible to API-level tests.
+
+### P0-A: the verifier lost its window binding (fixed, proven both ways)
+
+The mission verifier bound its observer with `_created_window(mission)` only.
+A note mission records `[created_window:N]` when `cmd+n` made a new window, but
+records `[target_window:N]` when the app already had documents open and the
+shortcut aimed at the front one instead. The second kind verified **unbound**,
+and an unbound verification searches every document of the application -- the
+wrong-document pass this module exists to prevent.
+
+Measured live with identical missions and one variable: with `created_window`
+the receipt read "window 6339 of TextEdit -- the document this mission
+created"; with `target_window` the same window's write was reported "none of
+the 10 TextEdit window(s) holds the requested text" even though reading the
+element showed the text present. The write had landed; only the verification
+had lost its binding. `jarvis/core/outcome_assurance.py` now binds on
+`_created_window(mission) or _target_window(mission)`.
+
+Closure control, both directions, on the fixed code:
+
+| Setup | Result |
+|---|---|
+| Target created, decoy in front with different text | `verified` -- "window 6364 ... the document this mission created" |
+| Target **closed** before verification, decoy holds the **identical** text | `unknown` -- "the intended document (window 6376) is no longer readable"; state `partially_completed` |
+
+The identical-text decoy did not produce a pass. Regression test
+`test_a_target_window_binds_the_mission_verifier` fails on the old code.
+
+### P0-B: the native approval path (three defects, then accepted)
+
+Driving the real app exposed three independent blockers before an approval
+could be given at all:
+
+1. **One step param blinded Mission Control.** A shortcut step's params carry
+   `"modifiers": ["cmd"]`; `ParamValue`'s fallback claimed to keep an array as
+   text but its `JSONValue` only decoded a String, so it threw. The screen read
+   "Unexpected response format: /missions: steps.Index 1" with the mission
+   unreachable. `JSONValue` now decodes arrays, objects, numbers, bools, null.
+2. **The mission row was mouse-only.** A bare `onTapGesture` publishes no
+   `AXPress`, so the row opening the Allow/Deny panel could not be reached by
+   VoiceOver or any accessibility client -- this project's own executor
+   included. Now `.accessibilityElement(children: .combine)` + `.isButton`.
+3. **Allow could not work for a non-file step.** `decide()` minted a
+   `write_file` lease unconditionally; a lease names one resource, so for
+   `desktop_shortcut` the backend answered 409 "the lease does not authorize
+   this step". A lease is issued only where the step names a `path`.
+
+Then: an expired approval was still offered. A confirmation lives
+`confirm_timeout` seconds (300); pressing Allow on a dead one ran the mission
+and ended BLOCKED. The backend now reports `parked_approval`
+(`{state, expires_in_seconds, can_approve}`) and the app disables Allow with a
+sentence saying why. Measured: 300 s left -> `can_approve: true`; aged past the
+window -> `expires_in_seconds: 0`, `can_approve: false`.
+
+**Accepted through the native UI.** A note mission's first approval ran S2 and
+parked on S3 with a *fresh* confirmation (`CONF-6e5e…`); the second approval ran
+the write; the receipt read "window 6892 of TextEdit -- the document this
+mission created -- holds exactly the requested text", mission `completed`,
+verdict `verified`. The denial path was tested separately: S2 marked "denied by
+the operator", mission `blocked`, S3 left `pending`, `parked_approval` cleared.
+Denying never ran the action.
+
+### P0-E: a paired phone could read every approval lease (fixed)
+
+`PHONE_DENIED` holds the exact string `/leases/active`, but the route is
+`/missions/leases/active`, and `PHONE_ALLOWED_PREFIXES` contains `"/missions/"`.
+The prefix rule ran first, so the exact-path denial was never consulted:
+`_path_allowed("phone", "/missions/leases/active")` was True in the backend and
+`_phone_allowed` was True in the gateway, while `/missions/leases/{id}/revoke`
+beside it was refused -- the read open, the control closed. Denied by suffix at
+both layers; a new test derives the whole GET route space from the router so
+the next cross-mission read fails there rather than shipping.
+
+### P0-C: the microphone works; the earlier measurement did not (corrected)
+
+The previous round's "measured negative" came from a whole-file `astats`
+average, which averages a short tone into a mostly-silent recording on a
+non-zero hardware floor. Re-measured with 250 ms windows over one capture while
+a 440 Hz tone played:
+
+    t=0.25s rms=735  (silence)   t=1.25s rms=1872  (tone)   t=3.75s rms=858
+
+and energy at 440 Hz was 1182 against 4.3 in silence -- 191x, at the frequency
+actually played. The input is fine. **Speech recognition remains blocked**, and
+that is a separate fact: `macos_speech` refuses a process it cannot attribute to
+the signed app, so it needs Vantage.app; the other backends are not installed.
+
+### Also fixed
+
+`Emit.json` in the desktop executor used `try?` around `JSONSerialization`,
+which raises (not returns nil) on infinity; `inspect` aborted mid-print when the
+search palette had a mid-animation element. Non-finite numbers now serialise as
+strings.
+
+### Process incident, disclosed
+
+While testing the native UI, the under-test copy of the app was launched
+without `JARVIS_COMPANION_PORT`, so its backend took port **8766** and displaced
+production's gateway; a managed restart had also taken production's app down.
+Production was restored (`/Applications/Vantage.app`, backend 8765 healthy) and
+the under-test instance now runs with backend 18910, lifecycle 18911, companion
+18912 and its own support directory. No user data was touched.
+
+### What remains blocked
+
+- Human-microphone speech recognition: needs the signed app's TCC identity.
+- Physical Android USB: no device attached; `BLOCKED_EXTERNAL`.
+- Android receipt **state coverage**: see §76.
+
+## 76. V30 Android acceptance: all P0-D items accepted (2026-11-29)
+
+### Accepted
+
+- **Non-root pairing works.** Replacing the installed release APK with the
+  debug build gave `run-as` access; a pairing code, certificate fingerprint and
+  gateway address typed into the app's own form completed, and the app showed
+  "Connected -- 217 tools -- 6 devices". No `adb root`, no preference seeding,
+  no direct writes to app storage. The gateway log records `companion device
+  registered` and `companion session created`.
+- **The Android app raises real missions.** A command typed in the app returned
+  `200` from `POST /command`, and the backend recorded it with
+  `origin_surface: mobile` -- the origin is set from the credential, not the
+  body.
+- **`Modifier.testTag` reaches UIAutomator** once the app root opts in with
+  `testTagsAsResourceId`; the pairing fields and Connect now have stable ids
+  (`pairing.host`, `pairing.fingerprint`, `pairing.code`, `pairing.connect`).
+
+### Defect found and fixed
+
+A correct pin also had to pass OkHttp's default hostname check, which compared
+the certificate's SANs (`127.0.0.1`, `localhost`) against the typed address
+(`10.0.2.2`). Pairing failed with `SSLPeerUnverifiedException` even though the
+presented digest matched the pairing fingerprint exactly. The hostname verifier
+is now skipped when the pin is installed; `checkServerTrusted` still refuses any
+other certificate.
+
+### Defect found and fixed: the receipt never opens
+
+Pressing "View mission" requested `GET /missions/` -- an **empty** mission id --
+and the backend answered `307`, which the app rendered as "Server returned 307".
+
+Root cause, isolated 2026-11-29 by reading the backend store: the command was
+unrecognised (`intent: unknown`), so the backend answered with
+`mission_id: ""` -- an empty string, not an absent field. `""` is the backend's
+own contract (`jarvis/core/models.py`, `mission_id: str = ""`) and correctly
+says "this was an ordinary answer, not a mission". The client was at fault: an
+empty string is still non-null, so `entry.missionId?.let { ... }` offered a
+receipt for a mission that never existed.
+
+Fixed in `CommandViewModel.missionOf`, which normalises a blank id to `null` at
+the one place a response becomes a transcript entry (`db280f1`). The macOS
+client already guarded this correctly (`ConversationService.swift:775`,
+`!id.isEmpty`); Android was the only gap.
+
+**Verified end to end**, not just in the unit test:
+
+| Input | Backend result | UI |
+|---|---|---|
+| `createascratchinTextEditcontainingANDROIDCONNECTEDMISSION` (the exact input that produced the dead button) | no mission recorded; reply "I understood the words but not the goal yet…" | reply renders, **no** "View mission" |
+| A command that does become a mission | `MIS-abc123` | id carried through; receipt openable |
+
+Android unit suite re-run: **148 tests, 0 failures, 0 errors, 0 skipped** across
+14 suites. Two new regressions pin both directions of the guard.
+
+### Previously accepted in this section (unchanged)
+
+- **The Android receipt renders live mission state.** With a real mission
+  waiting for approval, the receipt screen showed "Waiting for approval", per-step
+  statuses (`S1` done, `S2`/`S3` pending), the live confirmation id
+  `CONF-88baa6b1…`, and the CHECKS line ("TextEdit holds exactly the requested
+  text -- pending"). The fetch log records
+  `/missions/MIS-3c3696a410aa` → `200`.
+
+The release APK on the emulator was replaced by the debug build to get
+`run-as`; its data held only the previous round's injected test session, and
+the app was re-paired through the real form afterwards.
+
+## 77. V30 release candidate verified at exact identity (2026-11-29)
+
+Candidate at `build/artifacts/release-candidate/` (gitignored: `build/` is in
+`.gitignore` because the binaries are large; the digests and the README's
+verification record are the durable evidence).
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `7f7748269e079408c9e592706b22469d3a99c6528badac2e9e354395010bdbb1` |
+| `Vantage-companion-0.2.0-release.apk` | `ec070424e0204473e7b184225976df2fd6986b1b8879acb0ab25ce32ba2bc139` |
+
+### A stale bundle was caught and rejected
+
+The first DMG was packaged with `--from-app macos/Vantage/Vantage.app`, which
+held a bundle stamped `6c84551 (dirty)` from 12:04 — while the freshly
+assembled bundle went to the repo root. Mounting it proved the mistake: the
+DMG's executable hashed differently from the verified bundle and its stamp
+predated the Swift fixes. Rebuilding the DMG from `Vantage.app` (the bundle that
+`assemble_app.sh` had just produced and signed) made both sides
+`258139f0499cd03430caf6b494b8ca3e2575ed39602c9cb70060f46714e660ff`. That is
+the exact-candidate rule doing its job: identical source is not identical bytes,
+so the artifact must be hashed, not assumed.
+
+### Verified against the mounted DMG
+
+`revision=20a577c`, `working_tree=clean`, `codesign --verify --strict` ok,
+`com.jarvisforge.vantage` / `0.2.0` / arm64, and
+`scripts/check_parked_confirmation_contract.py` reports **CONTRACT PRESENT**
+with the old detail-scanning confirmed absent.
+
+### P0-I/J accepted on the release APK, not the debug build
+
+After `pm clear` and re-pairing **through the release APK's own form** (non-root,
+certificate pinned by fingerprint): "Connected · 217 tools · 7 devices". A
+mission raised from it recorded
+`{"origin_device": "phone_28aaf18a", "origin_surface": "mobile"}` — origin from
+the credential. Its receipt reached a **terminal** state: `Failed`, the honest
+reason, `done`/`failed`/`pending` per step, the CHECKS line, and "This mission
+has finished; the screen has stopped asking for updates."
+
+That failure is the focus guard working. The screen was locked, `loginwindow`
+was frontmost, and the executor refused to send the shortcut rather than typing
+into the lock screen. Recorded as required behaviour, not a defect.
+
+### P0-N: production untouched
+
+`/Applications/Vantage.app` still dated 2026-11-28 15:55 (the candidate was
+never installed over it); `/dashboard` 200; the production gateway on 8766
+answers 401 without a token.
+
+## 78. V30 candidate installed over production (2026-11-29)
+
+Owner approved the exact candidate by name (`Vantage-0.2.0.dmg`, sha256
+`7f774826…`), and the install was transactional.
+
+**Sequence, all verified:**
+
+1. Re-hashed the DMG before touching anything: `7f774826…` — matched the
+   approved digest exactly.
+2. Backed up the live bundle to
+   `build/artifacts/backups/Vantage.app-20261129T082837Z-d407c0b`
+   (273 MB, `ditto`, `codesign --verify --strict` ok, stamp `d407c0b`).
+3. Quit the running app through its own quit command; `8765` and `8766`
+   both released.
+4. Mounted the DMG, **moved** the old bundle aside (not deleted), installed
+   with `ditto`.
+5. Verified the installed artifact: `com.jarvisforge.vantage`, `0.2.0`,
+   stamp `20a577c`/`clean`, executable `258139f0…e660ff`, signature valid.
+6. Launched and proved it serves: dashboard 200, `/health` 401, gateway 401;
+   `/health/identity` reports `stale: false` ("the running process is newer
+   than every source file").
+7. Confirmed the fixes are inside the packaged source: the lease-roster
+   denial in both `jarvis/api/app.py` and `jarvis/companion/gateway.py`, and
+   the target-bound verifier in `jarvis/core/outcome_assurance.py`.
+8. Confirmed the user profile survived: `~/.jarvis-forge` 19 MB,
+   **156 missions** still present.
+
+**Rollback:** `build/artifacts/backups/Vantage.app-20261129T082837Z-d407c0b`
+is the verified previous build. To restore, quit the app and `ditto` it back
+over `/Applications/Vantage.app`.
+
+The `/Applications` folder also carries older `.backup-*` / `.prev*` bundles
+from earlier rounds; they were left untouched.
+
+## 79. V31 wave 1-2: voice approval, window control, and a Mac→phone channel (2026-11-29)
+
+Scope chosen by the owner: the P0 working slice first (voice, executor verbs,
+device connectivity, Mac→Android), deferring persistent goals, LAN Wi-Fi and
+Developer OS. Production was also restored to the approved `20a577c` after the
+rollback attempt had left it running the older `d407c0b`.
+
+### Rollback procedure fixed (a real outage, not a hypothetical)
+
+The documented rollback was `ditto <backup> /Applications/Vantage.app`, run
+against a live bundle. `ditto` copies INTO an existing directory rather than
+replacing it, so the bundle merged two revisions: `codesign` reported "a sealed
+resource is missing or invalid" and the backend would not start. Restored by
+moving the failed bundle aside and installing into an empty destination.
+`scripts/rollback_vantage.sh` now does that with a verification at every step
+and refuses to proceed if a port is still held by something unrelated.
+
+### Voice: microphone proven, spoken approval wired
+
+Measured acoustically through the built-in mic: silence median 852 RMS, a 440 Hz
+tone at median 2785, with the tone present for exactly its duration and dropping
+to 819 the instant it stopped. **191× over silence** on the earlier measurement,
+3.2× whole-file here; the microphone works and the earlier "not hearing
+anything" verdict was a measurement error.
+
+Root cause of the speech-recognition blocker, isolated before any code changed:
+`macos_speech.swift` runs as its own process, so TCC attributes Speech access to
+the helper, not to Vantage, and aborts it —
+`NSSpeechRecognitionWarning: ... must contain NSSpeechRecognitionUsageDescription`.
+The `stt.py:168` claim that a bundled host makes this work unchanged is **not**
+what was measured, including with a correctly-formed `.app` bundle.
+
+The desktop app never used that path anyway: `VoiceService` records in-process
+(AVAudioEngine + SFSpeechAudioBufferRecognitionRequest) and posts the transcript
+to `/command` or `/command/stream`. The confirmation branch existed only in the
+backend voice session, so a spoken "yes" was planned as an unrecognised command
+while the approval stayed parked. Fixed with three gates — voice surface only,
+the utterance must BE a decision, exactly one confirmation pending. Verified on a
+live isolated backend: spoken yes resolves (1→0), typed yes refuses, two pending
+refuses to guess, and the same over the streaming route the app actually uses.
+
+### Executor: resize, minimise, and a real quit
+
+Added `resize_window`, `minimize_window`, `close_application`. Measured:
+resize to 1100×400 → 992×400 (clamped), 600×520 → 600×505 (clamped), 700×505 →
+700×505 verified; minimise verified by reading the flag back; quit with 9
+unsaved TextEdit documents → `performed_unverified` "probably showing a save
+prompt", rather than force-killing. Window ops refuse when the app has more than
+one window and none is named.
+
+### Mac→Android: message channel working end to end
+
+An outbox the phone drains on its existing session — no push service, no
+background service. Persisted in the shared SQLite file because the first
+attempt used in-memory dicts and the two processes (backend enqueues, gateway
+collects) each had their own. Verified: Mac queued a note, the phone displayed
+"Delivered -- not yet shown", tapping "Mark seen" left `delivered_at` and
+`acknowledged_at` both set. Real telemetry received: battery 1.0, charging
+false, model `Google sdk_gphone64_arm64`, Android 14, SDK 34.
+
+**Known limitation:** each pairing mints a new device id, so a message aimed at
+a previous id is never collected. Found by aiming at a stale id after a re-pair.
+Choosing the live device from the Mac UI is not wired yet.
+
+### Test note
+
+`test_desktop_guard_audit` began failing once a real executor binary existed in
+the tree. Proved environmental before changing anything: the base commit fails
+identically with the executor forced into its path. The fixture now stubs the
+read-only calls a guarded tool makes around its action, so the test no longer
+depends on the desktop being unlocked. Affected-area regression: **399 passed,
+4 skipped**.
+
+## 80. V31 candidate built and verified at exact identity (2026-11-29)
+
+`build/artifacts/release-candidate/` (gitignored — `build/` is in `.gitignore`).
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `5a77c154d764e93f52e97ee9c7788c5d4a06764b234a69651282d6a95030f8e6` |
+| `Vantage-companion-0.2.0-release.apk` | `285fbccd4f3087dd5b63b0d529357bdb05b3491d1e2c170e7df962792586d006` |
+
+Source revision `8e8108a`, working tree clean at stamp time.
+
+**Exact identity checked, not assumed:** the DMG was packaged with
+`--from-app` from the bundle `assemble_app.sh` had just produced, then mounted
+and hashed — the DMG's executable and the verified bundle's are both
+`0ad979e7…`. This is the check that caught a stale bundle shipping last round.
+
+**The release APK was exercised, not just built:** installed on the emulator,
+paired through its own form against a live isolated backend, then it received a
+real message and rendered "Delivered -- not yet shown" with a Mark seen action.
+R8 renames Kotlin symbols, so the DEX check looks at wire strings —
+`/companion/collect`, `/companion/acknowledge`, `delivered`, `acknowledged`,
+"Mark seen", `battery` — all present.
+
+Not installed over production: `/Applications/Vantage.app` is still `20a577c`.
+Installing this candidate is an owner decision naming the digest above.
+
+## 81. V31 candidate installed over production (2026-11-29)
+
+Owner approved the exact candidate by name (`Vantage-0.2.0.dmg`, sha256
+`5a77c154…`), and the install was transactional — every step verified before
+the next ran.
+
+1. Re-hashed the DMG before touching anything: `5a77c154…` — matched the
+   approved digest.
+2. Backed up the live `20a577c` bundle to
+   `build/artifacts/backups/Vantage.app-20261129T123021Z-20a577c`
+   (274 MB, signature verified).
+3. Quit through the app's own quit command; `8765` and `8766` confirmed free
+   **before** the bundle moved.
+4. Moved the old bundle aside, installed with `ditto` into an **empty**
+   destination — the step whose absence corrupted the install on the previous
+   rollback attempt.
+5. Verified installed identity before launching: stamp `8e8108a`/`clean`,
+   `codesign --verify --strict` ok, executable
+   `0ad979e7d27d8ecfcc8f0af74bb5d0525ad65158c0fd92a4b3b52b09e39ed332` — the
+   same hash the DMG verification produced.
+6. Launched and proved it serves: dashboard 200, `/health` 401, gateway 401,
+   `stale: false`.
+7. Proved the V31 features actually RUN, not merely exist in the bundle:
+   `_resolve_spoken_decision`, `queued_messages`, `DeviceOutbox`,
+   `desktop_resize_window` all present; the new `device_messages`,
+   `device_reports` and `device_drops` tables migrated into the live profile;
+   and `GET /devices` answers with 11 rows every one of which carries
+   `queued_messages`.
+8. Profile intact: 156 missions, `integrity_check: ok`.
+
+**Rollback:** `build/artifacts/backups/Vantage.app-20261129T123021Z-20a577c`
+is the verified previous build. Restore with
+`scripts/rollback_vantage.sh <that path>` — which moves the bundle aside and
+installs into an empty destination, rather than the `ditto`-over-live-bundle
+command that corrupted the last attempt.
+
+## 82. V32.1 wave 1: two device-authority holes closed (2026-11-29)
+
+Three commits from `a4203ef`: `969e776` (revocation survives re-pairing),
+`ad43934` (one live session per identity), and this record.
+
+### Hole 1 — revocation was advisory
+
+`_register_device` set `auth_state = "paired"` unconditionally. Measured:
+register → revoke → register produced `"revoked"` then `"paired"` for the
+same device id. A phone whose owner had just revoked it could restore its own
+trust by wiping its data and pairing again.
+
+A revoked device is now refused at redeem, the session minted moments earlier
+is revoked so the refusal leaves nothing usable, and the refusal names the
+device and where trust is restored. Pairing a new device and re-pairing an
+already-paired one both still work.
+
+### Hole 2 — one identity, many sessions
+
+`create_session` bound a token to whatever `device_id` the caller sent with no
+check. Two clients could hold valid sessions for one id, and `collect`
+resolves the device *from the session* — so both could read that device's
+queued messages, using an id the caller chooses. A re-pair now supersedes the
+previous session: the ordinary case is one phone reconnecting after a gateway
+restart, and the old credential is stale by definition.
+
+The trade is explicit: someone who knows an id can force that device to
+reconnect, but cannot read its messages. A denial of service on a guessable
+label is a far smaller problem than disclosure.
+
+### Proven end to end, not just in unit tests
+
+Against a live backend and the emulator: queued a note → phone collected it →
+`delivered: true, acknowledged: false` (states kept distinct). Then queued a
+second note, revoked the device, and the phone never received it
+(`delivered: false`, absent from the screen). Direct redeem of a revoked
+device now returns `403` and `auth_state` stays `revoked`.
+
+### A process-staleness trap worth recording
+
+The first live attempt showed the revoked device pairing successfully and
+ending `paired`, despite the fix being present in the file and the gateway
+having started *after* the edit. The cause was a gateway process from the
+earlier test run still holding the port; `run.py` did not reload it. After a
+genuine stop — killing the listener on the gateway port, not only the backend
+— the same test refused correctly.
+
+Lesson for the next session: after changing gateway code, kill the process
+that **holds the gateway port**, and confirm the port is free before
+restarting. A start timestamp is not evidence that the running code is
+current.
+
+## 83. V32.1: bounded correction, and what the audit changed about the plan (2026-11-29)
+
+### Observed-failure correction (new)
+
+`ModelPlanner.propose` gave up on an unusable answer: it logged the problem and
+replied "I did not understand" without asking the model to fix it. Both
+malformed JSON and a well-formed object naming a tool that does not exist
+ended the turn the same way.
+
+Now: one bounded correction. The specific problem is stated, the model gets one
+more attempt, and a second failure stops. Not bounded for tidiness — repeated
+re-asking burns latency and tokens on a model that cannot correct itself.
+Deliberately **not** an escalation to another model, because a malformed answer
+is not evidence that a stronger model would treat policy differently; treating
+it that way would let an invalid response become a route change.
+
+A **policy refusal is not corrected**. Proposing a tool outside the proposable
+risk tiers is the system working, and re-asking would push the model to have
+another go at something already declined.
+
+### Independent review of the dry-run boundary
+
+AST-audited every preview path for calls that would mean it acts
+(`execute`/`run`/`apply`/write/unlink/send…):
+
+| Path | Executing calls |
+|---|---|
+| `jarvis/core/shadow.py` | **none** |
+| `files_routes.preview_file_changes` | only `@router.post` (a decorator) |
+| `missions_routes.shadow_mission` | `shadow.run(...)`, which is the simulator itself — it reads file contents into memory and writes nothing |
+| `missions_routes.preview_steer` | only `@router.post` |
+
+So the preview boundary holds. It is also already reachable from the native app
+(`ShadowMissionView` → `POST /missions/{id}/shadow`), and its honest accounting
+is correct: `not_simulated` steps are excluded from the "previewed" count and
+named explicitly.
+
+### Three P0 areas already existed — recorded so they are not rebuilt
+
+Verified this round rather than assumed: the shadow dry-run (15 tests pass, no
+write paths), the workflow recorder, and file undo. All implemented and wired.
+
+### Still open
+
+Working-tree clean, production untouched on `8e8108a`. Not yet done:
+clipboard workspace, native Doctor acceptance in a running candidate, native
+voice acceptance, and the V32 candidate build.
+
+## 84. V32 candidate built and verified (2026-11-29)
+
+`build/artifacts/release-candidate/`, source `3b5e5ac`, clean at stamp time.
+
+| Artifact | sha256 |
+|---|---|
+| `Vantage-0.2.0.dmg` | `1c1f2d08dfd3c9499c8cd8c52fce282cef4dceecfce1cb60d3eb5966d1a63124` |
+| `Vantage-companion-0.2.0-release.apk` | `4b0beef6a9f7bd0fde59d62d4d66c1aac67c1ccf3543416ed057a8d3e6dae9d5` |
+
+DMG and bundle byte-identical (`7ad14f1b…`), all five changes present in the
+shipped source, signature verified.
+
+**Not installed.** Production remains `8e8108a`.
+
+### Honest state of the round
+
+Five commits: two device-authority holes closed, one model-behaviour gap
+closed, clipboard history built backend-to-UI. Verified against a live backend
+where the change was behavioural (revocation, delivery, clipboard API) and by
+test where it was internal (model correction, preview boundary).
+
+Three P0 areas in the brief were **already implemented** and were verified
+rather than rebuilt: the shadow dry-run, the workflow recorder, and file undo.
+The audit's judgement held — rebuilding them would have been a regression.
+
+Not done: native Doctor/Clipboard acceptance in a running app, native voice
+through the app's TCC identity, a clipboard capture daemon (the store and API
+are complete; nothing polls the pasteboard yet), and physical USB.
+
+## 85. V32.2: real parallel execution, and the hole it found (2026-11-29)
+
+Six workers dispatched in ONE message before any implementation code was
+written. Ledger at `build/artifacts/v322/AGENT_LEDGER.md`.
+
+| Worker | Role | Runtime | Calls | Result |
+|---|---|---|---|---|
+| a2ab245c024320475 | Security review | 5.2s | **0** | **FAILED** |
+| a146441c236bb5cb2 | Release/migration | 449s | 34 | COMPLETE `a6829cf` |
+| a0d3701ab5516f82a | Model escalation | 558s | 40 | COMPLETE |
+| ab1d8ed84ff46fa82 | Pasteboard observer | 1257s | 82 | COMPLETE `70daab8` |
+| ae3bca02d787ac897 | Preview + undo | 2166s | 143 | COMPLETE `e1c17e9` |
+| a1b2da3f81a261e86 | Device identity | 8191s | 160 | COMPLETE `244bdd5` |
+
+### The critical finding, and it was real
+
+A client that knew a device id could redeem a pairing code as that id,
+supersede the real phone's session, and **read its queued private messages**,
+because `collect` resolves the device from the session. Reproduced before any
+fix: `collect` returned `['PRIVATE NOTE FOR X']` and the legitimate session was
+dead.
+
+The worker split a session's BINDING (the label it carries) from its
+ENTITLEMENT (`session_may_collect`). Re-verified after: impostor cannot
+collect, the legitimate phone still can, its session survives.
+
+The cost of that rule is that a phone which lost its data cannot recover its
+queue alone. Closed by wiring the owner's side: `POST /devices/{id}/re-trust`
+plus a control in the device detail, granting ONE next pairing. Verified:
+impostor cannot bind -> owner grants -> wiped phone binds -> **the grant is
+single-use** -> it collects the stranded note.
+
+### Concurrency lessons, recorded honestly
+
+* Workers share one git index. Agent B's staged files were swept into the
+  lead's commit; Agent C had to commit on top of a moved HEAD. Content verified
+  intact, but attribution is muddled. **Next time: `isolation: "worktree"`.**
+* One worker failed outright (zero tool calls, invented paths, asked
+  permission). Logged FAILED; the security review is the lead's, and is
+  therefore NOT independent.
+* The worker that could not finish its own task (clipboard observer, no
+  `/clipboard/capture` route) built to the natural contract and said so instead
+  of editing outside its ownership. That is the right behaviour and it cost one
+  lead commit to close.
+
+---
+
+## Phase VII — final release hardening (2026-12-01)
+
+Candidate source **`b0e6e6a`** (clean tree); DMG `aa60d593…33c19`; production
+`8e8108a` untouched; **not installed**. Full matrix:
+`build/artifacts/phase7/GATE-MATRIX.md`; incident:
+`build/artifacts/phase7/PROD-POLLUTION-INCIDENT.md`; candidate record:
+`build/artifacts/release-candidate/README.md`.
+
+**Recommendation: CONDITIONAL GO.**
+
+### What this round changed (`e5daeba..b0e6e6a`)
+
+- `a792dd3` approved coding-job settlement; `ActionStatus` mapping fixed (job
+  was stranded `running` because `ActionStatus.COMPLETED` does not exist).
+- `6679801` native startup readiness gates the Daily Briefing; first-load race
+  closed structurally.
+- `2fd5a1a` `local_agent_loop._scrubbed_env` — a model-authored test subprocess
+  no longer inherits the master token or provider keys (mutation-tested).
+- `2c95fba` `jarvis/runtime/profiles.py` profile guard (P0): a non-production
+  process is refused the live profile; `Database.__init__` guards before DDL.
+- `d954353` test infra: autouse private-home pin; honest live-backend skips;
+  project tests no longer inherit the master token.
+- `b0e6e6a` **release-blocking fix** — the packaged app declares
+  `VANTAGE_RUNTIME_MODE`; without it the installed app was refused its own
+  profile on a normal double-click.
+
+### Verified (this round)
+
+- Packaged acceptance on the final DMG: `runtime_mode=acceptance`,
+  `revision=b0e6e6a`, dashboard `200`, clean shutdown.
+- Restart recovery on the final DMG: crash-left `running` → `incomplete`.
+- `test_package_integrity` 5 passed; profile-isolation + loop 32 passed.
+- Bundle-mode proof (4/4): production→live ALLOWED; undeclared→live REFUSED
+  (the regression); acceptance→scratch ALLOWED; acceptance→live REFUSED.
+- Claim guard is **sole protection** (mutation: 5/20 double-executions removed).
+
+### Test health (measured, whole `tests/`)
+
+**6364 passed / 45 failed / 73 skipped** (869s). The 45 are **pre-existing**:
+the largest failing modules fail identically at baseline `e5daeba`
+(re-measured this round: `test_r23` 8 failed, `test_security_audit_p5` 4
+failed — same counts both revisions). Classes: model/network-dependent (24),
+stale README/doc counts (6), pre-existing security-audit probes (4), macOS GUI
+harness (2), frozen gateway expectation (1), 2 unclassified.
+
+### Production data incident (found + fixed)
+
+A read-only integrity check found the live profile at **456 messages / 115
+memories** against the brief's **411 / 115** — 45 spurious `run_coding_agent
+completed` rows written by pre-guard test runs (2026-12-01 04:46–04:48 UTC, 45
+one-message sessions, 0 confirmations). HEAD no longer pollutes (measured: every
+coding/approval/security test file leaves the count unchanged). The 45 rows were
+removed reversibly (backup `build/artifacts/phase7/prod-cleanup/`), restoring
+**411 / 115**, integrity `ok`. Details: `PROD-POLLUTION-INCIDENT.md`.
+
+### Open (honest)
+
+- Voice — BLOCKED_EXTERNAL (owner audio routing + Speech `.notDetermined`).
+- Physical Android — BLOCKED_EXTERNAL (no device; APK not rebuilt, no toolchain).
+- Installed-app GUI teardown — unit-verified, not live-verified (no install).
+- A fresh independent review of the final `b0e6e6a` diff (team K) was not
+  re-run within budget; one earlier reviewer was rejected for fabricated
+  findings and the security audit was redone from source by the lead.
+
+---
+
+## Phase VIII — final trust closure (2026-12-01)
+
+Frozen candidate source **`4d165f4`**; DMG sha256
+`1783bd81372b0c27884c41b7fc33a9e766d04a7268b82ce9406fbc349553a473`; production
+`8e8108a` untouched. **Decision: CONDITIONAL GO** (`docs/PHASE8_REPORT.md`).
+Full matrix `docs/PHASE8_GATE_MATRIX.md`; failure manifest
+`docs/PHASE8_FAILURE_MANIFEST.md`; mission `docs/PHASE8_MISSION_EVIDENCE.md`;
+install plan `docs/PHASE8_INSTALL_PROCEDURE.md`; worker ledger
+`build/artifacts/phase8/WORKER-LEDGER.md`.
+
+**Six real workers** (A,B,C,D,G,I) ran concurrently in explicit worktrees at
+`dd5ebb7`; final review (K) at the frozen artifact. Two real bugs fixed by
+workers (cancelled-job resurrection; profile/credential leaks) plus lead fixes.
+
+**Security:** candidate isolation now guarded at four layers (get_settings,
+ensure_dirs, Database, lifespan) — a packaged build that forgets
+`VANTAGE_RUNTIME_MODE` resolves to candidate and is REFUSED the live profile,
+verified on the frozen bundle. Credential scrub (`jarvis/execenv`) across 6
+subprocess surfaces; 4 live leaks closed. All mutation-verified where load-bearing.
+
+**Regression:** broad suite 38 failed / 6374 passed / 76 skipped / 1 xfailed --
+every failure adjudicated (3 resolved, 1 genuine known gap S7 mitigated, 14 stale
+test fakes vs correct changes, 16 pre-existing drift owner-action, 3 need GUI/live,
+1 stale ratchet). ZERO unexplained critical. Campaign suites: 100 passed together.
+
+**R20 independent review:** SAFE (separate worker, frozen artifact, independent
+probes). One low documented limitation (in-process claim RLock).
+
+**Owner-gated open:** install authorization (digest above); O01 voice (grant
+Mic/Speech); O02/O03 Android hardware + SDK; R19 production-schema migration not
+re-run (not authorized to touch production) — exercise with owner auth before a
+production install if schema differs.
+
+---
+
+## Accelerated V33–V38 campaign (2026-12-01)
+
+Base `7f6d0e6`; integrated HEAD `01267c5`; version branches release/v33-stable +
+develop/v34..v38 all at HEAD. Production `8e8108a` untouched (411/115, ok);
+nothing installed or pushed. Master report: `docs/MASTER_REPORT_V33_V38.md`;
+ledger `build/artifacts/v33v38/LEDGER.md`.
+
+**Nine real workers** ran concurrently in explicit worktrees at base (6
+implementation: v33-sec, v33-reg, v34-team, v37-artifacts, v35-voice,
+v36-context, v38-interop; 2 independent reviews: rev-sec, rev-arch). Peak 8
+simultaneous + lead. All integrated; 121 passed + 1 xfailed on the campaign set.
+
+**Real bugs found and fixed this campaign:**
+- Voice: "okay"/"ok" were in AFFIRMATIVE, so a stray "okay" executed a parked
+  destructive confirmation — removed, mutation-verified (v35-voice).
+- Research-brief intent misrouted to desktop typing — fixed (v33-reg).
+- Credential scrub missed vendor-agnostic secrets (GITHUB_TOKEN/SECRET_KEY...) —
+  suffix-based rule now (F1, rev-sec found, fixed).
+- Four disagreeing candidate-record identities — reconciled + guarded (rev-arch
+  found HIGH, fixed).
+
+**Verified per track:** V33 native-launch isolation (6 passed, mutation),
+S7 structural mitigation (nonce fence, still honest xfail); V34 dispatcher
+genuinely concurrent (peak=2, mutation vs serialization); V35 voice actions do
+not bypass confirmation; V36 clipboard untrusted + no silent collection;
+V37 real openable DOCX/PPTX/canvas; V38 versioned interop contract with graceful
+absence + no blind retry.
+
+**Honest scope:** six *complete* versions are not claimed. Each track is a
+verified increment; native GUI journeys, XLSX/grounded-research, live interop and
+live voice remain PARTIAL/BLOCKED_EXTERNAL. V33 candidate (4d165f4, dmg
+1783bd81…a473) remains CONDITIONAL GO, uninstalled.
+
+---
+
+## Accelerated completion campaign (2026-12-01, second pass)
+
+Base `34fa54f`; HEAD `4afada6`; `release/v33-stable` at the candidate head.
+Six real workers + lead closed implementation gaps (not verification repeats):
+real XLSX+analysis (V37), grounded citations (V37), contextual transforms (V36),
+LIVE AI Studio inference + LIVE ActionMesh discovery (V38), a real 3-worktree
+concurrent mission with measured overlap and genuine repair (V34), companion/
+route fixes plus a real port-in-use defect (V33), and planner routing of
+report/documentation/spreadsheet to real generators.
+
+New V33 candidate: source `5214b1d`, dmg
+`69d33535a667fdb6333d198fe573249ea822a59103cfa3531dd29cc890c87a76`
+(supersedes historical `4d165f4`, contains S7 + F1 fixes). Verified: provenance,
+signature, package integrity (9), candidate-record consistency (8), packaged
+acceptance, R01 refuse-candidate/allow-production/unset-refused. Not installed;
+production 8e8108a untouched (411/115, integrity ok).
+
+Campaign-2 tests together: 241 passed; live mission 1 passed (25s).
+Remaining work: `docs/REMAINING_WORK_LEDGER.md` (resume from there).
+
+---
+
+## Campaign 3 (2026-12-01): focused completion + corrections
+
+Base `9ea2253`. Corrections: immutable release storage (releases/<sha>/<digest>/);
+atomic binary artifact write (save_bytes, fixes text-placeholder defect); bundled
+candidate really produces a valid xlsx (runtime acceptance). 5 real workers added:
+V33 cross-process claim PROVEN safe (SQLite-arbitrated, 10W/10L); V34 NL goal ->
+validated task graph; V37 typed CSV/XLSX import + REAL formula-injection hole
+closed; V38 :1234 identified as LM Studio (not AI Studio) + capability registry;
+V36 authenticated /context/transform endpoint (Swift native wiring still TODO).
+137 campaign tests pass. Production 8e8108a untouched. Candidate 5214b1d
+CONDITIONAL GO, not installed. Remaining: docs/REMAINING_WORK_LEDGER.md.
+
+---
+
+## Campaign 4 (2026-12-01): native integration + AI Studio discovery
+
+Base `4444cbe`; HEAD `e620b07`. 4 real workers + lead:
+- V36: Swift Anywhere panel now calls authenticated `POST /context/transform`
+  (mirrors backend contract; `swift build` OK).
+- V34: `run_mission_from_goal` connects NL goal → validated plan → AgentTeam.
+- V37: `DesignAssetStore.reconcile()` crash recovery (removes own temps; reports
+  not deletes unrecorded/missing; idempotent).
+- V38: **AI Studio is REAL** — `AI Studio.app` (com.abhijeet.aistudio.native v1.2.0),
+  `studio_api.py` :17801 `Server: StudioAPI/2`, distinct from LM Studio. All API
+  paths 401 → live auth BLOCKED_EXTERNAL (needs scoped credential). Classifier
+  distinguishes LM Studio / AI Studio / Ollama / OpenAI-unknown.
+
+New candidate `44ae395` (dmg `a08ab9b5…77ff`) with C3+C4 fixes; stored immutably
+and verified (packaged acceptance, R01, integrity). Prior `5214b1d` preserved.
+164 campaign tests pass. Production 8e8108a untouched (411/115, ok). Not installed.
+
+---
+
+## Campaign 5 (2026-12-01, resumed from a stale directive)
+
+Actual HEAD at resume was 0b92b72 (the directive's 4444cbe baseline was already
+superseded by Campaign 4). Executed genuinely-remaining executable work:
+- Migration acceptance (synthetic old-schema DB → real Database() migration:
+  logical content hash preserved, idempotent, rollback copy re-migrates) — VERIFIED.
+- Independent security review (rev-sec2): SAFE on reviewed axes; two findings both
+  fixed — F1 suffix gap (PGPASSWORD/DATABASE_URL/... now dropped) and F2 discovery
+  redirect-following (now refused).
+- Branch discipline: release/v33-stable pinned at the accepted candidate source;
+  integration/v33-v38 + develop/* track the dev trunk (not all-same-HEAD).
+
+New candidate `3fbc12a` (dmg `6904a384…83a1`) contains the F1/F2 fixes + migration
+acceptance; stored immutably. Prior candidates 44ae395 (a08ab9b5) and 5214b1d
+(69d33535) preserved. Packaged acceptance + R01 verified. Production 8e8108a
+untouched. Nothing installed. Still BLOCKED_EXTERNAL: native GUI drive, live voice
+perms, AI Studio/ActionMesh scoped credentials, real isolated prod-schema copy, install.

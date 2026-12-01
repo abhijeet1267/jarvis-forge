@@ -17,11 +17,48 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _clean():
+    """Clear every source /attention reads, before and after each test.
+
+    /attention gathers from five places, each owned by its own table: failed
+    scheduled jobs (``scheduled_jobs``, with its run ledger in
+    ``schedule_runs``), failed workflow jobs (``tasks`` status ``failed``),
+    workflow jobs stuck paused or awaiting approval (also ``tasks``), overdue
+    planner tasks (``vantage_tasks`` status ``open``), and post drafts whose
+    scheduled time has passed (``post_drafts`` status ``scheduled``).
+
+    The 2026-11-20 order-dependent failure was measured, not guessed: with the
+    old two-table fixture (``vantage_tasks`` + ``post_drafts`` only), running
+    ``test_phase26_recovery_trust.py`` then ``test_phase27_job_retry.py`` then
+    this module left 15 items in the "nothing to report" response -- 11
+    ``workflow_failed`` and 4 ``workflow_awaiting_approval``, every one read
+    from ``tasks``. The other three sources contributed zero, so ``tasks`` was
+    the leaking source and is the table this module must clear.
+
+    Cleaning runs on both sides: before each test so its own scope starts empty
+    however the session is ordered, and after each test for the two tables this
+    module's own requests write (an overdue planner task, a scheduled draft), so
+    they cannot become the next module's contamination -- the same failure this
+    fixture exists to prevent. The teardown does not touch ``tasks`` or the
+    schedule tables, because no test here writes them.
+    """
     from jarvis.db.database import get_db
-    db = get_db()
-    db.execute("DELETE FROM vantage_tasks")
-    db.execute("DELETE FROM post_drafts")
+
+    def _clear_every_source() -> None:
+        db = get_db()
+        db.execute("DELETE FROM vantage_tasks")
+        db.execute("DELETE FROM post_drafts")
+        db.execute("DELETE FROM scheduled_jobs")
+        db.execute("DELETE FROM schedule_runs")
+        db.execute("DELETE FROM tasks")
+
+    def _clear_what_this_module_wrote() -> None:
+        db = get_db()
+        db.execute("DELETE FROM vantage_tasks")
+        db.execute("DELETE FROM post_drafts")
+
+    _clear_every_source()
     yield
+    _clear_what_this_module_wrote()
 
 
 def test_nothing_to_report_is_an_empty_list(client):

@@ -16,6 +16,11 @@ struct ApprovalsView: View {
     @State private var errorMessage: String?
     @State private var lastLoaded: Date?
     @State private var banner: String?
+    /// A decision the backend refused to honour (expired, already resolved, no
+    /// longer allowed, mission-owned), or a network/HTTP failure while sending
+    /// it. Kept apart from `errorMessage` because `load()` clears that on every
+    /// read — setting it there would wipe the message before it ever rendered.
+    @State private var decisionError: String?
     /// A card whose decision is being sent. One at a time: the answer is a
     /// mutating call, and a person should not be able to answer two cards from
     /// one gesture.
@@ -38,6 +43,14 @@ struct ApprovalsView: View {
             if let banner {
                 Notice(kind: .success, message: banner, actionTitle: "Dismiss") {
                     self.banner = nil
+                }
+                .padding(.horizontal, V.Space.gutter)
+                .padding(.bottom, V.Space.s)
+            }
+
+            if let decisionError {
+                Notice(kind: .warning, message: decisionError, actionTitle: "Dismiss") {
+                    self.decisionError = nil
                 }
                 .padding(.horizontal, V.Space.gutter)
                 .padding(.bottom, V.Space.s)
@@ -155,6 +168,8 @@ struct ApprovalsView: View {
         guard deciding == nil else { return }
         deciding = confirmationId
         defer { deciding = nil }
+        // A new decision supersedes whatever the last one reported.
+        decisionError = nil
         do {
             // The approver's session is sent, because the backend records *who*
             // answered: a confirmation answered on the phone and one answered on
@@ -162,16 +177,31 @@ struct ApprovalsView: View {
             // apart.
             let response = try await api.resolveConfirmation(
                 confirmationId, approve: approve, sessionId: Self.approverSession)
-            banner = approve ? "Approved." : "Denied."
-            // The reply is spoken after approval — a server message, never an
-            // invented confirmation.
-            if let reply = response.reply, !reply.isEmpty, approve {
-                VoiceService.shared.speak(reply)
+            // A 2xx is not a decision. When an approve is refused — expired,
+            // already resolved, no longer allowed, mission-owned — the backend
+            // answers HTTP 200 with `decision: "BLOCK"` and a reply, so trusting
+            // the status would draw — and speak — a refusal as if the action ran.
+            // A successful approve comes back `EXECUTE`. A *deny* also returns
+            // `BLOCK` by design (the engine blocks the action on "no"), so this
+            // check is approve-specific; `approve == false` is never a refusal.
+            let refused = approve && response.decision == "BLOCK"
+            if refused {
+                decisionError = response.reply.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "The server did not apply that approval."
+            } else {
+                banner = approve ? "Approved." : "Denied."
+                // The reply is spoken after approval — a server message, never an
+                // invented confirmation. Only a real execution, never a refusal.
+                if let reply = response.reply, !reply.isEmpty, approve {
+                    VoiceService.shared.speak(reply)
+                }
             }
         } catch {
             // A failed decision changes nothing: the request is still pending,
-            // and saying otherwise would be a lie.
-            errorMessage = error.localizedDescription
+            // and saying otherwise would be a lie. Recorded in `decisionError`,
+            // not `errorMessage`: `load()` clears the latter on every read, so
+            // the message used to vanish before it was ever drawn.
+            decisionError = "Could not send that decision: \(error.localizedDescription)"
         }
         await load()
     }
@@ -185,6 +215,39 @@ struct ApprovalsView: View {
 
 struct ConfirmationCard: View {
     let confirmation: APIModels.Confirmation
+
+    /// A confirmation a *running* mission is waiting on, which only that mission
+    /// can answer.
+    ///
+    /// Not keyed on `mission_id`. A command that parks *before* any mission runs
+    /// also records the mission it raised, and the standalone Approve button is
+    /// exactly how those are answered -- the backend settles that mission from
+    /// `/confirm` (`test_approval_settles_mission.py`). Sending those to Mission
+    /// Control would remove the only way to approve them.
+    ///
+    /// What distinguishes the two is `requested_surface == "mission"`, stamped
+    /// by the gate for a step parked by a mission already in progress. That is
+    /// the same value the backend refuses on `/confirm`, so the card and the
+    /// server agree on which screen answers which approval.
+    private var isMissionOwned: Bool { confirmation.requested_surface == "mission" }
+
+    /// The mission this confirmation belongs to, if it can be named.
+    ///
+    /// Two sources, because both exist: the explicit `mission_id` column, and
+    /// the `mission:<id>` session id the gate uses when it mints one directly.
+    /// Either is authoritative; neither is guessed from the tool name.
+    private var missionIdForConfirmation: String? {
+        if let explicit = confirmation.mission_id, !explicit.isEmpty {
+            return explicit
+        }
+        let session = confirmation.session_id ?? ""
+        if session.hasPrefix("mission:") {
+            let rest = String(session.dropFirst("mission:".count))
+            return rest.isEmpty ? nil : rest
+        }
+        return nil
+    }
+
     var isDeciding = false
     var decisionsLocked = false
     var onApprove: () async -> Void
@@ -259,7 +322,25 @@ struct ConfirmationCard: View {
                             .foregroundStyle(V.textSecondary)
                     }
 
-                    if isPending {
+                    if isPending && isMissionOwned {
+                        // A mission step is answered on the mission, not here.
+                        // The backend refuses this route for a mission-owned
+                        // confirmation ("A step of a mission is answered on the
+                        // mission itself"), so offering Approve would be a
+                        // button that can never work -- and pressing it teaches
+                        // the person that approvals are unreliable rather than
+                        // that this is the wrong screen.
+                        Button("Open Mission Control") {
+                            AppNavigation.shared.go(.missions,
+                                                    missionID: missionIdForConfirmation)
+                        }
+                        .buttonStyle(VSecondaryButtonStyle())
+                        Text("This step belongs to a mission. Answer it there so the "
+                             + "mission records who approved it.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if isPending {
                         Button("Deny") {
                             Task { await onDeny() }
                         }

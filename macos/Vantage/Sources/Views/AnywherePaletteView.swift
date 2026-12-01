@@ -13,6 +13,9 @@ struct AnywherePaletteView: View {
     @ObservedObject var controller: AnywhereController
     @ObservedObject private var control = MacControlCoordinator.shared
     @ObservedObject private var flows = FlowStore.shared
+    /// One search over screens, retained conversation text and memory. Owned by
+    /// the palette because the palette is the only place a person searches.
+    @StateObject private var search = UniversalSearch()
 
     @State private var text = ""
     @State private var selection = 0
@@ -41,6 +44,12 @@ struct AnywherePaletteView: View {
             Divider().overlay(V.divider)
             if text.isEmpty {
                 list
+            } else {
+                // A real query searches the app, not just the Mac-command
+                // resolver: screens, what was said before, and what Vantage
+                // remembered. Enter still runs the command, so the palette's
+                // original behaviour is unchanged.
+                resultsPane
             }
             footer
         }
@@ -56,6 +65,7 @@ struct AnywherePaletteView: View {
             text = ""
             selection = 0
             status = .idle
+            search.clear()
         }
         .onReceive(NotificationCenter.default.publisher(for: .anywhereDidOpen)) { _ in
             focused = true
@@ -101,7 +111,11 @@ struct AnywherePaletteView: View {
                 .font(.system(size: 16))
                 .focused($focused)
                 .onSubmit { submitCurrent() }
-                .onChange(of: text) { _ in selection = 0; status = .idle }
+                .onChange(of: text) { new in
+                selection = 0
+                status = .idle
+                search.search(new)
+            }
             if case .working = status {
                 ProgressView().controlSize(.small)
             }
@@ -137,6 +151,169 @@ struct AnywherePaletteView: View {
         }
         .padding(.horizontal, V.Space.l)
         .padding(.bottom, 8)
+    }
+
+    // MARK: - Universal results
+
+    /// Screens / history / memory, in the order a person scans them. Each row
+    /// says what it is before it says what it matched, so a memory hit is never
+    /// mistaken for something the person said verbatim.
+    @ViewBuilder
+    private var resultsPane: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let failure = search.partialFailure {
+                    Notice(kind: .warning, message: failure)
+                        .padding(.horizontal, V.Space.l)
+                        .padding(.vertical, V.Space.s)
+                }
+
+                if !search.screens.isEmpty {
+                    sectionHeader("Screens")
+                    ForEach(search.screens) { hit in
+                        resultRow(symbol: hit.item.symbol,
+                                  title: hit.title,
+                                  detail: "Go to screen",
+                                  accent: V.accent) {
+                            AppNavigation.shared.go(hit.item)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if !search.history.isEmpty {
+                    sectionHeader("Conversation history")
+                    ForEach(search.history) { hit in
+                        resultRow(symbol: "bubble.left.and.bubble.right",
+                                  title: hit.snippet,
+                                  detail: "\(hit.role) · in \(hit.conversationId)",
+                                  accent: V.azure) {
+                            // Open the conversation that contains this message.
+                            // The id travels as a prefill-free handoff so Back
+                            // returns to wherever the person was.
+                            AnywhereController.shared.pendingPrefill = nil
+                            AppNavigation.shared.go(.command)
+                            CommandCenterView.pendingConversationID = hit.conversationId
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if !search.memories.isEmpty {
+                    sectionHeader("Memory")
+                    ForEach(search.memories) { hit in
+                        resultRow(symbol: "brain.head.profile",
+                                  title: hit.content,
+                                  detail: "Memory · \(hit.scope)",
+                                  accent: V.violet) {
+                            MemoryView.pendingFocus = hit.id
+                            AppNavigation.shared.go(.memory)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if !search.missions.isEmpty {
+                    sectionHeader("Missions")
+                    ForEach(search.missions) { hit in
+                        resultRow(symbol: "target",
+                                  title: hit.request,
+                                  detail: "Mission · \(hit.state) · \(hit.verdict)",
+                                  accent: V.emerald) {
+                            MissionControlView.pendingFocus = hit.id
+                            AppNavigation.shared.go(.missions)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if !search.artifacts.isEmpty {
+                    sectionHeader("Artifacts")
+                    ForEach(search.artifacts) { hit in
+                        resultRow(symbol: "square.stack.3d.up",
+                                  title: hit.title,
+                                  detail: "Artifact · \(hit.kind)",
+                                  accent: V.rose) {
+                            ArtifactsView.pendingFocus = hit.id
+                            AppNavigation.shared.go(.artifacts)
+                            controller.dismiss()
+                        }
+                    }
+                }
+
+                if search.screens.isEmpty && search.history.isEmpty
+                    && search.memories.isEmpty && search.missions.isEmpty
+                    && search.artifacts.isEmpty && !search.isSearching
+                    && text.count >= 2 {
+                    Text("Nothing in screens, history, memory, missions or artifacts "
+                         + "matches “\(text)”.")
+                        .font(V.Font.body)
+                        .foregroundStyle(V.textTertiary)
+                        .padding(.horizontal, V.Space.l)
+                        .padding(.vertical, V.Space.l)
+                }
+
+                // The command preview above says what Enter will do. This row
+                // makes that explicit as something clickable, so the palette's
+                // original power is not lost behind the new search results.
+                Button {
+                    submitCurrent()
+                } label: {
+                    HStack(spacing: V.Space.s) {
+                        Image(systemName: "return")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Run “\(text)” as a command")
+                            .font(V.Font.label)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(V.textSecondary)
+                    .padding(.horizontal, V.Space.l)
+                    .padding(.vertical, V.Space.s)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(size: 9.5, weight: .semibold))
+            .tracking(0.8)
+            .foregroundStyle(V.textTertiary)
+            .padding(.horizontal, V.Space.l)
+            .padding(.top, V.Space.m)
+            .padding(.bottom, V.Space.xs)
+    }
+
+    private func resultRow(symbol: String, title: String, detail: String,
+                           accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: V.Space.m) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(accent)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(V.Font.body)
+                        .foregroundStyle(V.text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(detail)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textTertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, V.Space.l)
+            .padding(.vertical, V.Space.s)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title). \(detail)")
     }
 
     // MARK: - Suggestions

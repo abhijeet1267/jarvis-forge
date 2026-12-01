@@ -156,7 +156,105 @@ async def create_documentation(
         title, "documentation", result["markdown"], format="markdown", extension="md",
         summary="Outline: " + ", ".join(result["sections"]),
     )
-    return _finish(ctx, store, asset, {"sections": result["sections"]})
+
+    # Also write the real .docx. The outline above is what this tool used to
+    # produce and call a "document"; the writer existed but nothing called it,
+    # so the user got skeletons. Measured 2026-11-30 by an independent
+    # reviewer: write_document had zero callers outside its own module.
+    #
+    # Written BESIDE the outline rather than instead of it: /design/documentation
+    # and existing callers read the Markdown, and replacing it would break them.
+    docx_path = ""
+    try:
+        from ..design.docs import write_document
+        from ..design.assets import safe_filename
+        out = store.directory / safe_filename(title, "docx")
+        written = write_document(title, result["sections"], audience, path=out)
+        docx_path = written.get("path", "") if isinstance(written, dict) else str(written)
+    except Exception as exc:  # noqa: BLE001 - the outline is still a real result
+        docx_path = ""
+        log = getattr(ctx, "log", None)
+        if log is not None:
+            log.warning("docx generation failed", extra_fields={"error": str(exc)})
+
+    return _finish(ctx, store, asset,
+                   {"sections": result["sections"], "docx": docx_path})
+
+
+async def create_spreadsheet(
+    ctx: ToolContext,
+    title: str = "",
+    headers: str = "",
+    rows: str = "",
+) -> Any:
+    """Build a real editable .xlsx workbook.
+
+    ``headers`` is a comma-separated column list; ``rows`` is newline-separated,
+    comma-separated values (numbers kept numeric). This is the spreadsheet
+    counterpart to create_documentation/create_presentation: without it a
+    "generate a spreadsheet" request had no tool to reach and fell through the
+    planner as not-understood.
+    """
+    if not title:
+        return fail("create_spreadsheet", "What is the spreadsheet called?",
+                    device=ctx.device_id)
+
+    def _split_headers(text: str) -> list[str]:
+        return [h.strip() for h in text.split(",") if h.strip()]
+
+    def _parse_rows(text: str) -> list[list[Any]]:
+        out: list[list[Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            cells: list[Any] = []
+            for cell in line.split(","):
+                cell = cell.strip()
+                try:
+                    cells.append(int(cell))
+                except ValueError:
+                    try:
+                        cells.append(float(cell))
+                    except ValueError:
+                        cells.append(cell)
+            out.append(cells)
+        return out
+
+    cols = _split_headers(headers)
+    data = _parse_rows(rows)
+    if not cols:
+        return fail("create_spreadsheet",
+                    "Which columns should the spreadsheet have?", device=ctx.device_id)
+
+    from ..design.sheets import write_spreadsheet
+
+    store = _store(ctx.settings)
+
+    def _write(tmp: "Path") -> None:
+        res = write_spreadsheet(
+            title, [{"name": "Sheet1", "headers": cols, "rows": data, "summary": True}],
+            path=tmp)
+        if not res.get("ok"):
+            raise RuntimeError("; ".join(res.get("problems") or ["workbook write failed"]))
+
+    def _validate(tmp: "Path") -> None:
+        # Prove the bytes are a real workbook before it is presented as one.
+        import openpyxl
+        wb = openpyxl.load_workbook(tmp)
+        wb.close()
+
+    try:
+        asset = store.save_bytes(
+            title, "spreadsheet", _write, format="xlsx", extension="xlsx",
+            validate=_validate,
+            summary=f"Workbook: {len(cols)} column(s), {len(data)} row(s)")
+    except Exception as exc:
+        return fail("create_spreadsheet", f"could not write the workbook: {exc}",
+                    device=ctx.device_id)
+    out = store.directory / asset.filename
+    return _finish(ctx, store, asset,
+                   {"sheets": None, "columns": cols, "rows": len(data), "xlsx": str(out)})
 
 
 async def create_presentation(
@@ -178,6 +276,22 @@ async def create_presentation(
         title, "presentation", result["html"], format="html",
         summary="Deck: " + ", ".join(result["slides"]),
     )
+
+    # Also write the real, editable .pptx -- for the same reason as the docx
+    # above: the writer existed and nothing reached it.
+    pptx_path = ""
+    try:
+        from ..design.deck import write_presentation
+        from ..design.assets import safe_filename
+        out = store.directory / safe_filename(title, "pptx")
+        written = write_presentation(
+            title, [{"title": s} for s in result["slides"]], theme=theme, path=out)
+        pptx_path = written.get("path", "") if isinstance(written, dict) else str(written)
+    except Exception as exc:  # noqa: BLE001 - the HTML deck is still a real result
+        pptx_path = ""
+        log = getattr(ctx, "log", None)
+        if log is not None:
+            log.warning("pptx generation failed", extra_fields={"error": str(exc)})
     return _finish(ctx, store, asset, {"slides": result["slides"]})
 
 
@@ -378,6 +492,20 @@ SPECS = [
             tags=["design", "docs"],
         ),
         create_documentation,
+    ),
+    (
+        ToolSpec(
+            name="create_spreadsheet",
+            description="Create a real editable .xlsx workbook from columns and rows.",
+            agent="design",
+            risk=RiskLevel.LOW,
+            reversible=True,
+            allowed_devices=["laptop_main"],
+            parameters={"title": "string", "headers": "string", "rows": "string"},
+            required_parameters=["title"],
+            tags=["design", "sheets"],
+        ),
+        create_spreadsheet,
     ),
     (
         ToolSpec(

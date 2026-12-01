@@ -8,10 +8,21 @@ MODE="${1:-release}"
 APP_NAME="Vantage"
 APP_BUNDLE="${APP_NAME}.app"
 
+# Where the package actually is, independent of the caller's directory.
+#
+# `swift build --show-bin-path` resolves against the *current* directory. Invoked
+# from the repo root -- which is how the docs and the release path call it --
+# there is no Package.swift there, so it reported `<repo>/.build/...`, a path that
+# never exists, and the run died at "Binary not found" no matter how recently the
+# binary had been built. Verified 2026-11-28: the binary was at
+# macos/Vantage/.build/arm64-apple-macosx/release/Vantage while the script looked
+# in <repo>/.build/arm64-apple-macosx/release/Vantage.
+PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 if [ "$MODE" = "release" ]; then
-    BIN_DIR=$(swift build -c release --show-bin-path)
+    BIN_DIR=$(swift build -c release --package-path "$PKG_DIR" --show-bin-path)
 else
-    BIN_DIR=$(swift build --show-bin-path)
+    BIN_DIR=$(swift build --package-path "$PKG_DIR" --show-bin-path)
 fi
 
 BINARY="${BIN_DIR}/${APP_NAME}"
@@ -22,6 +33,22 @@ if [ ! -f "$BINARY" ]; then
     exit 1
 fi
 
+# --- Refuse to package a binary older than the source it should contain ------
+#
+# Measured 2026-11-27: `swift build` (debug) validated a new feature, then
+# `assemble_app.sh release` found the *stale* release binary from an hour
+# earlier and packaged it. The bundle installed, the app ran, and the feature
+# was silently absent -- the worst kind of failure, because everything reported
+# success. Copying whatever happens to sit in the bin directory is not a build.
+NEWEST_SRC=$(find Sources -name '*.swift' -newer "$BINARY" -print -quit 2>/dev/null || true)
+if [ -n "$NEWEST_SRC" ]; then
+    echo "ERROR: the ${MODE} binary is older than the source: $NEWEST_SRC" >&2
+    echo "       It would be packaged with that change missing." >&2
+    echo "       Run: swift build -c ${MODE}" >&2
+    exit 1
+fi
+echo "  · binary is newer than every source file"
+
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
@@ -30,7 +57,12 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp "${BINARY}" "${APP_BUNDLE}/Contents/MacOS/"
 
 # --- Info.plist ---
-cp Resources/Info.plist "${APP_BUNDLE}/Contents/"
+# `$(dirname "$0")`, not a bare relative path: this script is run from the repo
+# root but lives beside Resources/, so a bare "Resources/Info.plist" only worked
+# when the caller happened to cd into macos/Vantage first. Measured 2026-11-28:
+# run from the repo root it failed with "cp: Resources/Info.plist: No such file".
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cp "${SCRIPT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/"
 
 # --- Stage the backend inside the bundle --------------------------------------
 #
@@ -48,20 +80,31 @@ if [ -f "${PROJECT_DIR}/run.py" ]; then
     echo "==> Staging backend from ${PROJECT_DIR}"
     for item in run.py jarvis dashboard scripts native pyproject.toml requirements.txt; do
         if [ -d "${PROJECT_DIR}/${item}" ]; then
-            rsync -a --exclude '__pycache__' --exclude '*.pyc' \
+            # `--delete` so a file REMOVED from the checkout also disappears from
+            # the bundle. Without it the staged copy silently accumulates dead
+            # modules: the bundle's backend reports its own Resources dir as its
+            # source_root (jarvis/runtime/identity.py), so a stale copy audits
+            # itself as current and the app shows "healthy" while running code
+            # that no longer exists in the checkout.
+            rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
                   "${PROJECT_DIR}/${item}/" "${RESOURCES}/${item}/"
         elif [ -f "${PROJECT_DIR}/${item}" ]; then
             cp "${PROJECT_DIR}/${item}" "${RESOURCES}/"
         fi
     done
 
-    # Packages travel with the app. Playwright is 161 MB of the 247 MB venv and
-    # drives browser automation, not the desktop backend.
+    # Packages travel with the app. Playwright IS bundled now: at 161 MB it was
+    # excluded to keep the app small, which meant every browser tool failed inside
+    # the shipped .app while working in a checkout. Measured: the Python package is
+    # required (driver/node cannot be dropped -- the driver refuses to start), but
+    # the Chromium *browser* need not ship, because the driver resolves the machine's
+    # own ~/Library/Caches/ms-playwright when PLAYWRIGHT_BROWSERS_PATH is unset.
+    # See docs/v281_browser_runtime.md for the measurements and the repair path.
     VENV_SITE="${PROJECT_DIR}/.venv/lib/python3.11/site-packages"
     if [ -d "${VENV_SITE}" ]; then
         echo "==> Staging Python packages"
         rsync -a --exclude '__pycache__' --exclude '*.pyc' \
-              --exclude 'playwright' --exclude 'pip' --exclude 'setuptools' \
+              --exclude 'pip' --exclude 'setuptools' \
               --exclude 'pytest' --exclude '_pytest' --exclude 'pygments' --exclude 'pypdf' \
               "${VENV_SITE}/" "${RESOURCES}/site-packages/"
     fi
@@ -145,6 +188,41 @@ if [ -x "${PROJECT_DIR}/scripts/bundle_python.sh" ]; then
 else
     echo "    (scripts/bundle_python.sh missing; using this machine's interpreter)"
 fi
+
+# --- Provenance ---
+#
+# The DMG path used to assemble the bundle without this file, so the only
+# artifact a person actually installs carried no record of which commit it came
+# from: `scripts/build_native_bundle.py` stamped BUILD_PROVENANCE.txt, this
+# assembler did not, and the two disagreed about the same bundle. Same fields,
+# same meaning, so a bundle from either path can be identified the same way.
+PROVENANCE="${APP_BUNDLE}/Contents/Resources/BUILD_PROVENANCE.txt"
+APP_VERSION=$(cat "${PROJECT_DIR}/macos/Vantage/VERSION" 2>/dev/null || echo "0.2.0")
+REVISION=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# Modified TRACKED files only -- `--untracked-files=no`.
+#
+# A release candidate must be built from committed source, and this stamp is how
+# a reader tells. But plain `git status --porcelain` also lists untracked files,
+# so a single stray document in the repo root marked every candidate "dirty"
+# forever. Measured 2026-11-28: `docs/PROJECT_REPORT_2026-11-21.md` (an untracked
+# report, not source) made a build of a fully committed tree report
+# `working_tree=dirty`, which is the opposite of what the stamp is for.
+#
+# Untracked files cannot change what this script packages: it copies an explicit
+# list of paths (run.py, jarvis/, dashboard/, scripts/, native/, pyproject.toml,
+# requirements.txt) from the checkout. A modification to any of those, or to any
+# other tracked file, still reports dirty.
+if [ -n "$(git -C "${PROJECT_DIR}" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    TREE_STATE="dirty"
+else
+    TREE_STATE="clean"
+fi
+{
+    echo "version=${APP_VERSION}"
+    echo "revision=${REVISION}"
+    echo "working_tree=${TREE_STATE}"
+} > "${PROVENANCE}"
+echo "    provenance: ${REVISION} (${TREE_STATE})"
 
 echo "==> Signing ${APP_BUNDLE}"
 if ! codesign --force --deep -s - "${APP_BUNDLE}"; then

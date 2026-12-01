@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import com.vantage.companion.data.api.PinnedCertificateTrustManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,8 +85,38 @@ class SessionStore(
     // during pairing. Stored plain: it is an identity, not a secret — the
     // secret is the session token, which stays in the encrypted store.
 
-    fun certFingerprint(): String? =
-        plainPrefs.getString(KEY_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
+    /**
+     * The pinned fingerprint, or null when there is none *or* the stored value
+     * cannot be one.
+     *
+     * A stored value that fails validation is treated as "not paired", not as a
+     * reason to crash. Measured 2026-11-28: a mistyped pairing field persisted a
+     * 47-character string, and every later launch died as
+     * `VantageApplication.onCreate` built `VantageApiClient` — the trust manager
+     * validates in its constructor, and that constructor runs while the
+     * application object is still being created, so the app could not start to
+     * offer a way to fix it. `pm clear` was the only recovery. A credential the
+     * app cannot use is a re-pair.
+     *
+     * The bad value is removed as well as ignored: leaving it would fail every
+     * launch quietly instead of once, and the pairing screen writes a fresh one.
+     */
+    fun certFingerprint(): String? {
+        val stored = plainPrefs.getString(KEY_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
+            ?: return null
+        return try {
+            // The rule lives with the trust manager, not here: a second
+            // implementation of "is this a fingerprint" is exactly how the
+            // stored value and the enforced value drift apart. This makes
+            // `data.local` reference `data.api` (which already references it),
+            // a package cycle Kotlin compiles fine -- the alternative, copying
+            // the rule, would be a correctness risk for a tidiness gain.
+            PinnedCertificateTrustManager.normalize(stored)
+        } catch (_: IllegalArgumentException) {
+            plainPrefs.edit().remove(KEY_CERT_FINGERPRINT).apply()
+            null
+        }
+    }
 
     fun saveCertFingerprint(fingerprint: String) {
         plainPrefs.edit().putString(KEY_CERT_FINGERPRINT, fingerprint).apply()

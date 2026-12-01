@@ -59,9 +59,31 @@ struct SettingsView: View {
     private var sectionContent: some View {
         switch section {
         case .connection: ConnectionSettings(backend: backend)
+        case .appearance: AppearanceSettings()
         case .sessions:   SessionSettings()
         case .privacy:    PrivacySettings()
+        case .permissions: PermissionsSettings()
         case .voice:      VoiceSettings()
+        case .providers:  SettingsLinkSection(
+            title: "AI Providers",
+            detail: "Which models answer, and whether each is configured. Provider "
+                + "setup is its own screen because it has per-provider tabs and a "
+                + "live test for every entry — duplicating it here would be a second "
+                + "implementation to keep in step.",
+            destination: .providers)
+        case .memory:     SettingsLinkSection(
+            title: "Memory",
+            detail: "What Vantage remembers, by category, with search and Forget. "
+                + "The Memory Centre owns editing; this points at it rather than "
+                + "growing a second copy.",
+            destination: .memory)
+        case .integrations: SettingsLinkSection(
+            title: "Integrations",
+            detail: "Calendars, Google, MCP servers and messaging connections, each "
+                + "showing whether it is currently reachable.",
+            destination: .connections)
+        case .answers:    AnswersSettingsSection()
+        case .advanced:   AdvancedSettingsSection()
         case .about:      AboutSettings()
         }
     }
@@ -70,16 +92,24 @@ struct SettingsView: View {
 // MARK: - Sections
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, sessions, privacy, voice, about
+    case connection, appearance, sessions, privacy, permissions, answers, voice,
+         providers, memory, integrations, advanced, about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .connection: return "Connection"
+        case .appearance: return "Appearance"
         case .sessions:   return "Sessions"
         case .privacy:    return "Privacy"
+        case .permissions: return "Permissions"
+        case .answers:    return "Answers"
         case .voice:      return "Voice"
+        case .providers:  return "AI Providers"
+        case .memory:     return "Memory"
+        case .integrations: return "Integrations"
+        case .advanced:   return "Advanced"
         case .about:      return "About"
         }
     }
@@ -87,11 +117,63 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .connection: return "network"
+        case .appearance: return "paintpalette.fill"
         case .sessions:   return "person.2.fill"
         case .privacy:    return "lock.fill"
+        case .permissions: return "checkmark.shield.fill"
+        case .answers:    return "text.alignleft"
         case .voice:      return "speaker.wave.2.fill"
+        case .providers:  return "brain"
+        case .memory:     return "tray.full.fill"
+        case .integrations: return "link"
+        case .advanced:   return "slider.horizontal.3"
         case .about:      return "info.circle"
         }
+    }
+}
+
+/// Hosts the advanced-feature panel and owns its view model for the section's
+/// lifetime.
+///
+/// A `@StateObject` is correct here, unlike the shared `BackendManager` in
+/// `SettingsView`: this model holds no process-wide resource, so letting it be
+/// released when the section is switched away only costs one reload on return.
+private struct AdvancedSettingsSection: View {
+    @StateObject private var model = AdvancedFeaturesViewModel(
+        load: { try await APIClient.shared.advancedFeatures() },
+        set: { key, enabled in
+            try await APIClient.shared.setAdvancedFeature(key: key, enabled: enabled)
+        })
+
+    var body: some View {
+        AdvancedFeaturesSettings(model: model)
+    }
+}
+
+/// How answers are shaped, and how much memory a turn may use.
+///
+/// A section of its own rather than a row inside Advanced: these are the two
+/// controls a person reaches for while using the Command Centre, and burying
+/// them behind "Advanced" would be filing them by implementation depth rather
+/// than by what they do.
+private struct AnswersSettingsSection: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.l) {
+            VStack(alignment: .leading, spacing: V.Space.xs) {
+                Text("Answer shaping")
+                    .font(V.Font.sectionTitle)
+                    .foregroundStyle(V.text)
+                Text("These change what the model is told. They do not change which "
+                     + "model answers, and they never shorten required code.")
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ResponsePreferencesPanel()
+            Spacer(minLength: 0)
+        }
+        .padding(V.Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -106,8 +188,14 @@ private struct SettingsSectionPicker: View {
     @Binding var selection: SettingsTab
 
     var body: some View {
-        HStack(spacing: V.Space.xxs) {
-            ForEach(SettingsTab.allCases) { tab in
+        // Twelve sections do not fit one row at any useful window width, and the
+        // previous approach — shrinking each label — was already truncating at
+        // eight (recorded above: "Conne…", "Sessio…"). Scrolling keeps every label
+        // whole and every section reachable; a segmented control that hides its
+        // own tabs is worse than one you have to scroll.
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: V.Space.xxs) {
+                ForEach(SettingsTab.allCases) { tab in
                 let isSelected = selection == tab
                 Button {
                     guard !isSelected else { return }
@@ -124,6 +212,12 @@ private struct SettingsSectionPicker: View {
                     .foregroundStyle(isSelected ? V.text : V.textSecondary)
                     .padding(.horizontal, V.Space.s + 1)
                     .padding(.vertical, 5)
+                    // Sized to its own label, not to an equal share of the row.
+                    // Equal shares worked at seven tabs; the eighth (Appearance)
+                    // left each tab ~90 pt and truncated "Connection" to
+                    // "Conne…", "Sessions" to "Sessio…" and "Advanced" to
+                    // "Advan…" — measured from a window capture at 900 pt.
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
@@ -134,11 +228,14 @@ private struct SettingsSectionPicker: View {
                             .strokeBorder(isSelected ? V.border : Color.clear, lineWidth: 1)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(tab.title)
                 }
                 .buttonStyle(.plain)
                 .help("Show \(tab.title) settings")
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                }
             }
         }
         .padding(V.Space.xs)
@@ -297,6 +394,7 @@ struct VoiceSettings: View {
 struct ConnectionSettings: View {
     @ObservedObject var backend: BackendManager
     @State private var tokenLoaded = APIClient.shared.hasToken
+    @State private var confirmingRestart = false
     private let api = APIClient.shared
 
     var body: some View {
@@ -312,7 +410,7 @@ struct ConnectionSettings: View {
                         HStack(spacing: V.Space.s) {
                             StatusPill(kind: stateKind, text: stateText)
                             Spacer(minLength: V.Space.s)
-                            Button("Connect") { Task { await backend.connect() } }
+                            Button("Connect") { Task { await backend.connect(intent: .explicitReconnect) } }
                                 .buttonStyle(VPrimaryButtonStyle())
                                 .disabled(isBusy || isRunning)
                                 .help(isRunning
@@ -322,9 +420,29 @@ struct ConnectionSettings: View {
                                 .buttonStyle(VSecondaryButtonStyle())
                                 .disabled(isBusy)
                                 .help("Re-read the backend's health and identity reports")
+                            // Always offered, not only when the code is stale: a backend
+                            // that is current on disk can still be wedged, unhealthy, or
+                            // started from a different profile, and there was no way to
+                            // restart it from the app. The confirmation names exactly what
+                            // is stopped; the script re-proves ownership before signalling.
+                            Button("Restart…") { confirmingRestart = true }
+                                .buttonStyle(VSecondaryButtonStyle())
+                                .disabled(isBusy || backend.isLifecycleBusy)
+                                .help("Stop this checkout's backend and start the current build")
                         }
 
                         statusDetail
+
+                        // The same recovery surface every other screen uses.
+                        BackendRecoveryCard(backend: backend)
+
+                        if backend.isLifecycleBusy || backend.lastLifecycleOutcome != nil {
+                            if backend.isLifecycleBusy {
+                                LoadingRow(text: backend.lifecycleBusyLabel ?? "Restarting…")
+                            } else if let outcome = backend.lastLifecycleOutcome {
+                                Notice(kind: lifecycleOutcomeKind(outcome), message: outcome)
+                            }
+                        }
 
                         Divider().overlay(V.divider)
 
@@ -360,6 +478,20 @@ struct ConnectionSettings: View {
                             }
                         }
                     }
+                }
+                .vConfirm(
+                    backend.lifecycleState?.kind == .free ? "Start the backend?" : "Restart the backend?",
+                    message: backend.lifecycleState?.kind == .free
+                        ? "Nothing is listening on port \(backend.lifecyclePort). This starts the "
+                            + "current build and waits for it to answer as this checkout's backend."
+                        : "This stops the Vantage backend on port \(backend.lifecyclePort) "
+                            + "(only if it is provably this checkout's) and starts the current build. "
+                            + "In-flight requests fail; the app reconnects when the new instance answers.",
+                    confirm: backend.lifecycleState?.kind == .free ? "Start" : "Restart",
+                    isPresented: $confirmingRestart,
+                    destructive: false
+                ) {
+                    Task { await backend.restartBackend() }
                 }
             }
 
@@ -558,7 +690,7 @@ struct ConnectionSettings: View {
 
     private var isBusy: Bool {
         switch backend.state {
-        case .checking, .starting: return true
+        case .checking, .starting, .recovering: return true
         default: return false
         }
     }
@@ -567,30 +699,24 @@ struct ConnectionSettings: View {
         backend.state == .running
     }
 
+    /// Settings reads the shared presentation, so its pill and sentence are the
+    /// same ones Home and the sidebar show for the same backend.
+    private var connection: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
+    }
+
     private var stateKind: StatusKind {
-        // A stale backend is still a running backend: the app can talk to it,
-        // so the pill is pending (amber) rather than the red of a dead one.
-        if backend.stale && backend.state == .running { return .pending }
-        switch backend.state {
-        case .unknown:   return .setup
-        case .checking:  return .setup
-        case .running:   return .connected
-        case .starting:  return .pending
-        case .stopped:   return .idle
-        case .error:     return .error
+        switch connection.kind {
+        case .connected: return .connected
+        case .starting, .reconnecting, .recovering: return .pending
+        case .restartRequired, .backendConflict: return .pending
+        case .recoveryFailed, .authenticationFailed: return .error
+        case .stopped: return .idle
         }
     }
 
     private var stateText: String {
-        if backend.stale && backend.state == .running { return "Connected — restart needed" }
-        switch backend.state {
-        case .unknown:  return "Unknown"
-        case .checking: return "Checking…"
-        case .running:  return "Connected"
-        case .starting: return "Starting…"
-        case .stopped:  return "Disconnected"
-        case .error:    return "Error"
-        }
+        connection.shortLabel
     }
 
     @ViewBuilder
@@ -606,6 +732,10 @@ struct ConnectionSettings: View {
             LoadingRow(text: "Looking for a running backend…")
         case .starting:
             LoadingRow(text: "Starting the backend…")
+        case .recovering:
+            // The shared card below carries the attempt count and the controls;
+            // a second spinner here would be two descriptions of one process.
+            EmptyView()
         case .running:
             if backend.health == nil {
                 Text("Connected, but the health details have not loaded yet. Use Refresh.")
@@ -701,7 +831,7 @@ struct ConnectionSettings: View {
                         .help("Re-read the token file from disk")
                 }
 
-                DetailRow(label: "File", value: "~/.jarvis-forge/api_token", monospaced: true)
+                DetailRow(label: "File", value: APIClient.shared.tokenFilePath, monospaced: true)
 
                 Text(tokenLoaded
                      ? "Requests are authenticated with this token. Only whether it is present is shown here — never the token itself."
@@ -1113,6 +1243,174 @@ struct PrivacySettings: View {
     }
 }
 
+// MARK: - Appearance
+
+/// Appearance and motion.
+///
+/// This section did not exist: `VantageAppearance` was created to stop the app
+/// rendering dark on a dark-mode Mac, but nothing could reach it, so the only
+/// appearance anyone got was the default. Each option here changes the value
+/// the palette resolver actually reads — Classic White is a distinct set of
+/// surface values, not a second name for Aurora.
+struct AppearanceSettings: View {
+    @ObservedObject private var appearance = VantageAppearance.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(
+                title: "Appearance",
+                subtitle: "How Vantage looks, and whether it moves."
+            )
+
+            SectionBlock(title: "Theme") {
+                Card {
+                    VStack(spacing: V.Space.s) {
+                        ForEach(VantageAppearance.Choice.allCases) { choice in
+                            row(for: choice)
+                            if choice != VantageAppearance.Choice.allCases.last {
+                                Rectangle().fill(V.divider).frame(height: 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionBlock(title: "Motion") {
+                Card {
+                    VStack(alignment: .leading, spacing: V.Space.m) {
+                        Toggle(isOn: Binding(
+                            get: { appearance.reduceMotion },
+                            set: { appearance.setReduceMotion($0) })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Reduce motion")
+                                    .font(V.Font.body)
+                                    .foregroundStyle(V.text)
+                                Text("Removes hover, press and panel animations. "
+                                     + "Selection still changes — it just does not glide.")
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .toggleStyle(.switch)
+
+                        if !appearance.motionIsFromSystem {
+                            Button("Follow the macOS setting again") {
+                                appearance.setReduceMotion(nil)
+                            }
+                            .buttonStyle(VQuietButtonStyle())
+                        } else {
+                            Text("Following the macOS “Reduce motion” setting.")
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(for choice: VantageAppearance.Choice) -> some View {
+        let isSelected = appearance.choice == choice
+        return Button {
+            appearance.select(choice)
+        } label: {
+            HStack(spacing: V.Space.m) {
+                swatch(for: choice)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(choice.title)
+                        .font(V.Font.body.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(V.text)
+                    Text(choice.detail)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: V.Space.s)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isSelected ? V.accent : V.borderStrong)
+            }
+            .padding(.vertical, V.Space.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(choice.title). \(choice.detail)")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    /// A small factual preview of each theme's actual surface values, drawn from
+    /// the same tokens the app uses rather than illustrative colours that could
+    /// drift from them.
+    ///
+    /// The light swatches used to be drawn from `V.background` and `V.sidebar`
+    /// alone, which are #F8F9FB and #F0F2F5 — a 5-point difference on a 40×30
+    /// chip. Measured on screen, Aurora Light and Classic White both rendered as
+    /// blank white squares: the two options the preview exists to distinguish
+    /// were indistinguishable *in* the preview. The strip is widened and given
+    /// each theme's own values, and the gold accent bar is drawn because that is
+    /// what actually tells these two palettes apart at this size.
+    /// A small factual preview of each theme's look.
+    ///
+    /// These are literals because the tokens resolve to whichever choice is
+    /// *stored*, so a swatch cannot ask them "what would Classic White look
+    /// like". The Aurora values are the real palette's page colour and a darker
+    /// step of the same warm hue: the true page/sidebar pair differs by only
+    /// 1.08:1, which is invisible at 44×30 (measured), so the strip is an
+    /// amplified tone rather than the literal sidebar value. The gold bar is the
+    /// real accent. `tests/test_theme_tokens.py` asserts the page value exists
+    /// in the palette, so a palette change that forgets this preview fails.
+    ///
+    /// The light pair used to be drawn from `V.background` and `V.sidebar`
+    /// alone — a 5-point difference on a 40×30 chip — and both rendered as blank
+    /// white squares on screen.
+    private func swatch(for choice: VantageAppearance.Choice) -> some View {
+        // (page, sidebar, accent) — the three values that differ per theme.
+        let surfaces: (Color, Color, Color) = {
+            switch choice {
+            case .aurora:
+                return (Color(nsColor: NSColor(hex: "FAF9F6")),
+                        Color(nsColor: NSColor(hex: "E4E1DA")),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            case .classicWhite:
+                return (Color(nsColor: NSColor(hex: "FFFFFF")),
+                        Color(nsColor: NSColor(hex: "E8EAED")),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            case .dark:
+                return (Color(white: 0.10), Color(white: 0.16),
+                        Color(nsColor: NSColor(hex: "D6B665")))
+            case .system:
+                return (Color(white: 0.99), Color(white: 0.90),
+                        Color(nsColor: NSColor(hex: "B89442")))
+            }
+        }()
+        return RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+            .fill(surfaces.0)
+            .frame(width: 44, height: 30)
+            .overlay(alignment: .leading) {
+                UnevenRoundedRectangle(topLeadingRadius: V.Radius.control,
+                                       bottomLeadingRadius: V.Radius.control)
+                    .fill(surfaces.1)
+                    .frame(width: 14)
+            }
+            // The accent bar: gold on both light themes, warm gold on dark.
+            // Without it a white-on-white swatch carries no information.
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(surfaces.2)
+                    .frame(height: 3)
+                    .padding(.horizontal, V.Radius.control)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                    .strokeBorder(V.borderStrong, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
+    }
+}
+
 // MARK: - About
 
 struct AboutSettings: View {
@@ -1163,5 +1461,202 @@ struct AboutSettings: View {
     /// A bare `swift run` has no Info.plist, so the dev build labels itself.
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    }
+}
+// MARK: - Permissions
+
+/// This Mac's security posture, as the backend reports it.
+///
+/// `GET /permissions` has existed the whole time and Settings had no tab for it,
+/// so the only place to see whether Vantage actually held microphone,
+/// accessibility or automation access was the feature that failed without it. The
+/// route is read-only on purpose (its own docstring: "a status endpoint that
+/// prompts for permissions is not a status endpoint"), so this screen reports and
+/// explains — it never asks. Granting happens in System Settings.
+///
+/// `answered_by` is shown rather than hidden: it names the process that observed
+/// the state, which is how a person tells "the bundled app has the permission"
+/// from "this terminal's python does".
+struct PermissionsSettings: View {
+    @State private var state: Response?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    struct Response: Decodable {
+        struct Capability: Decodable, Identifiable {
+            let capability: String
+            let label: String?
+            let required_for: String?
+            let status: String?
+            let explanation: String?
+            // The route has always returned these; a tab that showed only
+            // "DENIED" without what to do about it would report a problem and
+            // leave the person stuck.
+            let recovery: String?
+            let no_request_reason: String?
+            let settings_pane: String?
+            var id: String { capability }
+        }
+        struct AnsweredBy: Decodable {
+            let pid: Int?
+            let executable: String?
+            let bundle_id: String?
+        }
+        let capabilities: [Capability]?
+        let answered_by: AnsweredBy?
+        let summary: AnyCodable?
+        let note: String?
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(
+                title: "Permissions",
+                subtitle: "What this Mac lets Vantage do, read from the system — nothing here asks for access.")
+            if let errorMessage {
+                Notice(kind: .error, message: errorMessage) { Task { await load() } }
+            }
+            if isLoading && state == nil {
+                ProgressView().padding(.top, V.Space.m)
+            } else if let state {
+                if let caps = state.capabilities, !caps.isEmpty {
+                    ForEach(caps) { cap in
+                        HStack(alignment: .top, spacing: V.Space.s) {
+                            Image(systemName: symbol(cap.status))
+                                .foregroundStyle(tint(cap.status))
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: V.Space.xs) {
+                                    Text(cap.label ?? cap.capability).font(V.Font.label)
+                                        .foregroundStyle(V.text)
+                                    Text((cap.status ?? "UNKNOWN").lowercased())
+                                        .font(V.Font.caption)
+                                        .foregroundStyle(tint(cap.status))
+                                }
+                                if let need = cap.required_for, !need.isEmpty {
+                                    Text(need).font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let why = cap.explanation, !why.isEmpty {
+                                    Text(why).font(V.Font.caption)
+                                        .foregroundStyle(V.textTertiary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                // How to fix it, when it is not granted. The
+                                // route already supplies this; showing only the
+                                // status would report a problem and stop.
+                                if let fix = cap.recovery ?? cap.no_request_reason,
+                                   !fix.isEmpty {
+                                    Text(fix).font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let pane = cap.settings_pane, !pane.isEmpty,
+                                   (cap.status ?? "").uppercased() != "GRANTED" {
+                                    Text("Open: \(pane)")
+                                        .font(V.Font.mono)
+                                        .foregroundStyle(V.textTertiary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, V.Space.xs)
+                        Divider().opacity(0.4)
+                    }
+                } else {
+                    Text("This build reports no capability state.")
+                        .font(.callout).foregroundStyle(V.textSecondary)
+                }
+                if let note = state.note, !note.isEmpty {
+                    Text(note).font(V.Font.caption).foregroundStyle(V.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, V.Space.xs)
+                }
+                if let who = state.answered_by, let exe = who.executable {
+                    Text("Reported by: \(exe) (pid \(who.pid ?? 0))")
+                        .font(V.Font.mono)
+                        .foregroundStyle(V.textTertiary)
+                        .textSelection(.enabled)
+                        .padding(.top, V.Space.xs)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .task { await load() }
+    }
+
+    private func tint(_ status: String?) -> Color {
+        switch (status ?? "").uppercased() {
+        case "GRANTED": return V.emerald
+        case "DENIED": return V.danger
+        default: return V.warning
+        }
+    }
+
+    private func symbol(_ status: String?) -> String {
+        switch (status ?? "").uppercased() {
+        case "GRANTED": return "checkmark.circle.fill"
+        case "DENIED": return "xmark.circle.fill"
+        default: return "questionmark.circle.fill"
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            state = try await api.get("/permissions", as: Response.self)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+// MARK: - Links to dedicated screens
+
+/// A settings section that points at the screen which actually owns the setting.
+///
+/// Section 23 asks for Providers, Memory and Integrations in Settings *and* says
+/// not to duplicate dedicated screens. Those three already exist as full screens
+/// with their own state, tab structure and live tests; a second implementation
+/// inside Settings would drift from them and each would slowly become half-true.
+///
+/// So this is a real, working control — it navigates — rather than a decorative
+/// row that looks like a setting and changes nothing. The description says what
+/// the destination holds, so the row is informative on its own.
+struct SettingsLinkSection: View {
+    let title: String
+    let detail: String
+    let destination: NavItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: V.Space.section) {
+            PageHeader(title: title, subtitle: "Opens the screen that owns this setting.")
+            Card {
+                VStack(alignment: .leading, spacing: V.Space.m) {
+                    Text(detail)
+                        .font(V.Font.body)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        AppNavigation.shared.go(destination)
+                    } label: {
+                        Label("Open \(destination.title)", systemImage: destination.symbol)
+                            .font(V.Font.label)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(V.accent)
+                    .accessibilityLabel("Open \(destination.title)")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: 720, alignment: .leading)
     }
 }

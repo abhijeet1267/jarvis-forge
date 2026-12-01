@@ -236,10 +236,27 @@ def test_a_folder_whose_name_contains_project_is_not_a_declined_thing(core, tmp_
 
 
 def test_a_real_project_continuation_still_reaches_the_project_rule(core):
-    """The fix must not swallow the sentence it was carved out of."""
+    """The fix must not swallow the sentence it was carved out of.
+
+    What this pins is that the sentence is *routed*, not declined, and that it lands on
+    the project machinery with the project it named. Two handlers satisfy that today:
+    ``project_continuation`` (which reads the open workspace and its git history and
+    answers "where did we leave off") and the older ``continue_project`` ->
+    ``open_project_folder``. The first is the better answer for this sentence and is
+    what the planner now returns, so asserting only the old name failed a correct
+    route -- the name was pinned, not the property.
+    """
     plan = core.planner.parse("continue my website project")
-    assert plan.reply_kind == "declined" or plan.intent == "continue_project", \
-        plan.model_dump()
+    assert plan.reply_kind != "declined", plan.direct_reply
+    assert plan.actions, plan.model_dump()
+    routed = {(a.tool, plan.intent) for a in plan.actions}
+    assert any(
+        tool in ("project_continuation", "open_project_folder")
+        or intent in ("project_continuation", "continue_project")
+        for tool, intent in routed
+    ), plan.model_dump()
+    assert any(a.params.get("project") == "website" for a in plan.actions), (
+        "the sentence names a project; the plan does not carry it")
 
 
 # ---------------------------------------------------------------------------

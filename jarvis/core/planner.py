@@ -14,6 +14,7 @@ Design rules:
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 from dataclasses import dataclass, field
@@ -29,8 +30,29 @@ from .models import Plan, PlannedAction, RiskLevel
 
 log = get_logger("core.planner")
 
+#: The project one command was issued against, resolved from
+#: ``request.context["workspace_id"]`` for the duration of that command's parse.
+#:
+#: It is a ContextVar, not an attribute on the planner. The orchestrator builds
+#: ONE planner and every request shares it, so instance state would be one
+#: request's selection visible to another: measured by interleaving two parses,
+#: a request that had selected project A wrote its file into project B because
+#: the other request's selection had overwritten the shared attribute. A
+#: ContextVar is per-task and per-thread, so each parse sees only its own
+#: request, and a value set in one cannot be read by another. It defaults to
+#: empty, so an unselected request never inherits a previous selection.
+_EXPLICIT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "vantage_explicit_workspace", default="")
+
 _WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
+
+#: Capabilities that must not be reachable by a sentence at all, not even through the
+#: confirmation card. `jarvis/tools/persistence.py` states the rule for these two: a
+#: login item changes what runs when nobody is watching, and "there is deliberately no
+#: planner route to either write". The unambiguous commands ("install the login item")
+#: still have their own gated route; this only keeps a *name match* from reaching them.
+_NO_PLANNER_ROUTE = frozenset({"enable_host_persistence", "disable_host_persistence"})
 
 #: The only sequence markers this planner will decompose on. A bare "then" is
 #: deliberately excluded -- it appears inside the content a user asks to be
@@ -38,6 +60,11 @@ _WS = re.compile(r"\s+")
 #: both truncate that content and invent a step nobody asked for. So a sequence
 #: has to be joined with an explicit conjunction.
 _SEQUENCE = re.compile(r"\s+and\s+then\s+|\s*,\s*and\s+then\s+|\s*,\s+then\s+", re.I)
+
+#: A single bare "and" joining what look like two requests. Used only to *name*
+#: the part that was not attempted -- never to split, because a bare "and" is how
+#: "empty the trash and wipe free space" became a disk report.
+_BARE_AND = re.compile(r"\band\b\s+(.+)$", re.I)
 
 #: An erase verb acting on the storage itself, rather than on a file the person names. Found by
 #: the Phase 69 corpus: "empty the trash and wipe free space" matched the `free space` trigger in
@@ -199,6 +226,8 @@ class RulePlanner:
             self._emergency_stop,
             self._help,
             self._vantage_self,
+            self._mission_status,
+            self._slow_mac,
             self._list_apps,
             self._frontmost_app,
             self._screenshot,
@@ -223,6 +252,10 @@ class RulePlanner:
             # planner object, and `_delete` would otherwise propose deleting a
             # file called "the task to call Sam".
             self._cancel_task,
+            # Before the file and app rules: "resume mission MIS-..." must not be
+            # read as something else the sentence superficially resembles.
+            self._resume_mission,
+            self._open_artifact,
             self._delete,
             self._begin_work,
             self._running_apps,
@@ -232,6 +265,11 @@ class RulePlanner:
             # copy_file from a file called "hello".
             self._clipboard,
             self._copy_move,
+            # Ahead of the file rules for the same reason the clipboard is: "type
+            # X" and "write X" would otherwise be read as a file write. This
+            # handler declines anything that names a document, save, email or
+            # recipient, so those keep their own routes.
+            self._type_text,
             self._write_file,
             self._append_file,
             self._close_app,
@@ -245,6 +283,8 @@ class RulePlanner:
             self._research,
             self._vision,
             self._read_file,
+            self._check_path_exists,
+            self._mac_security,
             self._web_search,
             self._search_files,
             self._design,
@@ -276,6 +316,20 @@ class RulePlanner:
     # -- public --------------------------------------------------------------
     def parse(self, text: str, context: Optional[Dict[str, Any]] = None) -> Plan:
         context = context or {}
+        # The project this command was issued against, for the whole of this
+        # parse and no part of any other. Set as a ContextVar token and reset in
+        # the `finally` below, so a request that raises cannot leave its
+        # selection behind for the next one. Resolved by `_selected_workspace`
+        # rather than trusted here: an id that is not currently open must not
+        # become scope.
+        selected = str(context.get("workspace_id") or "").strip()
+        token = _EXPLICIT_WORKSPACE.set(selected)
+        try:
+            return self._parse(text, selected)
+        finally:
+            _EXPLICIT_WORKSPACE.reset(token)
+
+    def _parse(self, text: str, selected: str) -> Plan:
         raw = _WS.sub(" ", _WAKE.sub("", text.strip())).strip()
         lowered = raw.lower()
 
@@ -362,6 +416,59 @@ class RulePlanner:
         """
         clauses = [clause.strip() for clause in _SEQUENCE.split(raw) if clause.strip()]
         if len(clauses) < 2:
+            # A sentence that *is* a memory statement is never decomposed and
+            # never has a part reported missing: everything after "remember that"
+            # is the content, so "my project is Aurora and its algorithm is X" is
+            # one fact, not two requests. Measured: remembering that sentence
+            # answered "Got it. I will remember: ... | And I did not do that part:
+            # 'its primary algorithm is Algorithm X.'" -- the disclosure claimed a
+            # clause was skipped in what was, in fact, wholly stored.
+            if re.match(r"\s*(?:please\s+)?(?:remember|note|don't forget|dont forget)\b",
+                        raw, re.I):
+                return None, []
+            # One clause, or a bare "and" this splitter deliberately does not
+            # split on. The conservatism is right -- a bare "and" once turned
+            # "empty the trash and wipe free space" into a disk report -- but the
+            # *silence* was not: "check my battery and storage" answered with the
+            # battery alone and said nothing about the half it skipped.
+            #
+            # It is reported rather than acted on: the sentence is left to the
+            # single-route parser exactly as before, and only the disclosure is
+            # new. Naming the clause the splitter declined to split is the honest
+            # middle between guessing and ignoring.
+            # A bare "and" is the ordinary way to ask for two read-only facts at
+            # once ("check my battery and storage"), and refusing to split it
+            # left half the request unanswered. It IS split now, but only when
+            # every clause is an independently recognised READ:
+            #
+            #   * no clause may be anything above READ risk, so "empty the trash
+            #     and wipe free space" still cannot become two destructive
+            #     actions -- the reason the comma/and split was narrowed in the
+            #     first place;
+            #   * the sentence must not contain quoting, a path or a filename
+            #     shape, because there "and" belongs to a name ("Research and
+            #     Development.pdf", "the file called Design and Testing");
+            #   * every clause must route, or the whole sentence falls back
+            #     exactly as before and the unsplit clause is named.
+            #
+            # Anything else is reported, not acted on.
+            compound = self._read_only_compound(original, raw)
+            if compound is not None:
+                return compound, []
+            # Do not report a clause that was never a clause. When the "and"
+            # sits inside a filename ("does sand and stone.txt exist"), the
+            # sentence is one question and "stone.txt exist" is not a part of it
+            # the person asked for. Disclosing it invented a second request and
+            # told the user to ask again for something they never said.
+            #
+            # `_AND_IS_PART_OF_A_NAME` is the same test `_read_only_compound`
+            # uses to decline a split, so the two cannot disagree about what
+            # counts as a name.
+            if not self._AND_IS_PART_OF_A_NAME.search(raw):
+                joined = _BARE_AND.search(raw)
+                if joined and len(_BARE_AND.findall(raw)) == 1:
+                    return None, [f"\"{joined.group(1).strip()}\" -- say it as its own "
+                                  "request (or use \"and then\") and I will do it"]
             return None, []
 
         actions: List[PlannedAction] = []
@@ -390,7 +497,71 @@ class RulePlanner:
         return Plan(goal=original, intent="workflow", actions=actions, planner="rules"), []
 
     # -- helpers -------------------------------------------------------------
+    #: Characters that mean "and" is part of a name, path or quotation rather
+    #: than a conjunction. A sentence containing any of these is never split on
+    #: a bare "and": "Research and Development.pdf" is one target.
+    _AND_IS_PART_OF_A_NAME = re.compile(r"[\"'“”‘’/\\]|\.\w{2,4}\b|:\s")
+
+    #: Words that make a clause a *request about* a thing rather than a bare
+    #: noun. A clause with none of them ("storage", "memory") is still asked about
+    #: -- the determinism rule -- but the check keeps "arts and sciences" from
+    #: becoming two unrelated observations.
+    _CLAUSE_IS_A_REQUEST = re.compile(
+        r"\b(?:check|show|tell|list|get|what|which|how|is|are|do|does|"
+        r"report|give|display|read|find)\b", re.I)
+
+    def _read_only_compound(self, text: str, raw: str):
+        """A plan for a bare-"and" sentence of read-only observations, or None.
+
+        The whole reason bare "and" was never split is that it turned
+        "empty the trash and wipe free space" into a disk report. So the guard is
+        the *risk of every clause*, not the conjunction: nothing above READ may
+        appear, and anything that would mutate is left to the conservative path
+        that refuses to decompose.
+
+        Returns None whenever any clause fails to resolve, so the caller falls
+        back to single-route parsing and names the part it did not do.
+        """
+        if self._AND_IS_PART_OF_A_NAME.search(raw):
+            return None
+        # Both separators, because a list is usually punctuated as
+        # "battery, storage and applications" -- splitting only on "and" left
+        # "battery, storage" as one clause, which then failed to route and the
+        # whole sentence fell back to a single action.
+        #
+        # A comma inside a name is already excluded: the quoting/path guard above
+        # returns None for any sentence carrying one.
+        parts = [part.strip(" .?!,:") for part in re.split(r"\band\b|,", raw, flags=re.I)]
+        parts = [part for part in parts if part]
+        if len(parts) < 2:
+            return None
+
+        actions: List[PlannedAction] = []
+        for part in parts:
+            intent = self._first_intent(part.lower(), part)
+            if intent is None or not intent.tool or not self.tools.has(intent.tool):
+                return None
+            spec = self.tools.get(intent.tool)
+            # READ only. An HTTP fetch or a file write is a different decision
+            # and keeps the conservative path.
+            if spec is None or int(spec.risk) != 0 or spec.requires_confirmation:
+                return None
+            actions.append(PlannedAction(
+                step_id=len(actions) + 1, tool=intent.tool, params=intent.params,
+                reason=f"step {len(actions) + 1} of a compound request ({intent.name})"))
+        return Plan(goal=text, intent="workflow", actions=actions, planner="rules")
+
     def _to_plan(self, original: str, intent: Intent) -> Plan:
+        if intent.name == "slow_mac":
+            # The diagnosis needs both observations; the rule names one tool (a
+            # rule is one intent), and the companion is added here.
+            return Plan(goal=original, intent="slow_mac", planner="rules", actions=[
+                PlannedAction(step_id=1, tool="system_status", params={},
+                              reason="load, memory and disk -- the machine's side"),
+                PlannedAction(step_id=2, tool="laptop_processes",
+                              params={"sort_by": "cpu", "limit": 5},
+                              reason="the top CPU consumers -- the work's side"),
+            ])
         plan = Plan(goal=original, intent=intent.name, planner="rules")
 
         if intent.note and not intent.tool:
@@ -582,9 +753,27 @@ class RulePlanner:
         # world, so the same rule applies: a demonstrative names the selection.
         if re.search(r"\b(?:task|todo|to-do|reminder)\b", text, re.I):
             return "" if self._EMAIL_REFERENT_OBJECT.search(text) else None
+        email_signal = bool(has_email_noun or self._EMAIL_REFERENT_EMAILISH.search(text))
         if not self._EMAIL_REFERENT_STRONG_VERBS.search(text):
-            if not (self._EMAIL_REFERENT_WEAK_VERBS.search(text)
-                    and (has_email_noun or self._EMAIL_REFERENT_EMAILISH.search(text))):
+            if not (self._EMAIL_REFERENT_WEAK_VERBS.search(text) and email_signal):
+                return None
+        elif not email_signal:
+            # A strong verb alone used to be enough, on the reasoning that a
+            # bare "read it" is a message reference by its own nature and the
+            # orchestrator is fail-closed. Measured 2026-11-24: "open it" right
+            # after opening Safari was classified `read_email`, so the app told
+            # the person there was no *email* to point at when they had just
+            # been talking about an application. The fail-closed answer was
+            # correct; the classification was not.
+            #
+            # `read`/`summarise`/`reply` still name a message by their nature.
+            # `open` does not: it is at least as likely to mean an application, a
+            # file or a window, so it needs the same email signal a weak verb
+            # does. Without one the sentence falls through to the ordinary
+            # routes, and "open it" reaches the app planner instead of claiming
+            # a mailbox.
+            if not re.search(r"\b(?:read|summar\w*|print|repl\w*|answer|respond|write back)\b",
+                             text, re.I):
                 return None
         ordinal = self._EMAIL_REFERENT_ORDINAL.search(text)
         if ordinal:
@@ -620,11 +809,29 @@ class RulePlanner:
     # is not a general file-manipulation parser, and it is not trying to be one:
     # a request that does not match these shapes stays `unknown`, which is the
     # safe answer.
+    # The ` in <dir>` tail is deliberate. Without it the lazy `get`(path) group ran on
+    # through the word "in": "create a file named notes.txt in /tmp/x containing hi"
+    # captured `notes.txt in /tmp/x` as the *filename*, which is not absolute, so
+    # `_anchored` resolved it under the file workspace and asked the user to approve a
+    # path they never typed. Matching the directory as its own group keeps the two
+    # apart, and a path that is genuinely relative still falls through to `_anchored`.
     _CREATE_FILE = re.compile(
         r"\b(?:create|make|write|save)\b(?:(?:\s+(?:a|an|new|the|this|my|text|empty|simple))+\s+)?"
         r"file\s+(?:called|named|as|under the name|to)\s+"
-        r"[\"'“]?(?P<path>[^\"'”\n]+?)[\"'”]?\s+"
-        r"(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
+        r"[\"'“]?(?P<path>[^\"'”\n]+?)[\"'”]?$",
+        re.I,
+    )
+    # `... in <directory> containing <content>` — the directory half. Applied to the
+    # text *after* the path so a directory that contains "in" as part of its own name
+    # is still captured whole, up to the first content marker.
+    _CREATE_FILE_IN = re.compile(
+        r"^(?P<path>.+?)\s+(?:in|inside|into|under)\s+(?P<dir>[^\"'”\n]+?)"
+        r"\s+(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
+        re.I,
+    )
+    _CREATE_FILE_TAIL = re.compile(
+        r"^(?P<path>.+?)"
+        r"\s+(?:containing|with the contents?|with|that says|reading)\s*:?\s*(?P<content>.*)$",
         re.I,
     )
     _APPEND_TO = re.compile(
@@ -645,6 +852,21 @@ class RulePlanner:
         re.I,
     )
 
+    #: A readable name that contains spaces, matched only when it ends in a real
+    #: extension. `_READ_FILE` above requires the name to touch the verb, so
+    #: "read Design and Testing.pdf" matched nothing and the sentence fell all
+    #: the way through to "I understood the words but not the goal". Spaces
+    #: cannot simply be allowed there: "read that and tell me" would become a
+    #: filename. The extension is what keeps this honest -- a phrase ending in
+    #: ".pdf" is a name, a phrase ending in "me" is not.
+    _READ_FILE_SPACED = re.compile(
+        r"\b(?:read|open|show|print|display|cat)\b"
+        r"(?:\s+(?:me|the|my|a|an|file|files|contents?|of|to|called|named))*\s+"
+        r"[\"'“]?(?P<path>[\w~+-]+(?:\s+[\w.~+-]+)*\.(?:txt|text|pdf|docx?|md|markdown"
+        r"|py|json|ya?ml|csv|xlsx?|png|jpe?g|gif|swift|sh|zip|html?|log|cfg|ini|toml))\b",
+        re.I,
+    )
+
     def _authoring_request(self, text: str) -> bool:
         """True when the sentence asks for something to be created.
 
@@ -660,6 +882,57 @@ class RulePlanner:
         if consume is None:
             return True
         return author.start() <= consume.start()
+
+    def _selected_workspace(self) -> Path:
+        """The root a spoken file name is resolved against (no refusal form)."""
+        return self._resolve_workspace()[0]
+
+    def _resolve_workspace(self) -> Tuple[Path, Optional[str]]:
+        """The root a spoken file name resolves against, or why the request fails.
+
+        Returns ``(root, None)`` or ``(global_root, refusal)``. The refusal is
+        what stops an unusable selection from becoming a silent redirect.
+
+        An explicit selection wins. The app sends the project the person chose in
+        ``request.context["workspace_id"]``, and with several projects open that
+        is the only thing that can say which one they mean.
+
+        **An explicit selection that does not resolve is refused.** Falling back
+        was measured doing real damage: with a stale id the write went to the
+        global workspace, and with an id that had been closed *after* being
+        selected the write landed in an unrelated open project. A person who
+        says "this project" and gets a different directory has been told
+        something false about where their data went. An id present but
+        unresolvable is therefore a refusal, not an absence.
+
+        Absence is different from an unusable id: with exactly one project open
+        and nothing selected, that project is the one they mean; with several
+        open and nothing selected there is no single answer, so it falls back
+        rather than picking one. Malformed registry state falls back too --
+        a registry lookup must never turn a file write into a crash.
+        """
+        try:
+            from ..coding.workspace import get_workspace_registry
+
+            registry = get_workspace_registry()
+            chosen = _EXPLICIT_WORKSPACE.get()
+            if chosen:
+                picked = registry.resolve(chosen)
+                if picked is not None and getattr(picked, "root", None):
+                    return Path(picked.root).resolve(), None
+                global_root = Path(
+                    os.path.expanduser(get_settings().file_workspace)).resolve()
+                return global_root, (
+                    f"The project you selected ({chosen}) is not open any more, so I "
+                    "will not guess which project you mean. Reopen it, or pick another "
+                    "project, and ask again."
+                )
+            workspaces = registry.all()
+        except Exception:
+            workspaces = []
+        if len(workspaces) == 1 and getattr(workspaces[0], "root", None):
+            return Path(workspaces[0].root).resolve(), None
+        return Path(os.path.expanduser(get_settings().file_workspace)).resolve(), None
 
     def _anchored(self, name: str) -> tuple[Optional[str], Optional[str]]:
         """Resolve a user-typed filename inside the file workspace.
@@ -677,7 +950,12 @@ class RulePlanner:
         requires the direct tool call a non-speaking client makes with an
         explicit path.
         """
-        workspace = Path(os.path.expanduser(get_settings().file_workspace)).resolve()
+        workspace, selection_refusal = self._resolve_workspace()
+        if selection_refusal:
+            # The person named a project that no longer resolves. Refuse the
+            # project-specific operation rather than writing it somewhere they
+            # did not choose.
+            return None, selection_refusal
         candidate = Path(os.path.expanduser(name.strip()))
         if not candidate.is_absolute():
             candidate = workspace / candidate
@@ -691,12 +969,85 @@ class RulePlanner:
             )
         return str(resolved), None
 
+    def _open_artifact(self, text: str, raw: str) -> Optional[Intent]:
+        """`open that report` / `open artifact ASSET-...` -> read the stored one.
+
+        An asset id is opaque and no sentence can invent one, so this needs an id
+        the conversation already knows (supplied by `VoiceSession`) or one typed
+        outright. Without either it declines, and the artifact screens are the
+        right place to pick from -- guessing a filename would read a different
+        artifact than the person meant.
+        """
+        found = re.search(r"\b(ASSET-[A-Za-z0-9]+)\b", raw)
+        if found:
+            return Intent("read_design_asset", tool="read_design_asset",
+                          params={"asset_id": found.group(1)}, confidence=0.95)
+        # A sentence that names a real file is a file operation, not an artifact
+        # lookup. "open report.pdf in Preview" matched the bare word "report"
+        # here and was answered "Which artifact?" -- so a perfectly clear request
+        # to open a file produced no action at all. The extension is what makes
+        # this decidable: "open the report" is still an artifact (there is no
+        # file named), while "report.pdf" is unambiguously a filename.
+        if self._READ_FILE_SPACED.search(text) or self._READ_FILE.search(text):
+            return None
+        if re.search(r"\b(?:open|show|read|view)\b.{0,16}\b(?:artifact|report|brief)\b",
+                     text, re.I):
+            return Intent("read_design_asset",
+                          note="Which artifact? Open the Artifacts screen to pick one.")
+        return None
+
+    def _resume_mission(self, text: str, raw: str) -> Optional[Intent]:
+        """`resume mission MIS-...` -> the gated resumer, by id.
+
+        The id is required, deliberately. A bare "resume the mission" is
+        ambiguous on a board with several open, and the tool refuses rather than
+        guessing -- so the conversation supplies the id it knows (see
+        `VoiceSession._mission_with_context`) and this rule only routes a
+        sentence that already names one.
+        """
+        found = re.search(r"\b(?:continue|resume)\b.{0,24}?\b(MIS-[A-Za-z0-9_-]+)\b",
+                          raw, re.I)
+        if not found:
+            return None
+        return Intent(
+            "resume_mission",
+            tool="resume_project_mission",
+            params={"mission_id": found.group(1)},
+            confidence=0.9,
+        )
+
     def _write_file(self, text: str, raw: str) -> Optional[Intent]:
         found = self._CREATE_FILE.search(raw)
         if not found:
             return None
-        name = (found.group("path") or "").strip()
-        content = (found.group("content") or "").strip().strip("\"'”“")
+        rest = found.group("path").strip()
+
+        # Split the directory off before the filename, when the sentence names one.
+        # Doing it in this order matters: the `in` form is tried first because a
+        # filename cannot contain the word " in " but a directory path legitimately
+        # can, and we would rather be wrong about the content than about the target.
+        name, directory, content = rest, "", ""
+        match = self._CREATE_FILE_IN.match(rest)
+        if match:
+            name, directory = match.group("path").strip(), match.group("dir").strip()
+            content = (match.group("content") or "").strip()
+        else:
+            match = self._CREATE_FILE_TAIL.match(rest)
+            if match:
+                name = match.group("path").strip()
+                content = (match.group("content") or "").strip()
+
+        name = name.strip().strip("\"'”“")
+        content = content.strip().strip("\"'”“")
+
+        # A "directory" that is really trailing prose is not a directory. If the
+        # name still contains a space and the sentence gave no explicit directory,
+        # the sentence is ambiguous -- asking is better than writing somewhere
+        # surprising.
+        if directory:
+            directory = directory.strip("\"'”“")
+            name = str(Path(directory) / name) if not Path(name).is_absolute() else name
+
         if not name:
             return Intent("write_file", note="What should the file be called?")
         if not content:
@@ -726,7 +1077,7 @@ class RulePlanner:
         Reads are not workspace-only the way creation is: refusing ``/etc/hosts``
         here with a write-shaped message would be its own untruth.
         """
-        found = self._READ_FILE.search(raw)
+        found = self._READ_FILE.search(raw) or self._READ_FILE_SPACED.search(raw)
         if not found:
             return None
         name = (found.group("path") or "").strip().strip("\"'”“")
@@ -792,10 +1143,56 @@ class RulePlanner:
             )
         return None
 
+    def _slow_mac(self, text: str, raw: str) -> Optional[Intent]:
+        """"Why is my Mac slow?" -- answered from observations, not from a model.
+
+        Two READ tools already collect what this needs: `system_status` reports
+        load averages, memory and disk, and `laptop_processes` lists what is using
+        CPU. Requiring an LLM to read them meant the commonest diagnostic question
+        in the product answered nothing whenever no provider was configured.
+
+        The tools observe; this route does not diagnose. The reply says what was
+        measured and, when the numbers do not establish a cause, says that too --
+        high CPU is not a defective process, and low free RAM alone is not memory
+        pressure.
+        """
+        if not re.search(r"\b(?:why|what(?:'s|\s+is)?)\b.{0,40}"
+                         r"\b(?:slow|sluggish|lagging|bogged)\b"
+                         r"|\b(?:mac|computer|machine|system)\b.{0,24}"
+                         r"\b(?:slow|sluggish|lagging)\b",
+                         text, re.I):
+            return None
+        # "Slow" is answered by the *pair*: load says the machine is busy, and
+        # the process list says what is making it busy. The second tool is
+        # attached as a plan in `_to_plan` (a rule returns an Intent; building a
+        # Plan here breaks the contract that every rule is one intent).
+        return Intent("slow_mac", tool="system_status", params={}, confidence=0.85)
+
     def _list_apps(self, text: str, raw: str) -> Optional[Intent]:
-        if re.search(r"\b(list|show|what)\b.*\bapps?\b", text) or "available apps" in text:
-            return Intent("list_apps", tool="get_running_applications")
-        return None
+        # "which" is the word people actually use -- "which apps are running",
+        # "which applications are open" -- and it was missing from this list, so
+        # the commonest phrasing of an answerable question reached nothing while
+        # its synonym "show apps" worked. Measured 2026-11-25.
+        if not (re.search(r"\b(list|show|what|which)\b.*\b(apps?|applications?)\b", text)
+                or "available apps" in text):
+            return None
+        # "which are RUNNING" is a different question from "which do you know
+        # about". `list_apps` answers the latter -- "I know 16 applications" --
+        # so asking what is running got an inventory. `get_app_status` observes
+        # each app's process and names the ones actually running, which is what
+        # the sentence asked. Only the running/open wording takes this branch;
+        # "list my apps" still means the catalogue.
+        #
+        # "the CURRENT application" is neither: it asks about one app, the one in
+        # front. This rule runs before `_frontmost_app`, so without the exclusion
+        # below it claimed "show the current application" and answered with the
+        # catalogue -- the frontmost route was unreachable for that phrasing.
+        if re.search(r"\b(current|front|frontmost)\s+(application|app|window)\b", text) \
+                or re.search(r"\bwhich\s+(app|application)\s+(is\s+)?in\s+front\b", text):
+            return None
+        if re.search(r"\b(running|open|open right now|active|up)\b", text):
+            return Intent("app_status", tool="get_app_status")
+        return Intent("list_apps", tool="get_running_applications")
 
     def _screenshot(self, text: str, raw: str) -> Optional[Intent]:
         if re.search(r"\b(screenshot|screen shot|capture the screen|grab the screen)\b", text):
@@ -1144,6 +1541,28 @@ class RulePlanner:
         # "do you remember X?" is a recall, not a store -- never treat it as one.
         if re.search(r"\b(do|did|can|could|would)\s+you\s+remember\b", text):
             return None
+        # A *research* note is its own store (add_research_note), not a fact.
+        # "remember this research note that X" otherwise matched "remember ..."
+        # here and was filed as a long-term fact, so the research route never
+        # saw it. Hand the sentence on unchanged.
+        if re.search(r"\bresearch\s+notes?\b", text):
+            return None
+        # A *document* is its own store too. "Put a little reminder in a fresh
+        # TextEdit note saying X" matched "note ..." here and was filed as a
+        # long-term fact: measured 2026-11-29, the reply was "Got it. I will
+        # remember: saying my Vantage local intelligence is working", and the
+        # document the person asked for was never created. The verb is not the
+        # intent -- the destination is. When the sentence names a document,
+        # editor or file the note belongs in, this route declines and the
+        # sentence reaches the goal compiler.
+        if re.search(
+                r"\b(?:in|into|inside|on|to)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+)?"
+                r"(?:new\s+|fresh\s+|temporary\s+|temp\s+|scratch\s+)?"
+                r"(?:textedit\s+)?(?:note|document|file|memo)\b", text, re.I):
+            return None
+        if re.search(r"\b(?:textedit|word|pages|notes\.app|finder)\b", text, re.I) \
+                and re.search(r"\b(?:write|put|type|create|make|open)\b", text, re.I):
+            return None
         content = self._match(r"\b(?:remember|note|keep in mind)\b[:,]?\s+(?:that\s+)?(.+)", raw)
         if content is None:
             return None
@@ -1301,6 +1720,39 @@ class RulePlanner:
         if re.search(r"\b(every|each|daily|weekly)\b", text):
             return None
 
+        # "what changed in this project" is a question about project state, in the
+        # past tense rather than the present. It matched nothing here and reached
+        # no rule at all -- `unknown`. But routing it to `project_summary` was not
+        # the fix either: that tool reads the *memory graph* (projects a person
+        # registered by hand), so it answers "you have no projects tracked yet"
+        # about a code workspace that is open and has three changed files. A
+        # confident answer about the wrong store is worse than no answer.
+        #
+        # "continue this project" / "what did we do last time" want the *reason*
+        # to resume -- recent commits, what is uncommitted, the next step -- not
+        # just the folder opened. `project_continuation` reads the same open
+        # workspace and its git history; it resolves the project by name or id,
+        # and refuses to guess when several are open. This runs before the
+        # change-words rule so "what changed last time we worked" reaches it.
+        if re.search(r"\b(continue|resume|pick\s+up)\b.*\bproject\b", text) or re.search(
+                r"\bwhat\s+(did\s+we|have\s+we)\s+(do|done|work\s+on|change|changed)\b", text) \
+                or re.search(r"\bwhere\s+(did\s+we|were\s+we)\s+(leave|off|stop|stopped)\b", text) \
+                or re.search(r"\b(last\s+time|unfinished|pending)\b.*\b(project|work|task)\b", text):
+            name = self._match(r"\b(?:my|the)\s+([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"project": name.strip()} if name else {}
+            return Intent("project_continuation", params, confidence=0.85,
+                          tool="project_continuation")
+
+        # Change-words go to `laptop_project_status`, which reads the open
+        # workspace and its real git state. Summary/status/progress keep their
+        # existing target.
+        if re.search(r"\b(changed|changes|updated|modified)\b", text) and re.search(
+                r"\bprojects?\b", text):
+            name = self._match(r"\b(?:my|the)\s+([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"project": name.strip()} if name else {}
+            return Intent("laptop_center_project_status", params, confidence=0.85,
+                          tool="laptop_project_status")
+
         summary = re.search(r"\b(summary|status|progress)\b.*\bproject\b", text) or re.search(
             r"\bproject\b.*\b(summary|status|progress)\b", text
         )
@@ -1341,6 +1793,22 @@ class RulePlanner:
             return Intent("continue_project", tool="open_project_folder", params=params)
         return None
 
+    def _mac_security(self, text: str, raw: str) -> Optional[Intent]:
+        """Route "check my Mac for malware" to the read-only assessment."""
+        if not re.search(r"\b(malware|virus|viruses|infected|trojan|spyware|"
+                         r"security|secure|safe|compromised|hacked)\b", text):
+            return None
+        # A security *question* about something else ("is Safari secure") is not
+        # an assessment of this Mac.
+        if re.search(r"\b(safari|chrome|website|site|password|wifi|network)\b", text) \
+                and not re.search(r"\b(mac|macbook|laptop|computer|system|machine)\b", text):
+            return None
+        if not re.search(r"\b(check|scan|assess|test|verify|see|look|is|does|how|run)\b",
+                         text):
+            return None
+        return Intent("mac_security_assessment", tool="mac_security_assessment",
+                      params={}, confidence=0.9)
+
     def _web_search(self, text: str, raw: str) -> Optional[Intent]:
         """"search Google for X" -- a search, not a navigation.
 
@@ -1362,6 +1830,151 @@ class RulePlanner:
         if not what:
             return None
         return Intent("web_search", tool="search_web", params={"query": what}, confidence=0.9)
+
+    def _check_path_exists(self, text: str, raw: str) -> Optional[Intent]:
+        """Answer "does <file> exist?" about a named file.
+
+        This has to run before `_search_files`: that rule triggers on the same
+        noun and returns a ranked list, so an existence question would become
+        "here are 267 files matching 'pdf'" instead of yes or no.
+        """
+        exists_verb = re.search(
+            r"\b(does|do|is|are|did)\b.{0,60}?\b(exist|exists|there|present|available)\b",
+            text,
+        ) or re.search(r"\b(check|verify|see|confirm)\s+(?:if|whether)\b", text)
+        if not exists_verb:
+            # A person checking a file says "check <file> exists", without the
+            # "whether", and a recogniser may write "whether" as "weather" —
+            # measured 2026-11-24 on a real microphone recording: "check whether
+            # voice-test.txt exists" came back as "check weather voice - test.XT
+            # exists" and was answered "I understood the words but not the goal".
+            #
+            # The bare verb is not enough on its own: "check the weather" is not
+            # a file question. So this only opens the rule, and the noun tests
+            # below still have to find a file-shaped name before it can produce
+            # an action.
+            if re.search(r"\b(check|verify|confirm)\b", text):
+                exists_verb = True
+            else:
+                return None
+
+        # The noun must be file-shaped: a filename token, or a file/folder word.
+        # "does the backend exist" is a question about the system, not a file.
+        #
+        # The leading `/` is captured by its own alternative, not left to `\b`:
+        # a word boundary never matches between a space and `/`, so the earlier
+        # pattern started the match at `tmp/...` and silently dropped the root
+        # slash. That turned an absolute path into a relative one and reported
+        # a file that exists as missing (measured 2026-11-24).
+        #
+        # The stem allows spaces, because a real filename does: "does sand and
+        # stone.txt exist" asked about `stone.txt`, and "check whether notes and
+        # drafts.txt exists" asked about `drafts.txt` — the words before the last
+        # space were dropped. It stays anchored to the verb so the match begins at
+        # the first noun word, and the trailing extension keeps it from running on
+        # into an unrelated sentence.
+        #
+        # The filler between the verb and the name is skipped explicitly rather
+        # than absorbed by a leading `[^?]*?`, which had `^` capture the word
+        # "whether" as part of the filename. A file may legitimately start with
+        # any of these words ("whether.txt"), so the skip is anchored to the verb
+        # and the extension still has to be there.
+        name = self._match(
+            r"\b(?:does|do|is|are|did|check|verify|see|confirm)\b"
+            r"(?:\s+(?:the|a|an|my|that|if|whether|weather|for|file|called|named"
+            r"|folder|directory|of|about|there|is|are|exists?))*"
+            r"\s+(/?[\w.~/~-]+(?:\s+[\w.~/-]+)*\.[a-z0-9]{2,5})\b", raw
+        )
+        folder_word = self._match(
+            r"\b(?:file|folder|directory)\b\s+(/?[\w.~/~-]+)", raw
+        )
+        if name is None:
+            # A filename dictated by a speech recogniser comes back as the words
+            # it sounds like: "voice-test.txt" is heard as "voice test dot txt",
+            # because a recogniser emits no punctuation. The literal-extension
+            # pattern above requires a real `.`, so every spoken file check
+            # reached nothing — measured 2026-11-24 against the candidate
+            # backend: the literal form answered "Yes — voice-test.txt exists",
+            # the spoken form answered "I understood the words but not the goal".
+            #
+            # Only a *known* extension word becomes the dot. Mapping an arbitrary
+            # trailing word would turn "does my report look right" into a
+            # filename, so the vocabulary is closed. The stem keeps the words the
+            # person said, joined by spaces: which separator the real file uses
+            # is not something the recogniser can tell us, and guessing a hyphen
+            # would answer "No" for a file that is really there. The tool
+            # resolves that ambiguity against the directory it can actually read.
+            spoken = re.search(
+                r"\b(?:if|whether|that)\s+(?:the\s+|a\s+|an\s+|my\s+)?([\w-]+(?:\s+[\w-]+)*)"
+                r"\s+(?:dot|point)\s+"
+                r"(txt|text|pdf|doc|docx|md|python|py|json|csv|xlsx?|png|jpe?g"
+                r"|gif|swift|sh|zip|html?)\b", raw, re.I
+            )
+            if spoken:
+                name = f"{spoken.group(1).strip()}.{spoken.group(2).lower()}"
+        if name is None:
+            name = folder_word
+        if name is None:
+            # The verb was an existence question but no name came with it at
+            # all: "does that exist", "is it there". Nothing was named, so this
+            # asks rather than falling through to "I understood the words but
+            # not the goal" -- which reads like a capability limit when the
+            # request was simply incomplete. The referent, when there is one, is
+            # supplied by the voice session before the planner sees the
+            # sentence.
+            #
+            # This must stay narrow. A bare "check" also opens the rule (it is
+            # how "check <file> exists" is phrased without "whether"), so asking
+            # whenever no name was found stole "check my unread emails" from the
+            # email route -- caught by the collision matrix. The ask is gated on
+            # the sentence naming a file/folder at all, or being the
+            # demonstrative form ("does this/that exist") that has no noun.
+            if re.search(r"\b(this|that|it)\b", text):
+                names_a_file = True
+            else:
+                names_a_file = bool(re.search(r"\b(file|folder|directory)\b", text))
+            if names_a_file:
+                return Intent(
+                    "check_path_exists",
+                    note="Which file? Give me the name or its full path, and I will check.",
+                )
+            return None
+        # A pronoun is not a name. "does this file exist" has no referent in the
+        # sentence, and the pattern's leading filler-word skip let "exist"
+        # itself be captured as the filename -- so the answer was "No — exist is
+        # not in <home>", which is a confident reply about a file nobody named.
+        # The honest answer is to ask which file; `_file_with_context` in the
+        # voice session rewrites a real follow-up ("does that file exist") to the
+        # path it tracked before the planner ever sees it.
+        if name.strip().lower() in {
+                "exist", "exists", "there", "present", "available", "available?",
+                "this", "that", "it", "the", "a", "file", "folder", "directory"}:
+            return Intent(
+                "check_path_exists",
+                note="Which file? Give me the name or its full path, and I will check.",
+            )
+
+        directory = ""
+        # "in Downloads" / "in ~/Documents" narrows where to look, and a bare
+        # folder name maps to the standard folder rather than a nonexistent
+        # subfolder of the checkout.
+        where = self._match(r"\bin\s+(?:my\s+|the\s+)?([\w.~/~ -]+?)\s*[?.!]*$", raw)
+        if where:
+            where = where.strip()
+            if not re.match(r"^(?:~|/|\./|\.\./)", where):
+                known = {
+                    "downloads": "~/Downloads", "documents": "~/Documents",
+                    "desktop": "~/Desktop", "pictures": "~/Pictures",
+                    "music": "~/Music", "movies": "~/Movies",
+                    "home": "~", "documents folder": "~/Documents",
+                }
+                where = known.get(where.lower(), where)
+
+        params = {"path": self._arg(name)}
+        if directory or where:
+            params["directory"] = where or directory
+        return Intent("check_path_exists", tool="check_path_exists", params=params,
+                      confidence=0.9)
 
     def _search_files(self, text: str, raw: str) -> Optional[Intent]:
         # "find emails about..." / "search emails for..." belongs to the email
@@ -1416,6 +2029,32 @@ class RulePlanner:
             r"\s+(?:files?|documents?|reports?|pdfs?|folders?)$", "", query, flags=re.I
         ).strip()
 
+        # A bare type word is a filter on the extension, not a substring of the
+        # name. Measured: "find my latest PDF" reached the tool as query="PDF"
+        # and returned 267 hits, the newest being `pdfkit-runtime.node-….mjs`
+        # because "pdf" appears in its name. Sending the extension instead makes
+        # the search mean what the person said.
+        extensions = {
+            "pdf": "pdf", "pdfs": "pdf", "image": "png,jpg,jpeg,heic,gif",
+            "images": "png,jpg,jpeg,heic,gif", "photo": "png,jpg,jpeg,heic",
+            "photos": "png,jpg,jpeg,heic", "spreadsheet": "csv,xlsx,xls,numbers",
+            "spreadsheets": "csv,xlsx,xls,numbers", "presentation": "pptx,ppt,key",
+            "presentations": "pptx,ppt,key", "document": "pdf,docx,doc,txt,md",
+            "documents": "pdf,docx,doc,txt,md", "text": "txt,md",
+            "notes": "md,txt",
+        }
+        type_only = extensions.get(query.lower()) if query else None
+        if type_only:
+            params = {
+                "query": "",
+                "extension": type_only,
+                "limit": 10,
+                "sort": "recent" if wants_recent else "relevance",
+            }
+            if directory:
+                params["directory"] = directory
+            return Intent("search_files", tool="search_files", params=params)
+
         if not query:
             return Intent("search_files", note="What file should I look for?")
 
@@ -1434,10 +2073,50 @@ class RulePlanner:
         )
 
     def _list_directory(self, text: str, raw: str) -> Optional[Intent]:
-        captured = self._match(r"\b(?:list|show me)\b.*?\b(?:contents of|files in|folder)\b\s*(.*)", raw)
-        if captured is None:
+        """List a directory's contents: "list the files", "show files in this
+        folder", "what files are here", "show the contents of this directory".
+
+        The target is an explicit path when the sentence names one ("list files
+        in /tmp", "show files in ~/Documents"); otherwise the configured file
+        workspace (``settings.file_workspace``). It never falls back to the
+        whole home directory -- "list the files" answering with every file under
+        ``~`` is both overwhelming and outside what the person asked for.
+
+        Deferred to other routes: a sentence about code constructs ("list the
+        functions in this source file"), a request to *write* a program ("write
+        a program that lists files"), a sentence naming a specific file with an
+        extension (a read), and managed domains ("list my calendar events").
+        Those contain "list"/"files" but are not a directory listing.
+        """
+        if not (
+            re.search(r"\b(list|show|display|what)\b", text)
+            and re.search(r"\b(files?|folders?|director(?:y|ies)|contents?)\b", text)
+        ):
             return None
-        path = self._arg(captured) or "~"
+        # Not a listing: code inspection, a coding/writing request, a specific
+        # file (read it instead), or a managed-domain query.
+        if re.search(
+            r"\b(functions?|classes?|methods?|variables?|imports?|definitions?|"
+            r"code|source files?|source code)\b",
+            text,
+        ):
+            return None
+        if re.search(r"\b(write|create|generate|program|script|compose)\b", text):
+            return None
+        if re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", raw, re.I):
+            return None
+        if re.search(r"\b(calendar|events?|appointments?|meetings?)\b", text):
+            return None
+
+        # An explicit directory in the sentence wins; anything else ("this
+        # folder", "my workspace", "here") is the configured workspace.
+        explicit = self._match(
+            r"\b(?:in|inside|under|of)\s+((?:~|\.{1,2})?/[^\s,.;!?]+)", raw
+        )
+        if explicit:
+            path = self._arg(explicit)
+        else:
+            path = os.path.expanduser(get_settings().file_workspace)
         return Intent("list_directory", tool="list_directory", params={"path": path})
 
     def _compress(self, text: str, raw: str) -> Optional[Intent]:
@@ -1749,6 +2428,64 @@ class RulePlanner:
             return None
         return Intent("close_app", tool="close_app", params={"app": app.key})
 
+    def _type_text(self, text: str, raw: str) -> Optional[Intent]:
+        """Type a phrase into whatever field is focused.
+
+        Measured 2026-11-29: "Open TextEdit and then type Vantage mission
+        verified" opened TextEdit and then answered *"I don't know how to write
+        'Vantage mission verified'"*. The tool that does exactly this already
+        existed -- ``desktop_type_text`` -- but nothing routed a sentence to it,
+        so the product could not complete the one mission the brief calls its
+        principal demonstration.
+
+        The quoted forms are matched first because they are the unambiguous way
+        to say it: ``type "some words"`` names its own payload, and the quotes
+        survive both typing and dictation. The bare form needs a leading verb
+        ("type X", "write X into it") and takes the rest of the clause, which is
+        why it is anchored rather than searched.
+
+        Deliberately NOT matched: "write a note", "write a file", "write to X" --
+        those name a *document* or a *recipient*, and typing them into whatever
+        happens to be focused is the wrong action with the wrong target. They
+        keep their existing routes. "write a research brief" -- and any authored
+        artifact named after "write/save" -- also declines, because this rule runs
+        ahead of the rules that know what a brief, report or summary *is*.
+        """
+        if re.search(
+                r"\b(?:save|store|file|document|documentation|note|email|message|brief|report|"
+                r"summary|outline|memo|draft|spreadsheet|workbook|worksheet|slides?|deck)\b",
+                text, re.I) and not re.search(r'["“\']', raw):
+            return None
+
+        quoted = re.search(r'\b(?:type|write|enter)\b[^"“\']*["“\'](?P<body>.+?)["”\']',
+                           raw, re.I)
+        if quoted:
+            payload = quoted.group("body").strip()
+            if payload:
+                return Intent("type_text", tool="desktop_type_text",
+                              params={"text": payload}, confidence=0.9)
+
+        bare = re.match(
+            r"^\s*(?:please\s+)?(?:type|write|enter)\s+(?P<body>.+?)\s*$", raw, re.I)
+        if bare is None:
+            return None
+        payload = bare.group("body").strip(" .")
+        # A target phrase ("type into the field") names where, not what.
+        if not payload or re.match(r"^(?:in|into|on|to)\b", payload, re.I):
+            return None
+        # "write the report to disk" / "write it to the file" name a *place*.
+        # Typing those words into the focused field is the wrong action, and it
+        # was measured doing exactly that: the payload became "the report to
+        # disk". A destination preposition anywhere in the clause disqualifies
+        # the bare form; the quoted form still works, because quotes name the
+        # payload explicitly.
+        if re.search(r"\b(?:to|into|onto)\s+(?:the\s+|a\s+|my\s+)?"
+                     r"(?:disk|file|folder|directory|desktop|downloads?|"
+                     r"documents?|clipboard)\b", payload, re.I):
+            return None
+        return Intent("type_text", tool="desktop_type_text",
+                      params={"text": payload}, confidence=0.8)
+
     _AGENT_NAMES = r"(?:claude(?:\s+code)?|the\s+coding\s+agent|cursor\s+agent)"
 
 
@@ -1838,11 +2575,62 @@ class RulePlanner:
                 r"\s*(?:read|refresh)\s+(?:the\s+)?page\s*[.!]?\s*", text, _re.I):
             return Intent("browser_read", tool="browser_read", params={})
 
-        # Deliberately NO rule for click/type/save. Phase 28 drew this line and two
-        # tests protect it: a sentence must not be able to *act* on a page. Those
-        # tools stay reachable as confirmable proposals, never as a typed route --
-        # a misheard "click buy" is not undoable. Reading is a question and is
-        # routed; acting is not.
+        # "what is this page called" / "which website am I on" / "give me the url"
+        # ask for the page's own metadata. Before this rule they reached
+        # `ask_question`, which sends the sentence to the model with no session in
+        # hand -- so "what is this page called" was answered with a dictionary
+        # definition of the phrase rather than the page's title. `page_title` and
+        # `current_url` have existed on the controller all along with no tool over
+        # them; `browser_page_info` is that tool, and this is its route.
+        #
+        # Checked before the read rule above so "what is this page called" cannot be
+        # swept into read: it asks for a name, not the body text.
+        if _re.search(r"\bwhat(?:'s|\s+is)\s+(?:this|the)\s+(?:page|site|website|tab)\s+"
+                      r"(?:called|named|titled)\b", text, _re.I) or \
+                _re.search(r"\b(?:title|name)\s+of\s+(?:this|the)\s+(?:page|site|website|tab)\b",
+                           text, _re.I):
+            return Intent("browser_page_info", tool="browser_page_info", params={})
+        if _re.search(r"\b(?:which|what)\s+(?:website|site|page|url)\s+(?:am\s+i\s+on|is\s+(?:this|open))\b",
+                      text, _re.I) or \
+                _re.fullmatch(r"\s*(?:give\s+me\s+)?(?:the\s+)?(?:url|address|link)\s*[.!]?\s*",
+                              text, _re.I) or \
+                _re.search(r"\bwhat(?:'s|\s+is)\s+the\s+(?:url|address)\b", text, _re.I):
+            return Intent("browser_page_info", tool="browser_page_info", params={})
+
+        # Acting on a page (type into a field, click/submit a button) now has a
+        # route, but it does NOT execute from a sentence: browser_type and
+        # browser_click are registered risk=EXTERNAL with requires_confirmation=True,
+        # so routing one produces a confirmation card and nothing runs until a
+        # person presses it. The safety property is therefore "a sentence MAY
+        # propose an actuation; a person confirms it" -- not "a sentence can act".
+        # These two rules only fire on an explicit form action; they never capture
+        # a plain "open <url>" (that stays _open_url) or a read.
+        type_into = _re.search(
+            r"\btype\s+(?P<text>.+?)\s+into\s+(?:the\s+|a\s+)?(?P<field>[\w -]+?)"
+            r"\s+(?:field|box|input|textbox|area)\b", raw, _re.I)
+        if type_into:
+            field = type_into.group("field").strip()
+            text_to_type = type_into.group("text").strip().strip("\"'")
+            # A field name is not a CSS selector; map it to the most likely one so
+            # the confirmation card shows a concrete target. The person can still
+            # decline, and the click/type tool reports target_not_found honestly if
+            # the selector misses.
+            slug = _re.sub(r"[^a-z0-9]+", "-", field.lower()).strip("-")
+            selector = f"input[name*='{field.lower()}'], input[id*='{field.lower()}'], #{(slug.split('-')[-1])}"
+            return Intent("browser_type", tool="browser_type",
+                          params={"selector": selector, "text": text_to_type})
+        click_btn = _re.search(
+            r"\b(?:click|press|tap)\s+(?:the\s+|a\s+)?(?P<what>[\w -]+?)\s+"
+            r"(?:button|link)\b", raw, _re.I) or \
+            _re.fullmatch(r"\s*(?:submit|click submit|submit the form|press submit)\s*[.!]?\s*",
+                          raw, _re.I)
+        if click_btn:
+            what = (click_btn.groupdict().get("what") or "submit").strip().lower()
+            slug = _re.sub(r"[^a-z0-9]+", "-", what.split("-")[-1]).strip("-") or "submit"
+            selector = f"button:has-text('{what.split()[-1]}'), input[type=submit], #{slug}, [type=submit]"
+            return Intent("browser_click", tool="browser_click",
+                          params={"selector": selector})
+
         return None
 
     def _availability(self, text: str, raw: str) -> Optional[Intent]:
@@ -2100,6 +2888,34 @@ class RulePlanner:
         all. The prompt is everything after the verb, because that is what the user typed
         and rewriting it would hide what the agent was actually told.
         """
+        # The product's own headline sentence -- "fix the failing feature in this
+        # project" -- reaches nothing: it names no agent, and `_coding` needs a code
+        # noun that "project" is not. It goes to the provider-backed proposer, which
+        # is the path that works without a CLI on this machine. Proposing is read-only
+        # (it returns a diff and writes nothing); applying stays a separate,
+        # confirmation-gated tool, so this route cannot change a file by itself.
+        # "build me an agent prompt to fix the bug" contains both a fix verb and a
+        # bug noun, but it is asking for a *prompt*, not for a fix. The cockpit
+        # rule that owns it runs later in the chain, so without this guard my rule
+        # would silently steal it -- which it did, and a test caught it.
+        #
+        # The same applies to "ask claude to fix the failing tests": that names an
+        # agent, and `_coding_agent` owns the sentences that do. Both rules live in
+        # this method, so the agent form is checked first rather than deferred --
+        # the agent-named sentence is the more specific request.
+        asks_for_prompt = re.search(r"\b(?:prompt|agent prompt|brief)\b", text)
+        names_an_agent = re.search(rf"\b{self._AGENT_NAMES}\b", raw, re.I)
+        wants_fix = (not asks_for_prompt) and (not names_an_agent) and re.search(
+            r"\b(?:fix|repair|resolve|correct|patch)\b", text) and re.search(
+            r"\b(?:failing|failed|broken|bug|error|tests?|feature|issue|defect)\b", text)
+        if wants_fix:
+            path = self._match(r"(?:workspace|project)\s+(WS-[0-9a-f]{6,})", raw) \
+                or self._match(r"\b(WS-[0-9a-f]{6,})\b", raw) or ""
+            goal = raw.strip()
+            return Intent("propose_code_fix", tool="propose_code_fix",
+                          params={"goal": goal, **({"workspace_id": path} if path else {})},
+                          confidence=0.8)
+
         resume_only = re.search(
             rf"\b(?:continue|resume|carry\s+on)\b[\s\w]*?\b(?:in\s+)?{self._AGENT_NAMES}\b",
             raw, re.I)
@@ -2133,6 +2949,15 @@ class RulePlanner:
         bundle and the process table. "is Vantage healthy" asks for operating state, which only
         the running process can report.
         """
+        if re.search(r"\b(stop|cancel|abort|kill)\s+(the\s+|my\s+|that\s+)?"
+                     r"(current|this|running|active)?\s*mission\b", text):
+            # "stop the mission" names the mission ledger explicitly. Without this
+            # it fell past every rule and became "I understood the words but not
+            # the goal yet", even though a cancel route had always existed.
+            explicit = self._match(r"\b(MIS-[0-9a-fA-F]+)\b", raw) or ""
+            params = {"mission_id": explicit} if explicit else {}
+            return Intent("cancel_mission", tool="cancel_mission", params=params,
+                          confidence=0.9)
         if re.search(r"\b(stop|cancel|abort|kill)\s+(the\s+|my\s+)?(current|this|running|"
                      r"active)\s+(task|job|operation)\b", text):
             return Intent("stop_task", tool="stop_current_task", confidence=0.9)
@@ -2168,7 +2993,18 @@ class RulePlanner:
                 or re.search(r"\b(start|starts|starting|launch|launches|run|runs)\b[^?!.]*\b"
                              r"(at|on)\s+(login|log\s+in|boot|startup)\b", text) \
                 or re.search(r"\bwhen\s+i\s+(close|quit)\s+(the\s+)?(window|app|laptop)\b", text) \
-                or re.search(r"\bpersist(?:ence|ent)?\b", text):
+                or (
+                    # "persistence" on its own is an ordinary English word; only
+                    # a sentence about the host staying alive is this question.
+                    # "remember that the workspace persistence bug is fixed" is a
+                    # memory store, not a status query, so a store verb opening
+                    # the sentence is excluded outright.
+                    not re.match(r"\s*(remember|note|keep\s+in\s+mind)\b", raw, re.I)
+                    and re.search(r"\bpersistence\b", text)
+                    and re.search(r"\b(vantage|app|laptop|host|login|log\s+in|startup|"
+                                  r"boot|keep\s+running|survive|relaunch|restart|window)\b",
+                                  text)
+                ):
             # Only ever the read. "start vantage on login" reads like an instruction and still
             # gets a state report, because a mis-parsed sentence must not be able to install
             # something that runs when nobody is watching -- that change needs a person pressing
@@ -2204,6 +3040,29 @@ class RulePlanner:
                 or re.search(r"\bany\s+task\s+(running|in\s+progress)\b", text):
             return Intent("current_task", tool="get_current_task", confidence=0.9)
 
+        # A bare follow-up to the thing that just ran. "cancel that" and
+        # "did it work" name no application and no file, so without these they
+        # fell through to `unknown` -- which, after a voice turn, is a dead end
+        # for the user. They map onto the WINDOW-INDEPENDENT read tool that
+        # already exists; they do not execute anything, and stopping a mission
+        # still goes through `stop_task` above.
+        if re.fullmatch(r"(?:please\s+)?(?:cancel|stop|abort)\s+(?:that|this|it)\.?",
+                        text):
+            return Intent("stop_task", tool="stop_current_task", confidence=0.85)
+        if re.search(r"\b(?:did\s+it\s+work|did\s+that\s+work|was\s+it\s+done)\b", text) \
+                or re.search(r"\bwhat\s+happened\s+(?:in\s+)?(?:my\s+)?last\s+task\b", text) \
+                or re.search(r"\bshow\s+(?:me\s+)?the\s+(?:result|receipt)\b", text):
+            return Intent("current_task", tool="get_current_task", confidence=0.85)
+
+        # "why didn't it work" asks for a cause, which only the mission record
+        # can answer. Routed to the diagnosis tool rather than the model so the
+        # reply is read from recorded steps instead of being generated.
+        if re.search(r"\bwhy\s+(?:did|didn'?t|doesn'?t|isn'?t|wasn'?t)\b.*\b(?:work|fail|"
+                     r"save|open|close|run|stop)\b", text) \
+                or re.search(r"\bwhy\s+(?:are|were)\s+you\s+(?:waiting|stuck|blocked)\b", text) \
+                or re.search(r"\bwhat\s+(?:went\s+wrong|failed)\b", text):
+            return Intent("explain_failure", tool="explain_last_failure", confidence=0.85)
+
         if re.search(r"\brecent\s+(actions?|activity|history|commands?)\b", text) \
                 or re.search(r"\bwhat\s+did\s+you\s+(just\s+)?(do|last\s+do)\b", text) \
                 or re.search(r"\bwhat\s+happened\s+(recently|lately)\b", text) \
@@ -2212,6 +3071,47 @@ class RulePlanner:
                              r"(actions?|commands?|activity)\b", text):
             return Intent("recent_activity", tool="get_recent_activity", confidence=0.9)
         return None
+
+    def _mission_status(self, text: str, raw: str) -> Optional[Intent]:
+        """Status questions about a *mission*, answered from the mission ledger.
+
+        ``what is my mission status``, ``is my task finished`` and ``what is
+        running right now`` reached ``unknown`` (or, worse, the job table): the
+        existing ``current_task`` route reads jobs and ``explain_failure`` reads a
+        finished failure, and neither is "what is the state of my mission". This
+        route is deliberately narrow -- it fires only when the sentence names a
+        mission/task/job in a status shape, asks "show (my) current mission", or
+        asks what is running -- so it cannot steal "my tasks" (the task list),
+        "show my current task" (the job report), or an ordinary named command. A
+        mission id in the sentence is carried through so the tool reports that
+        exact mission and nothing else.
+        """
+        mission_word = r"(?:mission|task|job)"
+        if not (
+            re.search(rf"\b{mission_word}\b[^?.!]*\b(status|state|progress)\b", text)
+            or re.search(rf"\b(status|state|progress)\b[^?.!]*\b{mission_word}\b", text)
+            or re.search(rf"\bshow\s+(?:me\s+)?(?:the\s+|my\s+)?current\s+mission\b", text)
+            or re.search(rf"\bis\s+(?:my|the)\s+{mission_word}\s+"
+                         rf"(?:finished|done|complete|completed|over|still\s+going)\b",
+                         text)
+            or re.search(rf"\bhas\s+(?:my|the)\s+{mission_word}\s+"
+                         rf"(?:finished|completed|stopped)\b", text)
+            or re.search(r"\bwhat\s+(?:is|s)\s+running\s+(?:right\s+)?now\b", text)
+            or re.search(r"\bwhat\s+happened\s+(?:to|with)\s+my\s+last\s+(?:mission|job)\b",
+                         text)
+        ):
+            return None
+        # A mission id the sentence names is reported by that id alone.
+        explicit = self._match(r"\b(MIS-[0-9a-fA-F]+)\b", raw) or ""
+        focus = ""
+        if not explicit:
+            if re.search(r"\bwhat\s+happened\s+(?:to|with)\s+my\s+last\s+(?:mission|job)\b",
+                         text):
+                focus = "last"
+            elif re.search(r"\brunning\b", text):
+                focus = "running"
+        return Intent("mission_status", tool="get_mission_status",
+                      params={"mission_id": explicit, "focus": focus}, confidence=0.9)
 
     def _frontmost_app(self, text: str, raw: str) -> Optional[Intent]:
         """"show the current application" -- one application, not the list of them.
@@ -2261,6 +3161,21 @@ class RulePlanner:
         domain points a logged-in browser at a stranger's address.
         """
         from ..tools.browser import NAMED_SITES, normalise
+
+        # A sentence that asks to READ or INTERACT with the page ("open X and read
+        # it", "open the form and fill it in", "browse this page for me") is not a
+        # request to launch the OS browser -- that would hand the URL to Chrome and
+        # leave nothing controllable. Defer to the controllable-session rules
+        # (_read_page / the form rule) so the same turn opens a Vantage session that
+        # can actually read, type and click. An explicit app ("in Chrome") still
+        # wins: a person who named a browser gets that browser.
+        explicit_os_browser = re.search(
+            r"\bin\s+(chrome|safari|firefox|edge|brave|google chrome|my normal browser|"
+            r"my default browser|my browser)\b", text)
+        if not explicit_os_browser and re.search(
+                r"\b(read|scrape|extract|summari[sz]e|fill|form|submit|click|type|browse|"
+                r"interact|log\s*in|sign\s*in|what does .* (say|show)|contents? of)\b", text):
+            return None
 
         #: Suffixes that look like a domain but are a document on disk.
         extensions = {"pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "pptx",
@@ -2338,13 +3253,20 @@ class RulePlanner:
         page" go to the controlled browser, and the answer is its text. The
         text is the page's words, and the tool marks them as such.
 
-        Only the *read* is routed. Clicking and typing are confirmation-gated
-        and carry no route, for the same reason ``click_desktop`` has none: a
-        sentence must not be able to make the machine act. A model may
-        *propose* a click (R2.3), and a person presses the button.
+        Only the *read* and the *open-a-controllable-session* are routed here.
+        Clicking and typing are confirmation-gated and carry no route, for the
+        same reason ``click_desktop`` has none: a sentence must not be able to
+        make the machine act. A model may *propose* a click (R2.3), and a person
+        presses the button. But a sentence that names a page AND says it will
+        fill/interact ("open the form and fill it in") must still OPEN the
+        controllable session -- otherwise it opened the OS browser (stealing it
+        from _open_url) or nothing at all, and the follow-up had no page to act on.
+        So the interact verbs are admitted; they only reach browser_open, never a
+        click or a type.
         """
         if not re.search(r"\b(read|scrape|extract|what does|summar\w+|contents? of|"
-                         r"text on|page says)\b", text):
+                         r"text on|page says|fill|form|interact|browse|log\s*in|sign\s*in)\b",
+                         text):
             return None
 
         from ..tools.browser import NAMED_SITES, normalise
@@ -2358,6 +3280,22 @@ class RulePlanner:
                       "mp3", "wav", "log", "ini", "env", "sql", "ipynb", "tsx"}
 
         candidates = re.findall(r"(?:[\w-]+\.)+[a-z]{2,}(?:[/?#][\w./?%&=#-]*)?", raw, re.I)
+
+        # An explicit scheme is unambiguous: whatever follows `http://` or `https://`
+        # is a page, TLD or not. The domain pattern above needs a dotted name with a
+        # TLD, so `http://127.0.0.1:8080/` and `http://localhost:3000/` matched nothing
+        # and fell through to `open_app` -- which launched the *installed* browser at
+        # nothing and reported "Google Chrome is open", while the automated session
+        # the next sentence expected ("read this page") had never been created.
+        explicit = re.findall(r"https?://[^\s\"'<>]+", raw, re.I)
+        for token in explicit:
+            url, _problem = normalise(token)
+            # Only take it when normalise agrees it is a real address; a half-typed
+            # `http://` must not become a destination.
+            if url and token.rstrip(".,;)").lower().startswith(("http://", "https://")):
+                return Intent("browser_open", tool="browser_open",
+                              params={"url": url}, confidence=0.95)
+
         domain_candidates = []
         for token in candidates:
             head = token.split("/")[0]
@@ -2409,6 +3347,24 @@ class RulePlanner:
         return Intent("find_and_open", tool="find_and_open", params={"query": query})
 
     def _open_app(self, text: str, raw: str) -> Optional[Intent]:
+        # "open http://x in the browser" names a *page*, and the traffic has to go to
+        # the controlled session rather than to the installed app. Checked first
+        # because two later rules claim this sentence and both are wrong for it: the
+        # document rule reads `<url>` as a path with app "browser" (which does not
+        # resolve, so it fell through), and open_app launched Google Chrome and
+        # answered "Google Chrome is open" without ever creating the session the next
+        # sentence -- "read this page" -- would look for.
+        #
+        # Requires an explicit scheme. A bare "open my browser" names an application
+        # and still belongs to the app rule below.
+        url_here = re.search(r"https?://[^\s\"'<>]+", raw, re.I)
+        if url_here and re.search(r"\b(?:browser|page|site|website|tab|url)\b", raw, re.I):
+            from ..tools.browser import normalise as _normalise
+            target, _problem = _normalise(url_here.group(0).rstrip(".,;)"))
+            if target:
+                return Intent("browser_open", tool="browser_open",
+                              params={"url": target}, confidence=0.95)
+
         # "open that email" is a request to read the message, not to launch Mail.
         # The app resolver matches loosely enough that "that email" found the Mail
         # application, so the app rule claimed a mail request -- the same
@@ -2558,6 +3514,16 @@ class RulePlanner:
         if not researchy:
             return None
 
+        # A research word inside a file-shaped name is not a research request.
+        # "does Research and Development.pdf exist" reached the web-search
+        # fallback below and answered about DuckDuckGo, because "research"
+        # matched before the file rule ever saw the sentence. The extension is
+        # what makes it a file, so the exemption requires one -- "research
+        # vector databases" still researches.
+        if re.search(r"[\w.-]+\.[a-z0-9]{2,5}\b", raw) and not re.search(
+                r"\b(?:about|on|into|regarding|papers?\s+(?:on|about))\b", text):
+            return None
+
         # "research vector databases" is the plain verb, and it was landing on
         # arxiv: the word "research" alone is not a request for academic papers.
         # Only a *paper* word (papers, literature, arxiv, citations) means the
@@ -2565,6 +3531,142 @@ class RulePlanner:
         paper_word = re.search(
             r"\b(papers?|literature|citation|citations|cite|references?|arxiv|"
             r"related work|state of the art)\b", text)
+
+        # --- add a paper the user names ------------------------------------
+        # "save the paper «Attention Is All You Need» to my library" had no route:
+        # it fell through to search ("What should I research?"). A title is exactly
+        # a value a *sentence* legitimately supplies, so this belongs in the
+        # planner, unlike cite/extract/forget which need a system-issued PAPER-id.
+        # Guarded on an explicit store verb AND a paper noun AND an extracted title
+        # so it does not steal "find/save me a paper about X" (that is search) or
+        # the bare "research X" path.
+        if paper_word and re.search(r"\b(add|save|store|bookmark|keep)\b", text) \
+                and re.search(r"\bpapers?\b", text):
+            title = self._watch_text_arg(raw)  # a quote, or the clause after "that"
+            if not title:
+                titled = self._match(
+                    r"\b(?:called|titled|named)\s+(.+?)(?:\s+(?:to|in|into)\s+(?:my\s+)?"
+                    r"(?:library|store|collection))?[.?!]*$", raw)
+                title = titled.strip() if titled else ""
+            if title:
+                return Intent("add_paper", tool="add_paper", params={"title": title})
+            # No explicit title ("add a paper about X") is a search, not a store:
+            # fall through to the search branch rather than emit a titleless add.
+
+        # --- record a research note ------------------------------------------
+        # A *research note* is its own store (add_research_note), with a claim
+        # type; a note is free text the sentence legitimately supplies, so it is
+        # routable. Gated on the noun phrase "research note(s)" plus a store verb
+        # so it cannot steal "research X" (no note noun) or a plain memory fact
+        # ("remember that ..." without "research note" stays remember_fact).
+        # Runs before the bare-research web branch: "remember this research note
+        # that X" contains the word "research" and would otherwise search the web.
+        if re.search(r"\bresearch\s+notes?\b", text) and re.search(
+                r"\b(remember|save|store|note|keep|record|write|add|log)\b", text):
+            claim = self._watch_text_arg(raw)  # a quote, or the clause after "that"
+            if not claim:
+                claim = self._match(
+                    r"\bresearch\s+notes?\b[\s,]*(?:about|on|saying|reading)?\s*[:\-]?\s*(.*)$",
+                    raw)
+                claim = claim.strip() if claim else ""
+            if not claim:
+                return Intent(
+                    "add_research_note", note="What should the research note say?"
+                )
+            return Intent(
+                "add_research_note", tool="add_research_note", params={"claim": claim}
+            )
+
+        # --- forget / drop a stored paper ------------------------------------
+        # forget_paper deletes a reference and takes a PAPER-id; a sentence cannot
+        # invent one. With an id it routes; without, it asks -- never a guess.
+        if re.search(r"\b(forget|drop)\b", text) and (
+                re.search(r"\bpapers?\b", text) or re.search(r"\bPAPER-[0-9a-f]{6,}\b", raw, re.I)):
+            paper_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+            if not paper_id:
+                return Intent(
+                    "forget_paper",
+                    note=(
+                        "Which paper? Give me its PAPER-… id, or ask me to "
+                        "\"show my saved papers\"."
+                    ),
+                )
+            return Intent("forget_paper", tool="forget_paper", params={"paper_id": paper_id})
+
+        # --- extract methods / datasets / limitations ------------------------
+        # These read one stored paper's abstract and need its PAPER-id. Placed
+        # before the gaps rule, whose bare "limitation" would otherwise turn
+        # "extract the limitations from PAPER-..." into a gap report. The noun
+        # alone is not enough: "find papers about methods" is a *search*. It
+        # fires only for a definite reference -- a PAPER-id, or "the methods
+        # (of|from) the paper" -- so a topic search is left to the search branch.
+        extract_kind = ""
+        if re.search(r"\bmethods?\b", text):
+            extract_kind = "extract_paper_methods"
+        elif re.search(r"\b(datasets?|benchmarks?)\b", text):
+            extract_kind = "extract_paper_datasets"
+        elif re.search(r"\blimitations?\b", text):
+            extract_kind = "extract_paper_limitations"
+        extract_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+        definite = bool(
+            re.search(
+                r"\b(?:the|this|that|its)\s+(?:\w+\s+)?"
+                r"(?:methods?|datasets?|benchmarks?|limitations?)\b",
+                text,
+            )
+            or re.search(
+                r"\b(?:methods?|datasets?|benchmarks?|limitations?)\s+"
+                r"(?:of|from|in)\s+(?:the|this|that)\s+papers?\b",
+                text,
+            )
+        )
+        if extract_kind and (extract_id or (definite and re.search(r"\bpapers?\b", text))):
+            if not extract_id:
+                return Intent(
+                    extract_kind,
+                    note=(
+                        "Which paper? Give me its PAPER-… id, or ask me to "
+                        "\"show my saved papers\"."
+                    ),
+                )
+            return Intent(extract_kind, tool=extract_kind, params={"paper_id": extract_id})
+
+        # --- link a paper to a project ---------------------------------------
+        # Needs the paper's PAPER-id; the project is optional in the sentence.
+        if re.search(r"\blink\b", text) and re.search(r"\bpapers?\b", text):
+            paper_id = self._match(r"\b(PAPER-[0-9a-f]{6,})\b", raw)
+            if not paper_id:
+                return Intent(
+                    "link_paper_to_project",
+                    note=(
+                        "Which paper should I link? Give me its PAPER-… id, or "
+                        "ask me to \"show my saved papers\"."
+                    ),
+                )
+            project = self._match(
+                r"\b(?:to|with|into)\s+(?:my\s+|the\s+)?([A-Za-z0-9 _-]+?)\s+project\b", raw)
+            params = {"paper_id": paper_id}
+            if project:
+                params["project_id"] = project.strip()
+            return Intent("link_paper_to_project", tool="link_paper_to_project", params=params)
+
+        # --- save a brief as an artifact ------------------------------------
+        # Two tools exist and they are not the same:
+        #
+        #   research_brief        composes text in memory and returns it
+        #   write_research_brief  writes a Markdown file, records an artifact row
+        #                         and can associate it with a project
+        #
+        # Only the *persistence* wording goes to the second. "Write a research
+        # brief" previously reached `search_web` and answered about DuckDuckGo --
+        # neither tool -- so this route exists to reach the artifact one; it must
+        # not take "create a research brief about X", which the existing topic
+        # route already answers from the paper library.
+        if re.search(r"\b(write|save|store|export)\b.*\b(?:research\s+)?brief\b",
+                     text, re.I) and not re.search(r"\babout\b|\bon\b\s+\w+", text, re.I):
+            return Intent("write_research_brief", tool="write_research_brief",
+                          params={}, confidence=0.9)
+
         if not paper_word and re.search(r"\b(research|look\s+up|find\s+out)\b", text):
             query = re.sub(r"^\s*(?:please\s+)?(?:research|look\s+up|find\s+out\s+about)\s+",
                            "", raw, flags=re.I).strip(" ?.!")
@@ -2614,12 +3716,34 @@ class RulePlanner:
             return Intent("cite_paper", tool="cite_paper", params={"paper_id": paper_id})
 
         # --- list ----------------------------------------------------------
-        if re.search(r"\b(list|show|what)\b.*\b(papers?|references?)\b", text):
+        # Only an *inventory* request: list/show the papers, or a plain "what
+        # papers do I have". The old pattern was `\b(list|show|what)\b.*\b(papers?)\b`,
+        # and that `.*` made "what is my next paper" and "what is this paper about"
+        # answer "6 reference(s) stored." — a content question answered with a
+        # shelf count, from the rules path with no model and no memory. Measured
+        # against the live backend on the user's own "what is my next paper".
+        if re.search(r"\b(list|show)\b[^?!.]*\b(papers?|references?)\b", text):
+            return Intent("list_papers", tool="list_papers", params={})
+        if re.search(r"\bwhat\s+(papers?|references?)\s+(do\s+i|have\s+i)\b", text) \
+                or re.search(r"\bwhat\s+(papers?|references?)\s+are\s+(stored|saved|in)\b", text):
             return Intent("list_papers", tool="list_papers", params={})
 
         # --- search --------------------------------------------------------
-        topic = self._match(r"\b(?:research|find work on|look up|papers on|papers about)\b\s*(.*)", raw)
+        # "papers about X" and "find papers about X" must search; accept "paper
+        # about" too so "add a paper about X" (no explicit title) searches for X
+        # rather than falling to "What should I research?". The add-paper rule
+        # above only fires when a title is actually present.
+        topic = self._match(
+            r"\b(?:research|find work on|look up|papers? on|papers? about|find papers? about)\b\s*(.*)",
+            raw)
         if not topic:
+            # A question *about* something ("what is my next paper", "what is this
+            # paper about") is not a request to search arXiv, and answering it with
+            # "What should I research?" replaces a real answer with a prompt. Decline
+            # so the conversation path (model + memory) handles it. Only a genuine
+            # search verb with no topic earns the clarification.
+            if re.search(r"\b(what|which|who)\b", text):
+                return None
             return Intent("search_papers", note="What should I research?")
 
         return Intent(
@@ -2732,12 +3856,13 @@ class RulePlanner:
         diagram = re.search(r"\b(diagram|architecture diagram|system diagram|draw)\b", text)
         flow = re.search(r"\b(flowchart|flow chart|process flow)\b", text)
         ui = re.search(r"\b(ui|ux|mockup|mock up|wireframe|screen|layout|dashboard design)\b", text)
-        docs = re.search(r"\b(document\w*|readme|guide|write up the docs)\b", text)
+        docs = re.search(r"\b(document\w*|readme|guide|report|write up the docs)\b", text)
         deck = re.search(r"\b(presentation|slides?|deck|slide deck)\b", text)
+        sheets = re.search(r"\b(spreadsheet\w*|workbook|xlsx|worksheet)\b", text)
         assets = re.search(r"\b(design assets?|my assets?)\b", text)
         review = re.search(r"\b(analyze|review|critique)\b", text)
 
-        if not (diagram or flow or ui or docs or deck or assets):
+        if not (diagram or flow or ui or docs or deck or sheets or assets):
             return None
 
         def _title(source: Optional[str] = None) -> str:
@@ -2801,6 +3926,15 @@ class RulePlanner:
                 return Intent("create_documentation", note="What should the document be called?")
             return Intent(
                 "create_documentation", tool="create_documentation", params={"title": title}
+            )
+
+        # --- spreadsheet ---------------------------------------------------
+        if sheets:
+            title = _title()
+            if not title:
+                return Intent("create_spreadsheet", note="What should the spreadsheet be called?")
+            return Intent(
+                "create_spreadsheet", tool="create_spreadsheet", params={"title": title}
             )
 
         # --- flow ----------------------------------------------------------
@@ -3091,7 +4225,20 @@ class RulePlanner:
             return Intent("list_schedules", tool="list_schedules", params={})
 
         # --- create a schedule ---------------------------------------------
-        recurring = re.search(r"\b(every|each|daily|weekly)\b", text)
+        # Cadence words only make a *schedule* request when they modify time.
+        #
+        # "each" and "every" are ordinary English pronouns. Measured 2026-11-26:
+        # "Write a two-row Markdown table comparing C and Rust ..., then one
+        # sentence on when to pick each" was routed to `schedule_task` and
+        # answered "When should I do that?" purely because of the word "each" —
+        # a question about a comparison never reached a model at all. So a
+        # cadence word counts only when it introduces a time expression
+        # ("every morning", "each day", "weekly report"), or when the sentence
+        # also asks for a reminder or names an explicit clock time.
+        _cadence = r"(?:every|each|daily|weekly)"
+        _time_noun = r"(?:day|days|morning|evening|night|week|weeks|month|hour|minute|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time)"
+        recurring = re.search(rf"\b{_cadence}\s+{_time_noun}\b", text, re.I) \
+            or re.search(rf"\b(?:daily|weekly)\b", text, re.I)
         # "remind me" is not the only way people ask for one. "set a reminder",
         # "notify me at 8 PM" and "alert me" all name the same capability and all
         # fell through to "I understood the words but not the goal".
@@ -4644,6 +5791,21 @@ class RulePlanner:
         cannot repeat Phase 29's defect of claiming an action it cannot fill.
         """
         matches = self._capability_matches(text)
+        # A name match is not a request. The words "enable host persistence" are the
+        # tool's own name, so this fallback matched it verbatim and emitted the write.
+        # That is the one gated capability the registry says must never have a planner
+        # route at all -- `jarvis/tools/persistence.py`: "There is deliberately no
+        # planner route to either write. A mis-parsed sentence should not be able to
+        # install something that runs unattended." A login item is the one capability
+        # whose effect is running when nobody is watching, so for these two the route
+        # does not exist even though the card would still stand in front of it.
+        #
+        # Every other gated capability keeps its route: naming `approve_pairing` reaches
+        # it and the permission engine still stops it (Phase 30 pins exactly that), so
+        # this is deliberately a two-name exclusion and not a blanket `requires_confirmation`
+        # filter -- that filter was tried here and broke Phase 30's promise.
+        matches = [s for s in matches
+                   if s.name not in _NO_PLANNER_ROUTE]
         if not matches:
             return None
         if len(matches) > 1:

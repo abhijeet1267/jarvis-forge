@@ -117,3 +117,73 @@ def test_the_error_names_what_it_refused(client):
     assert r.status_code == 400
     assert "could not understand" in r.json()["detail"].lower()
     assert "every day at 7" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# An exact instant: a caller with a timestamp must not be told "every morning"
+# ---------------------------------------------------------------------------
+
+def test_an_iso_timestamp_is_accepted_as_a_one_shot():
+    from datetime import datetime, timedelta
+
+    from jarvis.scheduler.schedule import parse_schedule
+
+    now = datetime(2026, 11, 24, 1, 0).astimezone()
+    later = (now + timedelta(hours=2)).replace(microsecond=0)
+    parsed = parse_schedule(later.isoformat(), now=now)
+    assert parsed is not None, "an exact ISO timestamp is a schedule"
+    assert parsed.kind == "once"
+    assert parsed.at == later
+    # And it survives the store round trip, which is what actually schedules it.
+    from jarvis.scheduler.schedule import Recurrence
+    assert Recurrence.from_rrule(parsed.to_rrule()).at == later
+
+
+def test_a_space_separated_timestamp_is_the_same_instant():
+    from datetime import datetime, timedelta
+
+    from jarvis.scheduler.schedule import parse_schedule
+
+    now = datetime(2026, 11, 24, 1, 0).astimezone()
+    later = (now + timedelta(minutes=90)).replace(microsecond=0)
+    spaced = later.isoformat().replace("T", " ")
+    assert parse_schedule(spaced, now=now).at == later
+
+
+def test_a_timestamp_already_past_is_refused_rather_than_moved_to_tomorrow():
+    """Rolling it forward would fire the caller's job a day late, silently."""
+    from datetime import datetime, timedelta
+
+    from jarvis.scheduler.schedule import parse_schedule
+
+    now = datetime(2026, 11, 24, 9, 0).astimezone()
+    past = (now - timedelta(minutes=5)).replace(microsecond=0)
+    assert parse_schedule(past.isoformat(), now=now) is None
+
+
+def test_an_impossible_date_is_refused_and_does_not_fall_through():
+    """"2026-02-30" must not be parsed as a clock time by the rules below it."""
+    from datetime import datetime
+
+    from jarvis.scheduler.schedule import parse_schedule
+
+    now = datetime(2026, 1, 1, 0, 0).astimezone()
+    assert parse_schedule("2026-02-30T10:00", now=now) is None
+
+
+def test_a_date_without_a_time_is_not_a_schedule():
+    from datetime import datetime
+
+    from jarvis.scheduler.schedule import parse_schedule
+
+    now = datetime(2026, 1, 1, 0, 0).astimezone()
+    assert parse_schedule("2026-11-24", now=now) is None
+
+
+def test_an_iso_timestamp_creates_a_real_job(client):
+    from datetime import datetime, timedelta
+
+    later = (datetime.now().astimezone() + timedelta(hours=3)).replace(microsecond=0)
+    job = _create(client, schedule=later.isoformat())
+    assert job["rrule"].startswith("FREQ=ONCE;AT=")
+    assert job["next_run"]

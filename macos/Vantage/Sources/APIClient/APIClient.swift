@@ -51,6 +51,32 @@ final class APIClient: ObservableObject {
         (token ?? "").isEmpty == false
     }
 
+    /// The token file this process actually reads, as an absolute path.
+    /// Error and diagnostic text must name this, not the default: with
+    /// `JARVIS_HOME` set, `~/.jarvis-forge/api_token` is not the file in use.
+    var tokenFilePath: String { tokenURL.path }
+
+    /// An actionable sentence for a rejection, naming the token file actually
+    /// in use and the most likely cause in this process's state. A directory
+    /// that does not exist and a missing file are different problems from a
+    /// token the backend refused, and they are fixed differently.
+    func authorizationHint() -> String {
+        let profile = tokenURL.deletingLastPathComponent().path
+        var isDirectory: ObjCBool = false
+        let profileExists = FileManager.default.fileExists(atPath: profile, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+        if !profileExists {
+            return "Not authorized. The profile directory \(profile) does not exist, so no "
+                + "API token could be read from \(tokenURL.path). Start the Vantage backend "
+                + "so it creates the profile."
+        }
+        if !hasToken {
+            return "Not authorized. No API token found at \(tokenURL.path). The backend "
+                + "writes this file when it first starts."
+        }
+        return "Not authorized. The backend rejected the API token at \(tokenURL.path)."
+    }
+
     func refreshToken() -> String? {
         token = readToken()
         return token
@@ -67,10 +93,17 @@ final class APIClient: ObservableObject {
     ///   one call. Used by a conversation turn, which legitimately waits on a
     ///   model. Without it, a provider taking longer than 8 seconds is killed
     ///   by the transport before the turn's own 60s budget is consulted.
+    /// - Parameter idempotencyKey: Sent as `Idempotency-Key` so the backend can
+    ///   tell a retry from new work. Defaults to nil, which sends no header:
+    ///   only a route that opts in (today `/command`) should carry one, and
+    ///   adding it to every request would change routes that never asked for
+    ///   deduplication.
     func post<T: Decodable>(_ path: String, body: Encodable? = nil,
                             timeout: TimeInterval? = nil,
+                            idempotencyKey: String? = nil,
                             as type: T.Type = T.self) async throws -> T {
-        var req = try makeRequest(path: path, method: "POST", body: body)
+        var req = try makeRequest(path: path, method: "POST", body: body,
+                                  idempotencyKey: idempotencyKey)
         if let timeout { req.timeoutInterval = timeout }
         return try await perform(req, as: type)
     }
@@ -212,6 +245,32 @@ final class APIClient: ObservableObject {
         try await get("/google/tasks/lists")
     }
 
+    // MARK: - Advanced features
+
+    /// The optional capability flags, as the backend currently understands them.
+    ///
+    /// The response is the *running process's* view, so `restartRequired` on an
+    /// entry means a saved preference has not been loaded yet. Rendering the
+    /// preference instead of the effective value would report an unapplied change
+    /// as active.
+    func advancedFeatures() async throws -> AdvancedFeaturesResponse {
+        try await get("/ai/advanced-features")
+    }
+
+    /// Store an opt-in/out and return the state as the backend now sees it.
+    ///
+    /// The route is same-origin guarded, which `makeRequest` already satisfies for
+    /// loopback calls; a paired phone has no way to reach it. The returned entry is
+    /// authoritative — the caller must not assume the write took effect, because a
+    /// save that needs a restart comes back `awaiting_restart`.
+    func setAdvancedFeature(key: String, enabled: Bool) async throws -> AdvancedFeature {
+        struct Body: Encodable { let enabled: Bool }
+        struct Result: Decodable { let saved: Bool; let feature: AdvancedFeature }
+        let result: Result = try await put("/ai/advanced-features/\(key)",
+                                           body: Body(enabled: enabled))
+        return result.feature
+    }
+
     func googleTaskCreate(_ body: APIModels.GoogleTaskCreateRequest) async throws -> APIModels.GoogleTaskCreateResult {
         try await post("/google/tasks", body: body)
     }
@@ -338,6 +397,91 @@ final class APIClient: ObservableObject {
 
     /// The remote connector's real state. `probe: false` reports configuration
     /// without a network round trip.
+    /// The companion gateway's real state, from the backend that owns it.
+    func companionStatus() async throws -> APIModels.CompanionStatus {
+        try await get("/companion/status")
+    }
+
+    /// Mint a single-use pairing code on the Mac itself.
+    ///
+    /// The gateway refuses this route to anything but a loopback client, and
+    /// the Mac app qualifies; a phone does not. Minting here rather than on the
+    /// device is what stops a device authorising itself.
+    func issuePairingCode() async throws -> APIModels.PairingCode {
+        try await post("/companion/pairing-code")
+    }
+
+    // MARK: - Devices workspace
+
+    /// The most recent ledger rows. `device` filters to one device's activity,
+    /// which is how the device detail shows what that device actually did.
+    func audit(limit: Int = 50, device: String? = nil) async throws -> [APIModels.AuditRecord] {
+        var path = "/audit?limit=\(limit)"
+        if let device, !device.isEmpty {
+            path += "&device=\(device.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? device)"
+        }
+        return try await get(path)
+    }
+
+    /// The tool catalogue, so a permission list can offer real capability names
+    /// rather than a hand-written subset that drifts from the engine.
+    func tools() async throws -> [APIModels.ToolInfo] {
+        try await get("/tools")
+    }
+
+    /// Explicit grant/denial rows the policy engine currently honours.
+    func permissionPolicy() async throws -> [APIModels.PermissionRow] {
+        try await get("/permissions/policy")
+    }
+
+    /// Grant a tool to one device. Same route the engine reads at evaluate()
+    /// step 3, so a grant made here takes effect on the next action.
+    ///
+    /// There is deliberately no grant call here. `POST /permissions/{tool}/grant`
+    /// does not exist, and `policy.grant` has no caller anywhere -- writing
+    /// granted=1 also downgrades a CONFIRM-tier tool to EXECUTE for reversible
+    /// actions, so it hands out authority the owner was never offered. The UI
+    /// must not grow a button for it. What does exist is taking a capability
+    /// away and lifting a denial again; those are the two mutations below, and
+    /// they return the tool to its declared policy rather than widening it.
+
+    /// Take a tool away from one device.
+    func revokePermission(tool: String, device: String?) async throws {
+        struct Body: Encodable { let device: String? }
+        let _: [String: AnyCodable] = try await post("/permissions/\(tool)/revoke",
+                                                    body: Body(device: device))
+    }
+
+    /// Lift an explicit denial, returning the tool to its declared policy.
+    func restorePermission(tool: String, device: String?) async throws {
+        struct Body: Encodable { let device: String? }
+        let _: [String: AnyCodable] = try await post("/permissions/\(tool)/restore",
+                                                    body: Body(device: device))
+    }
+
+    // MARK: - Capability presets
+
+    /// The four presets and what each would restrict, from the live registry.
+    func capabilityPresets() async throws -> [APIModels.PresetDescription] {
+        try await get("/permissions/presets", as: [APIModels.PresetDescription].self)
+    }
+
+    /// Move a device to a preset. Denials only — this never grants.
+    func applyPreset(_ preset: String, device: String?) async throws
+        -> APIModels.PresetApplyResult {
+        struct Body: Encodable { let device: String? }
+        return try await post("/permissions/presets/\(preset)",
+                              body: Body(device: device),
+                              as: APIModels.PresetApplyResult.self)
+    }
+
+    /// What one device may actually do, and why, straight from the engine.
+    func effectivePermissions(device: String) async throws
+        -> APIModels.EffectivePermissions {
+        try await get("/devices/\(device)/permissions",
+                      as: APIModels.EffectivePermissions.self)
+    }
+
     func mcpStatus(probe: Bool = true) async throws -> APIModels.MCPStatus {
         try await get("/mcp/status?probe=\(probe)")
     }
@@ -427,6 +571,43 @@ final class APIClient: ObservableObject {
         struct Body: Codable { let goal: String; let path: String }
         return try await post("/coding/tasks", body: Body(goal: goal, path: path),
                               as: APIModels.CodingTaskResult.self)
+    }
+
+    /// Ask the configured model provider to propose a fix, and return the diff.
+    ///
+    /// Read-only: the backend tool this calls has no write path. Applying is a
+    /// separate, confirmation-gated call, so a proposal can be reviewed first.
+    func proposeCodeFix(workspaceID: String, goal: String, paths: String = "") async throws -> APIModels.CodingProposalResult {
+        struct Body: Codable { let goal: String; let paths: String }
+        return try await post("/workspaces/\(workspaceID)/propose-fix",
+                              body: Body(goal: goal, paths: paths),
+                              as: APIModels.CodingProposalResult.self)
+    }
+
+    /// Apply a proposed fix by re-proposing its exact old/new pair.
+    ///
+    /// The backend re-runs the same propose->apply pair as everything else, so the
+    /// exact-match guard and the backup both still run: a stale `old` is refused
+    /// rather than written over whatever is there now.
+    /// Apply a proposal the server created and a reviewer approved.
+    ///
+    /// Only an id goes over the wire. The patch is read from the row the server
+    /// wrote when it produced it, so a caller cannot supply or restate content --
+    /// a digest the client computes would prove arithmetic, not review.
+    func applyProposal(workspaceID: String, proposalID: String) async throws -> APIModels.CodingApplyOutcome {
+        struct Body: Codable { let proposal_id: String }
+        return try await post("/workspaces/\(workspaceID)/apply-fix",
+                              body: Body(proposal_id: proposalID),
+                              as: APIModels.CodingApplyOutcome.self)
+    }
+
+    /// Record a reviewer's decision against one proposal.
+    func decideProposal(workspaceID: String, proposalID: String,
+                        approve: Bool, reviewer: String = "") async throws -> APIModels.CodingProposalDecision {
+        struct Body: Codable { let decision: String; let reviewer: String }
+        return try await post("/workspaces/\(workspaceID)/proposals/\(proposalID)/decision",
+                              body: Body(decision: approve ? "approve" : "reject", reviewer: reviewer),
+                              as: APIModels.CodingProposalDecision.self)
     }
 
     /// Which known applications are installed and running on this Mac.
@@ -825,7 +1006,107 @@ final class APIClient: ObservableObject {
     /// laptop, addressing the backend's own origin, so it says so.
     private var ownOrigin: String { baseURL }
 
-    private func makeRequest(path: String, method: String, body: Encodable? = nil) throws -> URLRequest {
+    // MARK: - Server-sent events
+
+    /// One frame from an event stream. `event` is the SSE event name and `data`
+    /// is its JSON payload — decoded by the caller, because the payload's shape
+    /// depends on the event.
+    struct ServerEvent {
+        let event: String
+        let data: [String: Any]
+    }
+
+    /// Read a server-sent event stream and deliver each frame.
+    ///
+    /// This exists because the app talked to Vantage only through blocking
+    /// JSON requests, so `/command/stream` — which does emit real provider
+    /// deltas — had no consumer. The answer appeared all at once after the
+    /// provider finished, which is exactly the "simulated streaming" the brief
+    /// forbids presenting as progress.
+    ///
+    /// Cancelling the calling task cancels the URLSession task, which closes the
+    /// connection; the backend's generator then stops. That is how Stop works,
+    /// and it is why this does not spawn a detached reader.
+    ///
+    /// The token and `Origin` are built by the same `makeRequest` every other
+    /// call uses, so this cannot drift into a second auth path.
+    func streamEvents(path: String,
+                      onEvent: @escaping (ServerEvent) -> Void) async throws {
+        var req = try makeRequest(path: path, method: "GET")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        // A turn that is legitimately slow must not be cut at the 8s request
+        // timeout; the stream is one long response.
+        var streamRequest = req
+        streamRequest.timeoutInterval = 120
+
+        let (bytes, response) = try await session.bytes(for: streamRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.transport("Not an HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            // The body of a refused stream carries the reason; read it so the
+            // person sees "not authorized" rather than an empty answer.
+            var body = ""
+            for try await line in bytes.lines {
+                body += line
+                if body.count > 2000 { break }
+            }
+            if http.statusCode == 401 { throw APIError.unauthorized(authorizationHint()) }
+            throw APIError.httpError(http.statusCode, body)
+        }
+
+        var eventName = ""
+        var dataLines: [String] = []
+
+        /// Emit whatever the buffer holds.
+        ///
+        /// Two triggers, and both are needed. A blank line ends a frame; and a
+        /// new `event:` line also ends the previous frame, because
+        /// `URLSession.AsyncBytes.lines` **does not deliver blank lines** —
+        /// measured on this backend: the frames arrived back to back with no
+        /// separator at all, so a blank-line-only parser buffered the `status`,
+        /// the `context` and every `token` into one unparseable blob and lost
+        /// the answer. Flushing at end-of-stream covers a final frame the
+        /// server closes without a trailing newline.
+        func flush() {
+            defer { eventName = ""; dataLines = [] }
+            guard !dataLines.isEmpty else { return }
+            let joined = dataLines.joined(separator: "\n")
+            guard let parsed = try? JSONSerialization.jsonObject(with: Data(joined.utf8))
+                as? [String: Any] else { return }
+            onEvent(ServerEvent(event: eventName.isEmpty ? "message" : eventName,
+                                data: parsed))
+        }
+
+        for try await line in bytes.lines {
+            // An empty line is the protocol's frame separator when the transport
+            // does deliver one.
+            if line.isEmpty {
+                flush()
+                continue
+            }
+            if line.hasPrefix("event:") {
+                // A new event name means the previous frame is complete, whether
+                // or not a separator line arrived.
+                flush()
+                eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("data:") {
+                // SSE separates the field name from its value with at most one
+                // optional space, and that space is NOT part of the value.
+                // Trimming instead of removing exactly one would strip the
+                // leading space of `" data"` in a JSON payload and corrupt it.
+                var chunk = line.dropFirst(5)
+                if chunk.first == " " { chunk = chunk.dropFirst() }
+                dataLines.append(String(chunk))
+            }
+            // `id:` and `retry:` are not used by this endpoint; ignoring them is
+            // correct rather than an omission.
+        }
+        flush()
+    }
+
+    private func makeRequest(path: String, method: String, body: Encodable? = nil,
+                             idempotencyKey: String? = nil) throws -> URLRequest {
         // Percent-encode the path so an id containing a space or non-ASCII
         // character cannot produce an invalid URL (URL(string:) would just
         // return nil -> invalidURL). Split any query string off first: its own
@@ -863,6 +1144,13 @@ final class APIClient: ObservableObject {
         }
         if let tok = token, !tok.isEmpty {
             req.setValue(tok, forHTTPHeaderField: "X-JARVIS-Token")
+        }
+
+        // Opt-in, per call. An empty key is not a key: the backend trims and
+        // ignores it, and sending a blank header would only make a wire log
+        // suggest deduplication was asked for when it was not.
+        if let key = idempotencyKey, !key.isEmpty {
+            req.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         }
 
         if let body = body {
@@ -922,7 +1210,7 @@ final class APIClient: ObservableObject {
         case 200...299:
             return
         case 401:
-            throw APIError.unauthorized
+            throw APIError.unauthorized(authorizationHint())
         case 429:
             throw APIError.rateLimited
         default:
@@ -941,7 +1229,7 @@ final class APIClient: ObservableObject {
 
 enum APIError: LocalizedError, Equatable {
     case invalidURL(String)
-    case unauthorized
+    case unauthorized(String)
     case rateLimited
     case httpError(Int, String)
     case transport(String)
@@ -951,8 +1239,8 @@ enum APIError: LocalizedError, Equatable {
         switch self {
         case .invalidURL(let url):
             return "Invalid URL: \(url)"
-        case .unauthorized:
-            return "Not authorized. Check that the API token exists at ~/.jarvis-forge/api_token."
+        case .unauthorized(let message):
+            return message
         case .rateLimited:
             return "Too many requests. Slow down."
         case .httpError(let code, let detail):

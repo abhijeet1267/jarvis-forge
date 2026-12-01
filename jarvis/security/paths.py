@@ -129,11 +129,31 @@ def iter_string_values(value: Any) -> list[str]:
 
 
 def resolve_path(value: str) -> Optional[str]:
-    """Expand and resolve a user-supplied path. Returns None if unusable."""
+    """Expand and resolve a value to an absolute path. Returns None if unusable.
+
+    A relative value is anchored to the user's home, never to the process's
+    current directory. ``Path.resolve()`` already applies the CWD, so the
+    process's working directory silently decided what a bare name meant: a
+    backend launched from ``/Applications/Vantage.app/Contents/Resources`` made
+    ``protection_reason("calculator")`` resolve to a path *inside*
+    ``/Applications`` and refuse it, while the same code launched from home
+    allowed it. The verdict was a property of where the process started, which
+    is not something the guard may depend on.
+
+    Home is also the anchor the file tools already use (``files.py``), so the
+    guard now judges the same path the tool would act on rather than a
+    different one. A bare name like ``calculator`` therefore resolves to a
+    non-existent file under the home directory and is not protected -- which is
+    correct: it is an application name for ``open_application``, not a path.
+    """
     if not value or not isinstance(value, str):
         return None
+    expanded = os.path.expanduser(value)
     try:
-        return str(Path(os.path.expanduser(value)).resolve())
+        target = Path(expanded)
+        if not target.is_absolute():
+            target = Path.home() / target
+        return str(target.resolve())
     except (OSError, RuntimeError):
         return None
 

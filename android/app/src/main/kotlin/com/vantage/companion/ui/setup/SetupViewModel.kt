@@ -7,11 +7,13 @@ import androidx.lifecycle.viewModelScope
 import com.vantage.companion.data.api.ApiException
 import com.vantage.companion.data.api.VantageApiClient
 import com.vantage.companion.data.local.SessionStore
+import com.vantage.companion.data.local.DeviceIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.vantage.companion.data.api.PinnedCertificateTrustManager
 import com.vantage.companion.data.api.PinnedCertificateTrustManager.MismatchException
 import java.util.UUID
 
@@ -43,12 +45,24 @@ sealed interface SetupUiState {
 class SetupViewModel(
     private val api: VantageApiClient,
     private val store: SessionStore,
+    /** Used only to derive a stable device id; never held beyond that. */
+    private val appContext: android.content.Context? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<SetupUiState>(SetupUiState.Idle)
     val state: StateFlow<SetupUiState> = _state.asStateFlow()
 
-    private val _host = MutableStateFlow("")
+    // Prefill the address from the last pairing, the same way the fingerprint
+    // already is. The stored value is "https://host:port"; the field takes the
+    // bare host:port, so the scheme is stripped on the way in.
+    //
+    // Measured 2026-11-29: re-pairing after a gateway restart meant retyping the
+    // address every time, and typing three fields through the IME usually
+    // outlasted the 2-minute pairing code. A field the app already knows should
+    // not have to be re-entered from a phone keyboard.
+    private val _host = MutableStateFlow(
+        store.backendUrl.value.removePrefix("https://").removePrefix("http://")
+    )
     val host: StateFlow<String> = _host.asStateFlow()
 
     private val _fingerprint = MutableStateFlow(store.certFingerprint() ?: "")
@@ -101,6 +115,20 @@ class SetupViewModel(
             )
             return
         }
+        // Validate before storing. Measured 2026-11-28: this check did not
+        // exist, so a mistyped value went straight to disk and every later
+        // launch died in the trust manager's constructor — the app could not
+        // start to show this screen again. A wrong fingerprint is refused here,
+        // where it can still be corrected.
+        try {
+            PinnedCertificateTrustManager.normalize(fp)
+        } catch (_: IllegalArgumentException) {
+            _state.value = SetupUiState.Error(
+                "That is not a certificate fingerprint. It should be 64 hex " +
+                    "characters (the value shown on your laptop)."
+            )
+            return
+        }
         val pairingCode = _code.value.trim()
         if (pairingCode.isBlank()) {
             _state.value = SetupUiState.Error("Enter the pairing code shown on your laptop")
@@ -124,9 +152,18 @@ class SetupViewModel(
                 // the id has to exist by then. It used to be generated after,
                 // which meant the backend registered the phone and never learned
                 // its name.
+                //
+                // The id is derived from the platform's own stable identifier
+                // rather than minted at random. A random id made every reinstall
+                // a brand new device, so a message the Mac had queued for the
+                // previous identity was stranded -- measured: one emulator
+                // produced three different ids across three pairings. The id is
+                // a routing label, not a credential; the session token is still
+                // what proves who is calling.
                 if (store.deviceId.value.isBlank()) {
-                    val deviceId = "phone_${UUID.randomUUID().toString().take(8)}"
-                    val deviceName = Build.MODEL ?: "Android"
+                    val stable = appContext?.let { DeviceIdentity.stableId(it) }
+                    val deviceId = stable ?: "phone_${UUID.randomUUID().toString().take(8)}"
+                    val deviceName = DeviceIdentity.defaultName()
                     store.saveDeviceIdentity(deviceId, deviceName)
                 }
 
@@ -171,6 +208,14 @@ class SetupViewModel(
             } catch (e: ApiException.TokenRevoked) {
                 _state.value = SetupUiState.Error("The pairing code was invalid, expired, or already used. Ask for a fresh one.")
                 store.signOut()
+            } catch (e: ApiException.Forbidden) {
+                // A 403 while pairing is the gateway refusing the code ("Invalid
+                // or expired pairing code"); on any other route it is a surface
+                // refusal. Either way the session is not dead, so this no longer
+                // clears the credential -- but during pairing there is nothing
+                // stored yet, so signOut() is harmless and keeps the form clean.
+                _state.value = SetupUiState.Error(e.reason)
+                store.signOut()
             } catch (e: ApiException.Transport) {
                 _state.value = SetupUiState.Error(
                     "Could not reach the laptop's gateway. Check that both devices are on the same " +
@@ -190,9 +235,10 @@ class SetupViewModel(
     class Factory(
         private val api: VantageApiClient,
         private val store: SessionStore,
+        private val appContext: android.content.Context? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            SetupViewModel(api, store) as T
+            SetupViewModel(api, store, appContext) as T
     }
 }

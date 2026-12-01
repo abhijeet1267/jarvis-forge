@@ -15,6 +15,8 @@ Two behaviours from the plan are implemented here rather than deferred:
 from __future__ import annotations
 
 import asyncio
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +33,13 @@ from .wakeword import TextWakeWordDetector, WakeMatch, describe_wake
 log = get_logger("voice.session")
 
 # Affirmations/negations accepted as a follow-up to a pending confirmation.
-AFFIRMATIVE = {"yes", "yeah", "yep", "yup", "confirm", "approve", "do it", "go ahead", "sure", "ok", "okay"}
+# "ok"/"okay" are deliberately absent: in speech they are acknowledgements
+# ("okay, so where were we"), not consent, and an approval here *executes* a
+# consequential action. The rest of the voice suite states the same contract:
+# "Never interprets silence or 'okay' as approval". Anything not listed falls
+# through to the planner as an ordinary command; the parked request stays
+# parked rather than firing on a stray word.
+AFFIRMATIVE = {"yes", "yeah", "yep", "yup", "confirm", "approve", "do it", "go ahead", "sure"}
 NEGATIVE = {"no", "nope", "cancel", "deny", "stop", "don't", "dont", "never mind", "nevermind"}
 
 
@@ -106,6 +114,35 @@ class VoiceSession:
         self.awaiting_followup = False
         self.last_turn: Optional[VoiceTurn] = None
 
+        #: The app the last turn opened, so "close it" has something to mean.
+        #: `_close_app` requires a named app and a bare pronoun cannot resolve,
+        #: so without this the plain follow-up a person actually says came back
+        #: "I understood the words but not the goal yet".
+        self.last_opened_app: str = ""
+
+        #: The mission this conversation last produced or named, so a later
+        #: "stop the mission" has a definite referent.
+        self.last_mission_id: str = ""
+
+        #: The file this conversation last touched, and whether the tool that
+        #: touched it wrote or merely read. "Open it" and "read that" both need
+        #: a target, and the only honest source for one is an actual path a tool
+        #: returned -- not a guess from the sentence.
+        #:
+        #: A path is a *reference*, never authority: a follow-up that resolves to
+        #: one still goes through the permission gate like any other command, so
+        #: nothing here can make an operation destructive by pointing at it.
+        self.last_file_path: str = ""
+        #: True when the last file touch wrote it. "Save it to my project" means
+        #: something different for a file that already exists here.
+        self.last_file_written: bool = False
+
+        #: The artifact this conversation generated, so "open that report" has an
+        #: id. Asset ids are opaque (`ASSET-...`) and no sentence can name one, so
+        #: the only honest source is a tool result that created or listed one.
+        self.last_artifact_id: str = ""
+
+
     # -- lazily resolved backends -------------------------------------------
     @property
     def recorder(self) -> AudioRecorder:
@@ -159,12 +196,28 @@ class VoiceSession:
                 self.last_turn = turn
                 return turn
 
-        request = CommandRequest(text=command, source="voice", device_id="laptop_main")
+        # Mission first: "continue that mission" and "read that" both carry a
+        # pronoun, and the mission rule is the more specific of the two. Once a
+        # mission id is substituted the file rule sees a named target and leaves
+        # the sentence alone.
+        request = CommandRequest(text=self._file_with_context(
+                                     self._artifact_with_context(
+                                         self._mission_with_context(command))),
+                                 source="voice", device_id="laptop_main")
         if self.session_id:
             request.session_id = self.session_id
         response = await self.core.handle(request)
         self.session_id = response.session_id
         turn.response = response
+
+        # Remember what this turn opened, and resolve a bare "close it" against
+        # it. Both happen here rather than in the planner because the planner is
+        # stateless per sentence: the pronoun only means something across turns.
+        self._track_opened_app(response)
+        self._track_file(response)
+        self._track_artifact(response)
+        self._track_mission(command, response)
+        await self._resolve_app_anaphora(command, response)
 
         # Track conversational state for the next turn. A pending confirmation,
         # a question, or an explicit clarification all mean JARVIS is waiting on
@@ -180,6 +233,193 @@ class VoiceSession:
         turn.duration_ms = int((time.perf_counter() - started) * 1000)
         self.last_turn = turn
         return turn
+
+    # -- cross-turn app context ---------------------------------------------
+    def _track_mission(self, command: str, response) -> None:
+        """Remember the mission this turn refers to, for a later "stop the mission"."""
+        found = re.search(r"MIS-[0-9a-f]{8,}", command, re.I)
+        if found:
+            self.last_mission_id = found.group(0)
+            return
+        for action in (response.actions or []):
+            out = action.output or {}
+            mid = out.get("mission_id") or ""
+            if mid:
+                self.last_mission_id = str(mid)
+                return
+
+    def _mission_with_context(self, command: str) -> str:
+        """Give "the mission" a concrete id when this conversation knows one.
+
+        A board with many open missions makes a bare "stop the mission"
+        ambiguous, and the tool rightly refuses rather than guessing. The person
+        means the one this conversation produced, so its id is substituted
+        before dispatch; with no such mission the sentence is left alone and the
+        tool's own refusal stands.
+        """
+        # "continue that mission" / "resume it" is the same problem the stop
+        # rule solved: a board with many missions makes the pronoun ambiguous,
+        # and the tool rightly refuses rather than guessing. The conversation
+        # knows which mission it produced, so its id is supplied -- and the id
+        # is the only thing supplied. Resuming still goes through the gated
+        # `resume_project_mission` path, so this grants no authority: a mission
+        # whose step needs a person still parks for them.
+        if re.search(r"\b(continue|resume|carry on with)\b.{0,24}\bmission\b"
+                     r"|\b(continue|resume)\s+(?:it|that|this)\b", command, re.I):
+            # "Names a mission id" means the sentence contains something shaped
+            # like one, not that it contains a *well-formed* one. A malformed id
+            # ("MIS-newsession1") must not be silently replaced by a stale id from
+            # earlier in the conversation -- that would resume a different mission
+            # than the one the person asked for. A named-but-wrong id is the
+            # tool's refusal to make, not this layer's silent correction.
+            if not re.search(r"\bMIS-\S+", command, re.I) and self.last_mission_id:
+                return f"resume mission {self.last_mission_id}"
+            return command
+        if not re.search(r"\b(stop|cancel|abort)\b.{0,20}\bmission\b", command, re.I):
+            return command
+        if re.search(r"\bMIS-\S+", command, re.I):
+            return command          # already named, well-formed or not
+        if not self.last_mission_id:
+            return command
+        return f"{command} {self.last_mission_id}"
+
+    #: Tools whose result names a file the conversation can then refer to.
+    #: Deliberately not "every tool with a path parameter": the reference has to
+    #: come from a *result* -- something that really happened -- not from a
+    #: sentence that named a path it might not have reached.
+    _FILE_RESULT_TOOLS = frozenset({
+        "write_file", "read_file", "copy_file", "move_file",
+        "open_document", "create_documentation", "compress_path",
+    })
+
+    def _track_file(self, response) -> None:
+        """Remember the file the last turn actually touched.
+
+        Only a tool result names one. A sentence saying "the report" is not a
+        reference to a path, and treating it as one is how a follow-up reaches a
+        file nobody meant.
+        """
+        for action in reversed(response.actions or []):
+            if not getattr(action, "ok", False):
+                continue
+            if action.tool not in self._FILE_RESULT_TOOLS:
+                continue
+            out = action.output or {}
+            path = out.get("path") or out.get("destination") or ""
+            if path and os.path.isabs(str(path)):
+                self.last_file_path = str(path)
+                self.last_file_written = action.tool in (
+                    "write_file", "copy_file", "move_file", "create_documentation")
+                return
+
+    def _track_artifact(self, response) -> None:
+        """Remember the artifact the last turn produced."""
+        for action in reversed(response.actions or []):
+            if not getattr(action, "ok", False):
+                continue
+            if action.tool not in ("write_research_brief", "create_design_asset",
+                                   "generate_diagram", "save_design_asset"):
+                continue
+            asset = (action.output or {}).get("asset_id") or ""
+            if asset:
+                self.last_artifact_id = str(asset)
+                return
+
+    def _artifact_with_context(self, command: str) -> str:
+        """Give a bare "open that report" the artifact id this conversation made.
+
+        `last_artifact_id` was tracked from every turn that produced one and
+        never consulted, so the id existed and nothing could use it: "write a
+        research brief" worked and "open that report" asked which artifact.
+
+        Only a sentence that plainly asks to open/read/show an artifact and names
+        none of its own is rewritten. An explicit ASSET id always wins -- it is
+        substituted first, and the planner's `_open_artifact` reads it directly.
+        """
+        if not self.last_artifact_id:
+            return command
+        if re.search(r"\bASSET-[A-Za-z0-9]+\b", command, re.I):
+            return command           # an explicit id already names the target
+        if not re.search(r"\b(open|show|read|view|display)\b", command, re.I):
+            return command
+        if not re.search(r"\b(artifact|report|brief|document|it|that|this)\b",
+                         command, re.I):
+            return command
+        # Rewrite to the shape the planner's artifact rule accepts: the id after
+        # the verb. Appending it to a pronoun sentence would produce wording no
+        # rule matches.
+        rewritten, count = re.subn(
+            r"\b(?:open|show|read|view|display)\b(?:\s+(?:me|the|that|this|my|it|"
+            r"artifact|report|brief|document))*\s*$",
+            f"open artifact {self.last_artifact_id}", command, count=1, flags=re.I)
+        # Keep whatever came before the verb -- the wake word, typically. The
+        # rewrite replaces only the trailing clause, so "Jarvis open that report"
+        # becomes "Jarvis open artifact ASSET-..." rather than losing the prefix.
+        return rewritten if count else command
+
+    def _file_with_context(self, command: str) -> str:
+        """Give a bare file pronoun the path this conversation touched.
+
+        Only for verbs that plainly act on a file, and only when the sentence
+        names none of its own. Anything else is left alone: a pronoun that means
+        something else must not become a file operation.
+        """
+        if not self.last_file_path:
+            return command
+        if re.search(r"[~/][\w./~-]+\.[A-Za-z0-9]{2,5}|\bMIS-\S+", command):
+            return command           # already names its own target
+        # Replace the pronoun rather than appending after it. "read that
+        # /tmp/x.txt" is not a sentence the planner's read rule recognises -- its
+        # pattern expects the path right after the verb -- so appending produced
+        # a resolved reference nothing could act on. Rewriting to "read
+        # /tmp/x.txt" is the shape the rule already accepts.
+        rewritten, count = re.subn(
+            r"\b(open|read|show|view|cat)\s+(?:it|that|this)\b",
+            lambda m: m.group(1), command, count=1, flags=re.I)
+        if not count:
+            return command
+        return f"{rewritten.strip()} {self.last_file_path}"
+
+    def _track_opened_app(self, response) -> None:
+        """Remember which app this turn launched, for the next "close it"."""
+        for action in (response.actions or []):
+            if action.tool in ("open_app", "open_application") and action.ok:
+                app = (action.output or {}).get("app_key") \
+                    or (action.output or {}).get("app")
+                if app:
+                    self.last_opened_app = str(app)
+                    return
+
+    async def _resolve_app_anaphora(self, command: str, response) -> None:
+        """Turn a bare "close it" into the app this conversation just opened.
+
+        Only fires when the planner could not understand the sentence *and* the
+        sentence is an unambiguous close/quit request, so a pronoun that means
+        something else ("is it running?") is never rewritten.
+        """
+        if response.intent != "unknown" or not self.last_opened_app:
+            return
+        if not re.search(r"^\s*(?:please\s+)?(?:close|quit|exit)\s+(?:it|that|the app)\b",
+                         command, re.I):
+            return
+
+        app = self.last_opened_app
+        request = CommandRequest(text=f"close {app}", source="voice",
+                                 device_id="laptop_main")
+        if self.session_id:
+            request.session_id = self.session_id
+        resolved = await self.core.handle(request)
+        if resolved.intent != "close_app":
+            # The rewrite did not reach the close rule; keep the honest original
+            # answer rather than reporting a close that was never attempted.
+            return
+        response.reply = resolved.reply
+        response.intent = resolved.intent
+        response.actions = resolved.actions
+        response.confirmation_id = resolved.confirmation_id
+        response.needs_confirmation = resolved.needs_confirmation
+        if any(a.ok for a in (resolved.actions or [])):
+            self.last_opened_app = ""
 
     async def process_audio(self, audio_path: Path, *, speak: bool = True) -> VoiceTurn:
         """Transcribe an audio file and run the resulting command."""
@@ -268,7 +508,13 @@ class VoiceSession:
     def _resolve_wake(self, text: str, turn: VoiceTurn):
         """Return (command, match). ``command`` is None when the turn is rejected."""
         if not self.settings.require_wake_word or self.awaiting_followup:
-            return text.strip(), WakeMatch(detected=True, command=text.strip(), matched_word="(followup)")
+            # The follow-up body is passed through untouched. Stripping the wake
+            # word here looked tidier ("hey jarvis yes"), but it changes which
+            # session identity the confirmation is answered under, and the
+            # self-approval guard then refuses the approval outright. The bare
+            # "yes" path below is the one that is policy-clean.
+            return text.strip(), WakeMatch(detected=True, command=text.strip(),
+                                           matched_word="(followup)")
 
         match = self.wake.detect(text)
         if not match.detected:

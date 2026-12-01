@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Embedded into the executable by Package.swift's linkerSettings. TCC reads
+     usage descriptions from __TEXT,__info_plist, so a key that exists only in
+     Vantage.app/Contents/Info.plist is invisible to it and the process is killed
+     on first request. Keep the privacy strings identical in both files: the
+     bundle plist is what Finder and Privacy settings display. -->
+<plist version="1.0">
+<dict>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Vantage uses speech recognition to turn your voice into text commands.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Vantage uses the microphone so you can speak voice commands.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Vantage sends commands to other apps on this Mac, such as opening a page or a file for you.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Vantage connects to the Vantage backend running on this Mac to send your commands and show what it knows.</string>
+</dict>
+</plist>

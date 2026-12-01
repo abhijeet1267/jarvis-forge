@@ -103,17 +103,32 @@ async def _speak_remember(core: JarvisCore, fact: str) -> Dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_one_spoken_remember_writes_two_memory_rows(core: JarvisCore) -> None:
-    """The premise of the defect: the fact is stored twice on one command."""
-    stored = await _speak_remember(core, _fact("DUP-"))
-    echo = next(r for r in stored["all"].values() if r["id"] != stored["target"]["id"])
+async def test_one_spoken_remember_writes_one_memory_row(core: JarvisCore) -> None:
+    """The fact is stored once. This test used to assert the opposite.
 
-    assert len(stored["all"]) == 2
-    assert {r["scope"] for r in stored["all"].values()} == {"long_term", "session"}
-    assert echo["source"] == "orchestrator"
-    # The echo quotes the user's wording *and* the tool's confirmation, so the
-    # secret appears twice inside one surviving row.
-    assert echo["content"].count(stored["token"]) == 2
+    It was written to document the defect's premise -- that one command wrote
+    the fact *and* an orchestrator echo -- so the rest of this module could
+    prove that forgetting one row left the other retrievable. That premise is
+    now gone: `_remember_outcome` no longer echoes a memory tool's own success,
+    because storing every action's outcome as a memory flooded retrieval with
+    restatements of things already stored (measured: a single "remember"
+    produced two rows, so every later recall returned the same content twice).
+
+    The fix removes the defect at its source rather than compensating for it
+    downstream, so the property this module protects -- a forget must leave
+    nothing retrievable -- now holds by construction. It is still asserted,
+    below, because the guard is what matters and not the mechanism that used
+    to make it necessary.
+    """
+    stored = await _speak_remember(core, _fact("DUP-"))
+
+    assert len(stored["all"]) == 1, (
+        "one command must write one row; a second row means the outcome echo "
+        f"came back: {[r['content'][:60] for r in stored['all'].values()]}")
+    row = next(iter(stored["all"].values()))
+    assert row["id"] == stored["target"]["id"]
+    assert row["scope"] == "long_term"
+    assert row["source"] != "orchestrator"
 
 
 # ---------------------------------------------------------------------------
@@ -127,14 +142,24 @@ async def test_headline_remember_forget_search_triple(core: JarvisCore) -> None:
 
     Before the fix the tool answered ``"Forgotten: my old car plate is
     MH12XY9345"`` with ``verification=SUCCESS`` and ``output={"memory_id": ...}``
-    while ``search_memory`` still returned the sentence from the surviving echo.
+    while ``search_memory`` still returned the sentence from a surviving copy.
+
+    The copy is created explicitly here. The orchestrator used to write an
+    "echo" of every memory command's outcome, and that echo is what survived a
+    forget -- but it no longer does, because storing each action's outcome as a
+    memory flooded retrieval with restatements of things already stored. The
+    property this test guards is unchanged and still worth guarding: a *legacy
+    profile* can hold a second copy of a sentence, and forgetting one of them
+    must not be reported as forgetting the fact.
     """
     fact = "my old car plate is MH12XY9345"
     assert _everywhere_holding("MH12XY9345") == {}, "canary must be unused elsewhere"
     stored = await _speak_remember(core, fact)
-    echo_row = next(
-        r for r in _rows_holding("MH12XY9345", "memories") if r["id"] != stored["target"]["id"]
-    )
+    # Stand in for the legacy echo: the same sentence, stored again, exactly as
+    # a pre-v28 profile would carry it.
+    legacy_copy = MemoryStore().remember(
+        f"User asked: remember that {fact}. Result: remembered.",
+        scope=MemoryScope.SESSION, source="orchestrator")
 
     result = await forget_memory(ToolContext(), memory_id=stored["target"]["id"])
 
@@ -152,7 +177,7 @@ async def test_headline_remember_forget_search_triple(core: JarvisCore) -> None:
     )
     assert result.output["complete"] is False
     assert not result.message.startswith("Forgotten: my old car plate"), result.message
-    assert [c["id"] for c in result.output["remaining_copies"]] == [echo_row["id"]]
+    assert [c["id"] for c in result.output["remaining_copies"]] == [legacy_copy.id]
 
 
 @pytest.mark.asyncio
@@ -162,6 +187,12 @@ async def test_search_listing_and_export_still_answer_after_a_partial_forget(
     """Nothing user-facing may imply the fact is gone while it is still served."""
     stored = await _speak_remember(core, _fact("SURF-"))
     token = stored["token"]
+    # A second copy, as a legacy profile would carry from the old echo. Without
+    # one, the first forget would be complete and the "partially forgotten"
+    # state this test is about would not exist.
+    MemoryStore().remember(
+        f"User asked: remember that {stored['fact']}. Result: remembered.",
+        scope=MemoryScope.SESSION, source="orchestrator")
     await forget_memory(ToolContext(), memory_id=stored["target"]["id"])
 
     found = await search_memory(ToolContext(), query=token)
@@ -179,7 +210,13 @@ async def test_search_listing_and_export_still_answer_after_a_partial_forget(
     assert report.output["remaining_copies"] == []
     assert report.output["complete"] is True
     assert report.verified is True
-    assert report.output["retained"]["messages"] >= 2
+    # The transcript copy is disclosed. This used to demand >= 2, because the
+    # orchestrator wrote an echo of its own outcome and that produced a second
+    # matching row. The echo is gone (it flooded retrieval with restatements of
+    # what was already stored), so one row remains -- the user's own turn. What
+    # the assertion is for is that retained surfaces are *reported*, which the
+    # next line checks without pinning a count that depended on the echo.
+    assert report.output["retained"]["messages"] >= 1
     assert report.output["audit_trail_retained"] is True
 
 
@@ -470,12 +507,18 @@ async def test_http_forget_route_also_has_to_stop_claiming_completeness(
 ) -> None:
     stored = await _speak_remember(core, _fact("HTTP-"))
     token = stored["token"]
+    # The second copy a legacy profile carries. See the headline triple: the
+    # orchestrator no longer writes this echo, but a profile that predates the
+    # change still holds one, and the route's honesty must not depend on it.
+    MemoryStore().remember(
+        f"User asked: remember that {stored['fact']}. Result: remembered.",
+        scope=MemoryScope.SESSION, source="orchestrator")
 
     response = api_client.post(f"/memory/{stored['target']['id']}/forget")
     assert response.status_code == 200
     body = response.json()
     assert body["deleted"] is True
-    assert _rows_holding(token, "memories"), "precondition: the echo still carries the fact"
+    assert _rows_holding(token, "memories"), "precondition: a copy still carries the fact"
     assert body.get("complete") is False, "the route answers 'deleted: true' and stops there"
 
 

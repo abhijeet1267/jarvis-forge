@@ -107,6 +107,15 @@ def stub(monkeypatch):
 
     Matches the style of `tests/test_desktop_native.py`: a call log plus a
     factory that installs one method returning a canned result.
+
+    The two read-only calls a guarded tool makes *around* the action are stubbed
+    as well -- `windows()` (what is frontmost, and which windows exist) and
+    `focus_application()`. Without that these tests reached the real binary and
+    depended on the machine's own state: measured 2026-11-29, `desktop_shortcut`
+    read `frontmost_application: loginwindow` from the live executor while the
+    screen was locked, refused to press, and the test failed for a reason that
+    had nothing to do with the guard it exists to check. A test about which
+    arguments reach the executor must not require an unlocked desktop.
     """
     calls: list = []
 
@@ -116,6 +125,13 @@ def stub(monkeypatch):
             return dict(result)
         return _stub
 
+    from jarvis.desktop import executor as _ex
+    monkeypatch.setattr(_ex, "windows",
+                        lambda application="", **kw: {"windows": [],
+                                                      "frontmost_application": ""})
+    monkeypatch.setattr(_ex, "focus_application",
+                        lambda application="", window="", **kw: {"status": "verified",
+                                                                "reason": ""})
     return calls, make, monkeypatch
 
 
@@ -474,15 +490,33 @@ SWIFT_GUARDED_BY_DESIGN = {
     "move",          # relocates the pointer; there is no window to be stale.
     "type",          # guarded by `expect_app` (focus identity), not by window id.
     "key",           # same.
+    "set_element_value",  # writes AXValue into a named element; guarded by a
+                     # required application= (no frontmost fallback), a text-role
+                     # allow-list, and an AXIsAttributeSettable check, and it
+                     # verifies by reading the value back. It posts no events and
+                     # needs no focus, so a --expect-* window guard is not the
+                     # right check; the target is identified by AX, not a point.
     "focus",         # activates by application name and reports the frontmost
                      # application it observed; there is no post-action target.
     "release_all",   # recovery: posts button/modifier ups at the current pointer.
+    "resize_window", # sets AXSize on ONE named window and reads the geometry back.
+                     # It needs an explicit application= and refuses when the app
+                     # has more than one window and no window= names which, so
+                     # there is no stale-point problem: the target is the AX
+                     # window itself, never a coordinate. It posts no events, so
+                     # it cannot land in another application the way a click can.
+    "minimize_window",  # same targeting rule as resize_window, and it reads the
+                     # AXMinimized flag back before reporting.
+    "close_application",  # acts on a whole application by name, not on a window,
+                     # so a window-target guard does not apply. It is
+                     # confirmation-gated and waits to observe the exit rather
+                     # than reporting the terminate request as the outcome.
 }
 
 #: Operations that do not act on the person's session at all.
 SWIFT_READ_ONLY = {
     "permissions", "self_check", "capabilities", "identity", "windows",
-    "inspect", "read_element", "verify_change",
+    "inspect", "read_element", "verify_change", "read_element_in_window",
     # Shows macOS's own permission dialog. It grants nothing and posts nothing;
     # the person still has to flip the switch.
     "request_access",

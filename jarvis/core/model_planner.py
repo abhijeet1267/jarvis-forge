@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..logging_setup import get_logger
 from ..registry.tools import ToolRegistry
-from .domain import narrow_domain
+from .domain import detect_domains, narrow_domain
 from .models import Plan, PlannedAction, RiskLevel
 
 log = get_logger("core.model_planner")
@@ -58,6 +58,45 @@ log = get_logger("core.model_planner")
 #: is not a thing a language model should be allowed to originate. The rule
 #: planner still reaches those tiers on the phrasings it knows.
 PROPOSABLE_RISKS = (RiskLevel.READ, RiskLevel.LOW, RiskLevel.EXTERNAL)
+
+
+#: The parameter types a tool may declare, mapped to the check that accepts them.
+#:
+#: Deliberately small: these are the words the registry's own declarations use
+#: (`"string"`, `"list"`, ...), and a type outside this map is *not* a problem --
+#: an unknown declaration word means this check has no opinion, which is the
+#: honest answer for a vocabulary it was not written against.
+_PARAM_TYPES = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "list": lambda v: isinstance(v, (list, tuple)),
+    "array": lambda v: isinstance(v, (list, tuple)),
+    "object": lambda v: isinstance(v, dict),
+}
+
+
+def _type_problems(tool: str, params: Dict[str, Any],
+                   declared: Dict[str, str]) -> List[str]:
+    """Values whose type does not match the declaration, as readable problems.
+
+    A ``None`` value is left alone: "absent" is the required-parameter check's
+    business, and a caller that explicitly sends null is asking the handler for
+    its default rather than proposing a wrong type.
+    """
+    found: List[str] = []
+    for key, value in params.items():
+        expected = declared.get(key)
+        if expected is None or value is None:
+            continue
+        check = _PARAM_TYPES.get(str(expected).strip().lower())
+        if check is None or check(value):
+            continue
+        found.append(
+            f"parameter {key!r} of {tool!r} was declared a {expected} but was "
+            f"given a {type(value).__name__}")
+    return found
 
 #: How many actions one proposal may contain. A request that needs five steps
 #: is not something a single sentence reliably decomposes into, and a long
@@ -126,12 +165,29 @@ class ModelPlanner:
     # -- public API ---------------------------------------------------------
 
     async def propose(self, text: str, *, complete_json, history=None,
-                      timeout: float = 30.0) -> Plan:
+                      timeout: float = 30.0, escalate=None) -> Plan:
         """Ask the model for a proposal and turn it into a validated plan.
 
         ``complete_json`` is the router's JSON completion call. It is passed in
         rather than reached for, so this module has no dependency on the
         gateway and can be exercised with a stub.
+
+        ``escalate`` is an optional async callable
+        ``escalate(reason: str) -> Optional[complete_json-like callable]``. It
+        is asked for a different completion callable **at most once**, and only
+        after the first answer was unusable *and* the one bounded correction was
+        also unusable. This module does not decide who the stronger model is and
+        never reads provider configuration -- the caller owns that policy,
+        because that is where the privacy rules about sending a sentence to
+        another provider belong. If ``escalate`` is ``None`` or returns
+        ``None``, the failure is reported exactly as before escalation existed.
+
+        An escalated model is given no authority the first one lacked: its
+        answer goes through the same :meth:`_usable` check and the same
+        downstream gates (unknown tool, refused risk tier, parameter
+        validation, permission engine). Escalating around a *denial* is not
+        possible -- a policy refusal is a usable answer, so it never reaches
+        this path.
 
         Returns a ``Plan`` in one of three shapes:
 
@@ -145,12 +201,113 @@ class ModelPlanner:
         planner will not originate all come back as a plan with no actions and
         a reason attached; none of them raise.
         """
-        catalogue = self._catalogue(narrow_domain(text))
+        # A sentence can name two domains ("check my battery and open Safari").
+        # `narrow_domain` returns None for that, which used to mean the full
+        # catalogue; passing the domains it did detect keeps the offer small
+        # without hiding either thing the person asked about.
+        detected = detect_domains(text)
+        catalogue = self._catalogue(narrow_domain(text), detected)
         if not catalogue:
             return self._no_action("I have no tools to plan with yet.", reply_kind="capability_missing")
 
+        prompt = _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue
+
         raw = await complete_json(
-            _SYSTEM + "\n" + self._now_note() + "\nTools:\n" + catalogue,
+            prompt,
+            text,
+            task_type="planning",
+            timeout=timeout,
+        )
+        if raw is None:
+            return await self._escalate_or(
+                text, escalate, "model unavailable", prompt, timeout,
+                fallback=self._no_action(
+                    "I could not reach the model to work out what to do.",
+                    reply_kind="model_unavailable",
+                ),
+            )
+
+        payload, problem = self._usable(raw)
+
+        # ONE bounded correction, then AT MOST ONE escalation, then stop.
+        #
+        # Before the correction, an unusable answer ended the turn: the person
+        # asked for something, the model produced malformed JSON or a proposal
+        # with no usable tool, and Vantage replied "I did not understand"
+        # without ever asking the model to fix it. One retry that states the
+        # specific problem is cheap and usually sufficient.
+        #
+        # Deliberately NOT more than one correction: repeated re-asking burns
+        # latency and tokens, and a model that cannot correct itself once will
+        # not on the fourth attempt.
+        #
+        # The correction never skips the gates: the retry produces a proposal
+        # that goes through the same validation and the same permission engine
+        # as the first, and a policy refusal is never retried (see `_usable`).
+        if problem is not None and self._corrects:
+            log.info("model proposal unusable, asking once for a correction",
+                     extra_fields={"reason": problem})
+            corrected = await complete_json(
+                prompt,
+                text + "\n\nYour previous answer could not be used: " + problem
+                     + "\nReply with ONE JSON object only, using a tool name and "
+                       "parameters from the list above.",
+                task_type="planning",
+                timeout=timeout,
+            )
+            if corrected is None:
+                return await self._escalate_or(
+                    text, escalate, "model unavailable", prompt, timeout,
+                    fallback=self._no_action(
+                        "I could not make a usable plan for that.",
+                        reply_kind="not_understood",
+                    ),
+                )
+            payload, problem = self._usable(corrected)
+            # The correction also failed. Only now is a different model worth
+            # asking: a *malformed* answer is the one failure a stronger model
+            # can plausibly fix. A policy refusal never reaches this branch --
+            # `_usable` treats a declined tier as a usable answer, so declining
+            # is never re-asked and never escalated. That distinction is the
+            # whole safety property: escalation must not be a route around a
+            # denial, and it is not reachable from one.
+            if problem is not None:
+                log.info("model proposal rejected", extra_fields={"reason": problem})
+                return await self._escalate_or(
+                    text, escalate, problem, prompt, timeout,
+                    fallback=self._no_action(problem, reply_kind="not_understood"),
+                )
+
+        if problem is not None:
+            log.info("model proposal rejected", extra_fields={"reason": problem})
+            return self._no_action(problem, reply_kind="not_understood")
+
+        return self._plan_from_payload(text, payload)
+
+    async def _escalate_or(self, text: str, escalate, reason: str, prompt: str,
+                           timeout: float, *, fallback: Plan) -> Plan:
+        """Ask the caller for another model and give its answer ONE attempt.
+
+        Called only from a terminal failure branch, so ``escalate`` is invoked
+        at most once per turn. It receives the concrete reason the turn is
+        failing (never a denial -- a denial is not a failure, see `propose`).
+        If it is absent or returns ``None`` (no stronger model configured, or
+        none reachable), ``fallback`` is returned unchanged -- that is exactly
+        the behaviour before escalation existed.
+
+        The escalated answer is validated by :meth:`_usable` and dispatched by
+        :meth:`_plan_from_payload`, the same code as the first answer, so it
+        gets no authority the first model lacked. There is no second escalated
+        attempt.
+        """
+        if escalate is None:
+            return fallback
+        stronger = await escalate(reason)
+        if stronger is None:
+            return fallback
+        log.info("escalating to another model", extra_fields={"reason": reason})
+        raw = await stronger(
+            prompt,
             text,
             task_type="planning",
             timeout=timeout,
@@ -160,13 +317,15 @@ class ModelPlanner:
                 "I could not reach the model to work out what to do.",
                 reply_kind="model_unavailable",
             )
+        payload, problem = self._usable(raw)
+        if problem is not None:
+            log.info("escalated model also unusable",
+                     extra_fields={"reason": problem})
+            return self._no_action(problem, reply_kind="not_understood")
+        return self._plan_from_payload(text, payload)
 
-        try:
-            payload = self._parse(raw)
-        except ModelProposalError as exc:
-            log.info("model proposal rejected", extra_fields={"reason": str(exc)})
-            return self._no_action(str(exc), reply_kind="not_understood")
-
+    def _plan_from_payload(self, text: str, payload: Dict[str, Any]) -> Plan:
+        """Turn a validated payload into one of the three plan shapes."""
         kind = str(payload.get("kind") or "").strip().lower()
 
         if kind == "answer":
@@ -232,6 +391,19 @@ class ModelPlanner:
         params = {str(k): v for k, v in params.items()}
 
         problems = self.tools.validate_params(tool, params)
+        # `validate_params` checks that required names are present and that no
+        # unknown names are sent, but not that a value has the declared *type*.
+        # Measured: `schedule_task` declares `schedule` as a string, and
+        # `{"schedule": ["a","b"], "name": {"x":1}, ...}` validated clean. A
+        # wrong-typed value reaches the handler, which either crashes or coerces
+        # it into something nobody asked for -- so the model path checks types
+        # itself, from the same `spec.parameters` declaration the prompt was
+        # built from.
+        #
+        # Kept here rather than in the registry for the same reason the
+        # undeclared-key check above is: the rule planner's extractions are
+        # trusted and tightening the shared check would change its behaviour.
+        problems.extend(_type_problems(tool, params, spec.parameters))
         # `validate_params` only rejects an unexpected parameter when the tool
         # declares *some* parameters -- a tool with an empty declaration accepts
         # anything, which is the right shape for the rule planner (its
@@ -285,6 +457,44 @@ class ModelPlanner:
         plan.direct_reply = reply
         return plan
 
+
+    #: Whether an unusable answer is worth one correction attempt. A subclass or
+    #: a test can turn this off; the default is to try once.
+    _corrects = True
+
+    def _usable(self, raw: Any) -> tuple:
+        """Read the answer and say whether it is a proposal this build can use.
+
+        Returns ``(payload, None)`` when usable, else ``({}, reason)``. Two
+        shapes of unusable answer are treated the same, because to the person
+        they are the same failure:
+
+        * JSON that could not be read at all;
+        * a well-formed object that names no tool this build has, or an
+          unsupported kind.
+
+        A POLICY REFUSAL IS NOT UNUSABLE. If the model proposed a tool at a
+        risk tier this planner will not run, that is the system working, and
+        re-asking would be pushing the model to have another go at something
+        already declined. So that path returns a usable payload and the refusal
+        is applied downstream, untouched.
+        """
+        try:
+            payload = self._parse(raw)
+        except ModelProposalError as exc:
+            return {}, str(exc)
+
+        kind = str(payload.get("kind") or "").strip().lower()
+        if kind == "action":
+            tool = str(payload.get("tool") or "").strip()
+            if not tool:
+                return {}, "the proposal did not name a tool"
+            if self.tools.get(tool) is None:
+                return {}, f"there is no tool called {tool!r} in this build"
+        elif kind not in ("answer", "clarify", "action"):
+            return {}, f"the kind {kind!r} is not one I understand"
+        return payload, None
+
     @staticmethod
     def _parse(raw: Any) -> Dict[str, Any]:
         """Read the model's answer as a JSON object, or explain why it is not one."""
@@ -330,7 +540,7 @@ class ModelPlanner:
             f"({now.strftime('%A')}, {now.strftime('%Z')})."
         )
 
-    def _catalogue(self, domain: str = "") -> str:
+    def _catalogue(self, domain: str = "", domains: Optional[List[str]] = None) -> str:
         """The tools this planner may propose, with their parameters.
 
         Only the tiers in :data:`PROPOSABLE_RISKS` are listed. Sending the model
@@ -357,12 +567,20 @@ class ModelPlanner:
         that domain's tools. The full catalogue is still the fallback when
         no domain is recognised, because a request with an unrecognised
         vocabulary must not be narrowed away from the tool that fits it.
+
+        ``domains`` handles the case the single-domain rule used to send
+        straight to the full catalogue: a sentence naming **two** domains
+        ("check my battery and open Safari") matched no single domain, so all
+        ~183 proposable tools were listed. The union of the domains it named
+        is a far smaller, still-correct set. Sentences naming no domain keep
+        the full catalogue, because there is nothing to narrow on.
         """
         specs = [spec for spec in self.tools.all()
                  if spec.risk in PROPOSABLE_RISKS]
-        if domain:
+        wanted = set(domains or ([domain] if domain else []))
+        if wanted:
             tagged = [spec for spec in specs
-                      if domain in spec.tags]
+                      if any(d in spec.tags for d in wanted)]
             if tagged:
                 specs = tagged
         lines: List[str] = []

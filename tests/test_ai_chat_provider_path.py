@@ -109,6 +109,47 @@ def test_chat_without_stored_key_fails_safely(client, monkeypatch):
     assert "model" not in calls, "no provider call may happen without a stored key"
 
 
+def test_chat_uses_the_text_and_chat_category_key(client, monkeypatch, tmp_path):
+    """A key saved on the Text & Chat tab must satisfy the /ai/chat/send credential
+    gate.
+
+    The tab stores its key under ``category.text``, not under the provider id, and it
+    configures the chat path (``llm_enabled`` resolves it through ``effective_key`` and
+    the adapter does the same). The send route previously read only the provider's own
+    keychain entry, so a provider configured solely through that tab was reported ready
+    by ``/health`` and 401'd by the one route that actually answers. This pins the two
+    lookups to the same source.
+    """
+    import sys
+    api = sys.modules["jarvis.api.app"]
+    from jarvis.gateway import provider_categories as pc
+    from jarvis.security.providers import KeychainStorage
+
+    settings = api.get_settings()
+    settings.home = tmp_path
+
+    cat_secret = "sk-text-tab-secret-1234567890"
+    pc.set_category("text", provider="openai", model="gpt-4o-mini",
+                    base_url="https://api.openai.com/v1", home=tmp_path)
+    KeychainStorage.store(pc.key_ref_for("text"), cat_secret)
+    # The provider's own keychain slot is empty -- the category is the only source.
+    assert KeychainStorage.retrieve("openai") is None
+
+    settings.ai_provider = "openai"
+    settings.llm_model = "gpt-4o-mini"
+
+    fake, calls = _fake_provider("openai", "gpt-4o-mini", ok=True, text="answered")
+    monkeypatch.setattr(api, "select_provider", lambda s: fake(s))
+
+    resp = client.post("/ai/chat/send", json={"text": "hi"},
+                       headers={"X-JARVIS-Token": TEST_TOKEN, "Host": "127.0.0.1"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ok"] is True
+    assert calls["settings"].llm_api_key == cat_secret, \
+        "the Text & Chat category key did not reach the adapter"
+    assert cat_secret not in resp.text
+
+
 def test_chat_uses_the_stored_key_not_config(client, monkeypatch):
     """The key used for the call is the one from the keychain backend, passed to
     the adapter -- and it never appears in the response."""

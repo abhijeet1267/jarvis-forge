@@ -10,7 +10,19 @@ A shadow answers it by walking the plan step by step and, for each step:
   policy: the same engine, the same action shape, the same session prefix);
 * for a file effect, reading the target's current identity and computing what
   the file would contain afterwards -- held in memory, never written;
-* for an effect that cannot be simulated, saying so instead of pretending.
+* for a desktop or device effect, reporting what is statically knowable -- the
+  application / window / device the plan names, the tool's registry presence and
+  risk tier, the gate's answer, any declared verification method and whether the
+  operation is one this build considers reversible -- while saying plainly that
+  the effect itself was not observed;
+* for an effect about which none of that is known, saying so instead of
+  pretending.
+
+The verdict ladder, weakest to strongest claim: ``statically_validated`` (the
+step was checked against local data, not run), ``predicted`` / ``would_run``
+(the effect was computed in memory), and ``would_be_refused`` /
+``would_need_approval`` (the gate said no). ``not_simulated`` means nothing
+could be checked at all. "Checked" is never reported as "previewed".
 
 Three things this deliberately does not do:
 
@@ -51,6 +63,44 @@ _SIMULATED = frozenset({"write_file", "copy_file", "move_file", "delete_file"})
 #: prediction.
 _READS = frozenset({"read_file"})
 
+#: Tools with an effect this shadow cannot compute but can *check*: the desktop
+#: actuator family and the device/phone family. Each is reported as
+#: ``statically_validated`` -- registry presence, risk tier, the gate's answer,
+#: the named target -- never as a preview. The registry's tags are read at the
+#: moment of the check, and the ``desktop_`` name prefix covers the native
+#: family; these tuples are the fallback for tools registered before the tag
+#: convention settled (the three legacy ``*_desktop*`` names), and for callers
+#: with no registry at all.
+_DESKTOP_TOOLS = frozenset({
+    "click_desktop", "type_desktop_text", "get_desktop_control_state",
+})
+_DEVICE_TOOLS = frozenset({
+    "send_to_device", "get_transfer_status", "cancel_transfer",
+    "register_phone", "approve_pairing", "remove_phone",
+    "list_devices", "get_device_status", "get_device_capabilities",
+    "ping_device",
+})
+#: Registry tags that make a tool a desktop or device operation even if it is
+#: not named above. Membership here is what decides which family a step is
+#: sorted into, so a newly registered desktop tool gets the check without an
+#: edit to this module.
+_DESKTOP_TAGS = frozenset({"desktop"})
+_DEVICE_TAGS = frozenset({"phone", "watch", "car", "home", "robotics"})
+
+#: Operations this build considers reversible -- only window *geometry*, and
+#: only where the registry itself says so. ``desktop_resize_window`` declares
+#: ``reversible=True``; a resize is undone by resizing back. Everything else is
+#: UNKNOWN: a click, a keystroke or a phone transfer does not declare a way
+#: back, and a shadow that guessed would be inventing an undo that does not
+#: exist. Focusing or minimising a window moves no geometry, so it is not here.
+_REVERSIBLE_WINDOW_TOOLS = frozenset({"desktop_resize_window"})
+
+#: The parameter names a plan uses to name its target, most specific first. The
+#: report keeps whichever the plan actually set, unchanged, so the person sees
+#: their own words rather than a normalised guess.
+_TARGET_KEYS = ("application", "window", "app", "target_device", "device",
+                "path", "url")
+
 
 def _path_key(value: str) -> str:
     """One spelling of a path, so two steps naming the same file compare equal."""
@@ -60,11 +110,21 @@ def _path_key(value: str) -> str:
 class ShadowMission:
     """Predict what a plan would do, without doing any of it."""
 
-    def __init__(self, guard=None) -> None:
+    def __init__(self, guard=None, registry=None,
+                 verification_methods: Optional[Dict[str, str]] = None) -> None:
         #: The files' own protector, so a shadow refuses a path the tools would
         #: refuse -- a preview that says "this would succeed" for a target the
         #: executor then rejects is worse than no preview.
         self._world = ParallelWorld(guard=guard)
+        #: The real tool registry, read for *facts* only: whether a tool exists
+        #: and what risk tier the gate will see. Duck-typed (anything with
+        #: ``get(name)`` returning a spec carrying ``risk`` and ``tags``), so a
+        #: test can pass a stand-in and this module does not import the executor.
+        self._registry = registry
+        #: tool -> the verification method its own declaration names, if any.
+        #: Supplied as data by the caller; absent means "unknown", which is what
+        #: a tool with no declaration honestly has.
+        self._verification_methods = dict(verification_methods or {})
 
     def run(self, steps: List[Dict[str, Any]], *, gate=None,
             device: str = "laptop_main",
@@ -85,6 +145,7 @@ class ShadowMission:
 
         blocked = [o for o in outcomes if o["verdict"] == "would_be_refused"]
         unsimulated = [o for o in outcomes if o["verdict"] == "not_simulated"]
+        checked = [o for o in outcomes if o["verdict"] == "statically_validated"]
         return {
             "steps": outcomes,
             "summary": {
@@ -94,6 +155,10 @@ class ShadowMission:
                 "would_be_refused": len(blocked),
                 "would_need_approval": sum(
                     1 for o in outcomes if o["verdict"] == "would_need_approval"),
+                # A weaker claim than "previewed": the step was checked against
+                # local data, never run. Counted separately so no sentence can
+                # add the two together.
+                "statically_validated": len(checked),
                 "not_simulated": len(unsimulated),
             },
             # The one sentence a person should read before the detail. A shadow
@@ -102,7 +167,8 @@ class ShadowMission:
             "note": ("Nothing was executed. File effects are computed from the "
                      "contents on disk now, in memory, and are not written. A step "
                      "that reads a file an earlier step wrote sees a prediction, "
-                     "not the filesystem."),
+                     "not the filesystem. A checked step reports only local facts "
+                     "-- its effect was not observed either."),
         }
 
     # -- one step -----------------------------------------------------------
@@ -130,6 +196,9 @@ class ShadowMission:
             return self._reading(entry, params, world)
         if tool in _SIMULATED:
             return self._file_effect(entry, tool, params, world)
+        family = self._family(tool)
+        if family:
+            return self._static_check(entry, tool, params, family)
         return self._unsimulated(entry, tool)
 
     # -- the permission question -------------------------------------------
@@ -256,6 +325,122 @@ class ShadowMission:
                        if origin == "shadowed" else "")))
         return entry
 
+    # -- statically checked effects -----------------------------------------
+    def _family(self, tool: str) -> str:
+        """``"desktop"``, ``"device"`` or ``""`` -- which static check applies.
+
+        The registry is consulted first, because it is the same object the gate
+        reads: a tool carrying the ``desktop`` tag is a desktop operation
+        whether or not this module has heard of it, and a phone/watch/car/home/
+        robotics tool is a device operation. The ``desktop_`` name prefix and
+        the name tuples are the fallback for tools registered before the tag
+        convention and for the zero-registry case, so the classification does
+        not depend on whoever happens to construct the shadow.
+        """
+        spec = self._lookup(tool)
+        tags = frozenset(getattr(spec, "tags", ()) or ())
+        if tags & _DESKTOP_TAGS or tool.startswith("desktop_") or tool in _DESKTOP_TOOLS:
+            return "desktop"
+        if tags & _DEVICE_TAGS or tool in _DEVICE_TOOLS:
+            return "device"
+        return ""
+
+    def _lookup(self, tool: str):
+        """The registry's spec for ``tool``, or None. Never raises.
+
+        The registry is duck-typed and read-only here: ``get`` returns a spec
+        and nothing about it is executed. A registry that misbehaves is treated
+        as "not found" rather than allowed to crash the preview screen.
+        """
+        if self._registry is None:
+            return None
+        try:
+            return self._registry.get(tool)
+        except Exception as exc:  # a shadow must never crash the screen
+            log.info("shadow registry lookup raised",
+                     extra_fields={"tool": tool, "error": str(exc)[:160]})
+            return None
+
+    def _static_check(self, entry: Dict[str, Any], tool: str,
+                      params: Dict[str, Any], family: str) -> Dict[str, Any]:
+        """Report what is knowable about a desktop/device step, without acting.
+
+        Everything here is local data: the parameter the plan set, whether the
+        tool is in the registry and its risk tier, the gate's answer (already
+        asked, and stored on ``entry["permission"]`` by the time this runs),
+        the tool's declared verification method if its declaration names one,
+        and the reversibility the registry declares. The one thing not reported
+        is the effect -- nobody ran the tool, so it was not observed.
+        """
+        spec = self._lookup(tool)
+        target = {k: params[k] for k in _TARGET_KEYS if params.get(k) not in (None, "")}
+        verification = (self._verification_methods.get(tool)
+                        or str(getattr(spec, "verification_method", "") or "")
+                        or "unknown")
+
+        reversible = "UNKNOWN"
+        # Only window geometry, and only where the registry does not contradict
+        # it. Absent a registry there is nothing to contradict the rule, so the
+        # resize stays REVERSIBLE rather than silently becoming unknown.
+        if tool in _REVERSIBLE_WINDOW_TOOLS and \
+                getattr(spec, "reversible", True) is not False:
+            reversible = "REVERSIBLE"
+
+        risk = getattr(spec, "risk", None)
+        risk_name = str(getattr(risk, "name", "") or (risk if isinstance(risk, str) else "")
+                        or "unknown").lower()
+        registry_facts: Dict[str, Any] = {
+            "registered": spec is not None,
+            "risk": risk_name,
+            "requires_confirmation": bool(getattr(spec, "requires_confirmation", False)),
+        }
+        permission = entry.get("permission")
+        if isinstance(permission, dict):
+            gate_answer = {"allowed": bool(permission.get("allowed", True)),
+                           "decision": str(permission.get("decision") or "unknown")}
+        else:
+            # No gate was supplied (a shadow built without one). That is not an
+            # "allowed": nobody asked, and the report must say so.
+            gate_answer = {"allowed": False, "decision": "NOT_ASKED"}
+
+        entry.update(
+            verdict="statically_validated",
+            effect="unobserved",
+            family=family,
+            target=target,
+            registry=registry_facts,
+            gate=gate_answer,
+            verification_method=verification,
+            reversibility=reversible,
+        )
+        entry["detail"] = self._static_detail(tool, family, target, registry_facts,
+                                              gate_answer, verification, reversible)
+        return entry
+
+    @staticmethod
+    def _static_detail(tool: str, family: str, target: Dict[str, Any],
+                       registry_facts: Dict[str, Any], gate_answer: Dict[str, Any],
+                       verification: str, reversible: str) -> str:
+        """The sentence for a checked step. It must say the effect was not seen."""
+        named = (", ".join(f"{k}={v!r}" for k, v in target.items())
+                 or "no application, window or device named")
+        if registry_facts["registered"]:
+            where = (f"{tool} is registered at the {registry_facts['risk']} tier "
+                     f"({'asks first' if registry_facts['requires_confirmation'] else 'no confirmation'})")
+        else:
+            where = f"{tool} is not in the tool registry, so it could not run"
+        if gate_answer["decision"] == "NOT_ASKED":
+            gate_sentence = "no permission gate was asked about it"
+        elif gate_answer["allowed"]:
+            gate_sentence = "the permission gate would allow it"
+        else:
+            gate_sentence = f"the permission gate said {gate_answer['decision']}"
+        return (
+            f"Checked, not run: {where}; targeting {named}; {gate_sentence}. "
+            f"Declared verification: {verification}. Reversibility: {reversible}. "
+            "The effect itself -- what this would change on the "
+            f"{'desktop' if family == 'desktop' else 'device'} -- was not observed.")
+
     # -- everything else ----------------------------------------------------
     def _unsimulated(self, entry: Dict[str, Any], tool: str) -> Dict[str, Any]:
         entry["verdict"] = "not_simulated"
@@ -274,10 +459,13 @@ def _conclusion(outcomes: List[Dict[str, Any]]) -> str:
 
     # A step stopped at the gate is not previewed at all, so it must not be
     # counted among the steps whose effects were simulated -- that would claim a
-    # preview that never happened.
+    # preview that never happened. A statically validated step is likewise NOT
+    # a preview: its effect was never computed, only its local facts checked.
+    # It is counted and named separately so no sentence can add the two.
     refused = sum(1 for o in outcomes if o["verdict"] == "would_be_refused")
     approving = sum(1 for o in outcomes if o["verdict"] == "would_need_approval")
     unknown = sum(1 for o in outcomes if o["verdict"] == "not_simulated")
+    checked = sum(1 for o in outcomes if o["verdict"] == "statically_validated")
     previewed = sum(1 for o in outcomes
                     if o["verdict"] in ("would_run", "predicted"))
 
@@ -287,13 +475,27 @@ def _conclusion(outcomes: List[Dict[str, Any]]) -> str:
     if unknown == total:
         return ("None of these steps can be simulated, so this shadow tells you "
                 "what the permission engine would allow and nothing about effects.")
+    if previewed == 0 and checked == total:
+        return (f"None of these {total} step(s) has a previewed effect. Each was "
+                "checked against local data -- the registry, the gate, the target "
+                "the plan names -- but none was run, so what they would actually "
+                "change is unknown.")
     if previewed == 0:
-        return (f"No step's effect could be previewed: {approving} step(s) need "
-                "your approval first and "
-                f"{unknown} act outside Vantage, so what they would change is "
-                "unknown until they run.")
-    if unknown or approving:
+        parts = ["No step's effect could be previewed"]
+        if checked:
+            parts.append(f"{checked} step(s) were checked against local data but "
+                         "not run")
+        if approving:
+            parts.append(f"{approving} need your approval first")
+        if unknown:
+            parts.append(f"{unknown} act outside Vantage, so what they would change "
+                         "is unknown until they run")
+        return ", ".join(parts) + "."
+    if unknown or approving or checked:
         parts = [f"{previewed} of {total} step(s) can be previewed"]
+        if checked:
+            parts.append(f"{checked} step(s) were checked but not run, so their "
+                         "effects are unknown")
         if approving:
             parts.append(f"{approving} need your approval first")
         if unknown:

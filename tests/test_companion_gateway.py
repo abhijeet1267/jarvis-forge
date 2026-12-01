@@ -14,6 +14,7 @@ identity header.
 from __future__ import annotations
 
 import http.server
+import importlib
 import json
 import socket
 import threading
@@ -38,28 +39,24 @@ from jarvis.config import get_settings
 # is the remote (LAN) phone surface. Its allowlist must therefore be a strict
 # subset of the backend's phone surface — anything not on this list must be
 # rejected before it can reach the backend.
-BACKEND_PHONE_ALLOWED: frozenset = frozenset({
-    # 2026-10-28: read-only backend build identity. The phone needs it to tell a
-    # stale backend from a current one; it is unauthenticated on the backend,
-    # exposes no secret, and cannot change state.
-    "/health/identity",
-    "/command",
-    "/confirmations",
-    "/devices",
-    "/devices/pair/request",
-    "/emergency_stop",
-    "/projects",
-    "/tools",
-    "/voice/status",
-    "/voice/transcribe",
-    # Google reads, mirrored from the backend list. The connection lifecycle is
-    # deliberately absent from both: it is SameOriginProtected, so a phone
-    # cannot start or tear down the Mac's authorisation.
-    "/google/status",
-    "/google/calendar/events",
-    "/google/tasks",
-})
-BACKEND_PHONE_PREFIXES: tuple = ("/confirm/",)
+#
+# Read from the backend module itself, not copied by hand. The copy that used to
+# live here had drifted from reality: it listed "/projects" (which the backend
+# does not allow a phone) and omitted "/health" (which the gateway does allow).
+# Because the test compared the gateway against a stale copy, the real gap went
+# unnoticed until a freshly paired phone was refused its own /health probe.
+def _backend_phone_allowed() -> frozenset:
+    """The backend's real phone surface, read from the module that enforces it."""
+    import importlib
+
+    module = importlib.import_module("jarvis.api.app")
+    return frozenset(module.PHONE_ALLOWED)
+
+
+BACKEND_PHONE_ALLOWED: frozenset = _backend_phone_allowed()
+BACKEND_PHONE_PREFIXES: tuple = tuple(
+    getattr(importlib.import_module("jarvis.api.app"), "PHONE_ALLOWED_PREFIXES", ())
+)
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +81,9 @@ def backend(monkeypatch):
                 "path": self.path,
                 "token": self.headers.get("X-JARVIS-Token", ""),
                 "device_id": self.headers.get("X-Vantage-Device-Id", ""),
+                "assertion": self.headers.get("X-Vantage-Device-Assertion", ""),
                 "content_type": self.headers.get("Content-Type", ""),
+                "idempotency_key": self.headers.get("Idempotency-Key", ""),
                 "body": body,
             })
             payload = json.dumps({"ok": True, "echo": self.path}).encode()
@@ -122,6 +121,19 @@ def backend(monkeypatch):
 def _valid_session(client: TestClient) -> str:
     code = client.post("/companion/pairing-code").json()["code"]
     return client.post("/companion/pairing-redeem", json={"code": code}).json()["session_token"]
+
+
+def _bound_session(client: TestClient, device_id: str) -> str:
+    """A session that redeemed its code as ``device_id``.
+
+    Unbound sessions cannot be subject to a device-trust check -- there is no
+    device to check -- so the revocation tests need one that named a device.
+    """
+    code = client.post("/companion/pairing-code").json()["code"]
+    return client.post(
+        "/companion/pairing-redeem",
+        json={"code": code, "device_id": device_id, "device_name": device_id},
+    ).json()["session_token"]
 
 
 AUTH = lambda token: {"X-JARVIS-Token": token}  # noqa: E731
@@ -274,9 +286,10 @@ def test_redeem_with_missing_code_field(backend) -> None:
 def test_expired_session_is_rejected(backend) -> None:
     client, _ = backend
     token = _valid_session(client)
-    # Force the stored session past its expiry.
-    exp, surface, info = gw._sessions[token]
-    gw._sessions[token] = (time.monotonic() - 1, surface, info)
+    # Force the stored session past its expiry, keeping every other field
+    # (surface, client, bound device id) as it was.
+    entry = gw._sessions[token]
+    gw._sessions[token] = (time.monotonic() - 1, *entry[1:])
     resp = client.get("/devices", headers=AUTH(token))
     assert resp.status_code == 401
 
@@ -284,8 +297,8 @@ def test_expired_session_is_rejected(backend) -> None:
 def test_expired_sessions_are_pruned_on_validation(backend) -> None:
     client, _ = backend
     token = _valid_session(client)
-    exp, surface, info = gw._sessions[token]
-    gw._sessions[token] = (time.monotonic() - 1, surface, info)
+    entry = gw._sessions[token]
+    gw._sessions[token] = (time.monotonic() - 1, *entry[1:])
     assert gw.validate_session(token) is None
     assert token not in gw._sessions  # removed, not left to linger
 
@@ -297,6 +310,54 @@ def test_revoked_session_no_longer_works(backend) -> None:
     assert out.status_code == 200
     assert out.json() == {"status": "signed_out"}
     assert client.get("/devices", headers=AUTH(token)).status_code == 401
+
+
+def test_revoking_the_device_ends_its_live_session(backend) -> None:
+    """Revoking a device must stop it acting now, not when the session ages out.
+
+    Measured 2026-11-28 on the running app: ``POST /devices/{id}/revoke``
+    returned ``state: revoked`` and set ``auth_state='revoked'`` in the
+    registry, then the handset sent another command and the Mac executed it.
+    This process keeps its own in-memory session table, and ``validate_session``
+    only looked at expiry -- so a revoked device kept working for the rest of
+    the 8-hour session lifetime.
+    """
+    client, _ = backend
+    token = _bound_session(client, "phone_revoke_me")
+    assert gw.validate_session(token) == "phone"
+    assert client.get("/devices", headers=AUTH(token)).status_code == 200
+
+    # Revoke the way the backend's route does: trust removed in the registry.
+    from jarvis.registry.devices import get_device_registry
+    get_device_registry().set_auth_state("phone_revoke_me", "revoked", key_ref="")
+
+    assert gw.validate_session(token) is None, (
+        "a revoked device's session was still valid")
+    assert token not in gw._sessions, "the dead session was left in the table"
+    assert client.get("/devices", headers=AUTH(token)).status_code == 401
+
+
+def test_a_device_whose_trust_cannot_be_confirmed_is_refused(backend) -> None:
+    """Fail closed: an unknown or unreadable registry entry is not a "yes"."""
+    client, _ = backend
+    token = _bound_session(client, "phone_never_registered")
+    assert gw.validate_session(token) == "phone"
+    # Delete the registry row entirely: the session's device no longer exists.
+    from jarvis.registry.devices import get_device_registry
+    registry = get_device_registry()
+    registry.db.execute("DELETE FROM devices WHERE device_id = ?",
+                        ("phone_never_registered",))
+    assert gw.validate_session(token) is None
+
+
+def test_a_paired_device_keeps_its_session(backend) -> None:
+    """The control: the revocation check must not end healthy sessions."""
+    client, _ = backend
+    token = _bound_session(client, "phone_stays_trusted")
+    assert gw.validate_session(token) == "phone"
+    assert gw.validate_session(token) == "phone"  # idempotent, not consumed
+    assert client.get("/devices", headers=AUTH(token)).status_code == 200
+
 
 
 def test_sign_out_unknown_session_404(backend) -> None:
@@ -334,10 +395,14 @@ def test_gateway_denies_paths_outside_the_phone_surface(backend, path) -> None:
 def test_allowlist_is_a_subset_of_the_backend_phone_surface() -> None:
     """The remote surface may only shrink the local surface, never widen it.
 
-    /health is proxied to the backend's own /health (also protected there);
-    every other gateway-allowed path and prefix must exist on the backend.
+    No exemption. `/health` used to be excluded here, which papered over the fact
+    that the backend's list did not contain it -- and once R9.7 made the backend
+    actually apply that list to a phone request, a freshly paired companion could
+    not even confirm its own session: the /health probe returned 403 and the
+    client discarded the session it had just been given (measured 2026-11-28
+    against the installed candidate). The two lists must agree.
     """
-    assert (PHONE_ALLOWED - {"/health"}) <= BACKEND_PHONE_ALLOWED
+    assert PHONE_ALLOWED <= BACKEND_PHONE_ALLOWED
     assert set(PHONE_ALLOWED_PREFIXES) <= set(BACKEND_PHONE_PREFIXES)
 
 
@@ -366,8 +431,16 @@ def test_proxy_forwards_allowed_path_with_master_token(backend) -> None:
 
 
 def test_proxy_forwards_body_query_and_device_identity(backend) -> None:
+    """The proxy forwards the device id its *session* is bound to.
+
+    R9.3: the id is no longer taken from the request header. A session that
+    redeemed its code naming a device forwards that device; one that named none
+    forwards none, and the header cannot supply one.
+    """
     client, seen = backend
-    token = _valid_session(client)
+    code = client.post("/companion/pairing-code").json()["code"]
+    token = client.post("/companion/pairing-redeem",
+                        json={"code": code, "device_id": "device-42"}).json()["session_token"]
     payload = {"text": "check my calendar"}
     resp = client.post(
         "/command?source=gateway-test",
@@ -381,6 +454,50 @@ def test_proxy_forwards_body_query_and_device_identity(backend) -> None:
     assert json.loads(req["body"]) == payload
     assert req["device_id"] == "device-42"
     assert req["token"] == TEST_TOKEN
+    # The binding is proven, not declared: the gateway mints an assertion.
+    assert req.get("assertion"), "the proxy forwarded an id with no signed binding"
+
+
+def test_a_session_cannot_forward_a_device_it_is_not_bound_to(backend) -> None:
+    """The R9.3 negative at the gateway: a companion naming another device is
+    refused before the backend is reached."""
+    client, seen = backend
+    token = _valid_session(client)   # no device_id at redeem time
+    resp = client.post("/command", headers={**AUTH(token),
+                                            "X-Vantage-Device-Id": "someone-else"},
+                       json={"text": "hi"})
+    assert resp.status_code == 403, resp.text
+    assert seen.requests == [], "a refused request still reached the backend"
+
+
+def test_the_proxy_does_not_forward_an_idempotency_key(backend) -> None:
+    """The forwarded header dict is an allowlist, and the key is not on it.
+
+    This is load-bearing for actor identity, not incidental. The proxy replaces
+    the phone's session token with the master token, so every proxied phone
+    arrives at the backend with the *same* ``auth_scope`` (``master:<digest>``,
+    measured in ``tests/test_gateway_actor_identity.py``). If the phone's
+    ``Idempotency-Key`` were forwarded too, two phones using the same key would
+    share one record: the second could be refused 409 or answered from the
+    first's stored mission. Because the key is dropped here, a request through
+    this proxy never enters the dedupe path with a key at all.
+
+    If someone later adds ``Idempotency-Key`` to the forwarded headers, this
+    test fails and the collision becomes real -- read the note above before
+    "fixing" it by deleting the assertion.
+    """
+    client, seen = backend
+    token = _valid_session(client)
+    resp = client.post(
+        "/command",
+        headers={**AUTH(token), "Idempotency-Key": "phone-key-1"},
+        json={"text": "check my calendar"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen.requests[0]["idempotency_key"] == "", (
+        "the gateway forwarded the phone's Idempotency-Key; combined with the "
+        "master-token substitution this makes one idempotency namespace shared "
+        "by every paired phone")
 
 
 def test_the_proxy_forwards_the_content_type(backend) -> None:

@@ -32,6 +32,9 @@ struct HomeView: View {
     @State private var pendingCount: Int = 0
     /// Everything that needs a person right now (`/attention`).
     @State private var attention: [APIModels.AttentionItem] = []
+    /// The newest conversation, for the "continue" affordance. Optional: absent
+    /// means there is genuinely nothing to resume, and the section is not drawn.
+    @State private var recentConversation: APIModels.ConversationSummary?
     @State private var isLoading = true
     @State private var errorMessage: String?
     /// Per-section fetch failures (R3.3). Keyed by section ("providers",
@@ -73,15 +76,21 @@ struct HomeView: View {
                             Text(action.detail)
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textTertiary)
-                                .lineLimit(2)
+                                // Three lines, and still allowed to wrap. Two
+                                // clipped real text to "what i…" and "before
+                                // they happ…" at the default width — measured
+                                // on the running app, not assumed.
+                                .lineLimit(3)
                                 .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
                         .padding(V.Space.m)
-                        .background(V.surface)
+                        .background(V.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
                         .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
                             .stroke(V.border, lineWidth: 1))
+                        .shadow(color: V.Shadow.card, radius: 3, x: 0, y: 1)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(action.title). \(action.detail)")
@@ -97,6 +106,52 @@ struct HomeView: View {
 
                 launchPad
 
+                // Where the conversation left off. The backend has listed
+                // conversations for a long time and Home never showed one, so the
+                // only way back into yesterday's thread was to open Command Centre
+                // and find it again. This is the "continue" affordance, and it is
+                // absent rather than empty when there is nothing to continue —
+                // a heading over an empty box reads as a broken section.
+                if let recent = recentConversation {
+                    SectionHeader("Continue where you left off")
+                    Button {
+                        CommandCenterView.pendingConversationID = recent.id
+                        AppNavigation.shared.go(.command)
+                    } label: {
+                        HStack(alignment: .top, spacing: V.Space.s) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 12, weight: .light))
+                                .foregroundStyle(V.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(recent.title?.isEmpty == false ? recent.title! : "Conversation")
+                                    .font(V.Font.label)
+                                    .foregroundStyle(V.text)
+                                    .lineLimit(1)
+                                if let preview = recent.preview, !preview.isEmpty {
+                                    Text(preview)
+                                        .font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if let when = recent.last_activity {
+                                Text(ConversationSidebar.shortDate(when))
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textTertiary)
+                            }
+                        }
+                        .padding(V.Space.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(V.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
+                            .stroke(V.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Continue the last conversation")
+                }
+
                 if let error = errorMessage {
                     ErrorBanner(message: error) { Task { await loadAll() } }
                 }
@@ -108,6 +163,12 @@ struct HomeView: View {
                     status: backendStatus,
                     detail: backendDetail
                 )
+
+                // The one recovery surface. Shown by the same rule everywhere:
+                // the shared ConnectionPresentation decides, so Home cannot
+                // disagree with Settings or the footer about whether something
+                // is wrong or which controls apply.
+                BackendRecoveryCard(backend: backend)
 
                 // Needs attention — the first thing a person should see is a
                 // problem, not a metric. Shown only when there are items; a
@@ -219,6 +280,16 @@ struct HomeView: View {
         .background(V.background)
         .navigationTitle("Home")
         .task { await loadAll() }
+        // Home is the first screen shown, so it appears while a cold launch is
+        // still starting the backend: `.task` runs immediately, every section
+        // fetch fails against a port that is not listening yet, and the page
+        // then keeps saying "the backend did not answer" while the pill beside
+        // it reads "Running". Nothing reloaded on recovery, so the only cure was
+        // to click Retry. Reload when the connection becomes usable.
+        .onChange(of: backend.state) { newValue in
+            guard newValue == .running else { return }
+            Task { await loadAll() }
+        }
         .refreshable { await loadAll() }
     }
 
@@ -269,30 +340,43 @@ struct HomeView: View {
         sectionErrors[section] == nil ? knownValue : "—"
     }
 
+    /// Home's status pill, driven by the shared presentation so it cannot
+    /// disagree with the toolbar, Settings or the recovery card.
+    private var connection: ConnectionPresentation {
+        ConnectionPresentation(backend: backend)
+    }
+
     private var backendStatus: StatusCard.Status {
-        switch backend.state {
-        case .running: return .ok
-        case .starting, .checking: return .warn
-        case .error, .stopped: return .bad
-        case .unknown: return .off
+        switch connection.kind {
+        case .connected: return .ok
+        case .starting, .reconnecting, .recovering: return .warn
+        case .restartRequired, .backendConflict: return .warn
+        case .recoveryFailed, .authenticationFailed: return .bad
+        case .stopped: return .off
         }
     }
 
     private var backendDetail: String {
+        // Identity outranks health. `/health` can answer while identity has
+        // already refused the backend, and this used to print "201 tools ·
+        // Provider: openai" under a red pill with no explanation. When the
+        // presentation is a failure or conflict, its own sentence is the detail.
+        switch connection.kind {
+        case .recoveryFailed, .backendConflict, .authenticationFailed,
+             .restartRequired, .stopped:
+            return connection.help
+        case .starting, .reconnecting, .recovering:
+            return connection.help
+        case .connected:
+            break
+        }
         if let h = backend.health {
             var parts: [String] = ["\(h.tools ?? 0) tools"]
             if let src = h.llm_source { parts.append("LLM: \(src)") }
             if let prov = h.ai_provider { parts.append("Provider: \(prov)") }
             return parts.joined(separator: " · ")
         }
-        // health is nil: the state tells the truth, not a bare "Loading…" that
-        // would sit next to a red dot and read as stuck.
-        switch backend.state {
-        case .checking, .starting, .unknown: return "Connecting…"
-        case .error(let message): return message.isEmpty ? "Backend unreachable" : message
-        case .stopped(let reason): return "Stopped — \(reason)"
-        case .running: return "Connecting…"
-        }
+        return connection.help
     }
 
     // MARK: - Data loading
@@ -307,8 +391,29 @@ struct HomeView: View {
         async let tsk: () = loadTasks()
         async let pend: () = loadPending()
         async let att: () = loadAttention()
-        _ = await (provs, devs, tsk, pend, att)
+        async let recent: () = loadRecentConversation()
+        _ = await (provs, devs, tsk, pend, att, recent)
         isLoading = false
+    }
+
+    /// The newest conversation, so Home can offer to continue it.
+    ///
+    /// Its own load rather than part of `loadAll`'s blocking path: a conversation
+    /// list that is slow must not hold up the status row. Failure leaves the
+    /// section absent, which is the same state as "nothing to resume" — the
+    /// heading is not drawn either way, and no error banner is raised for an
+    /// optional convenience.
+    private func loadRecentConversation() async {
+        // GET /conversations returns a bare array, not an object wrapping one —
+        // read from the route rather than assumed.
+        do {
+            let rows = try await APIClient.shared.get(
+                "/conversations?limit=1&include_archived=false",
+                as: [APIModels.ConversationSummary].self)
+            recentConversation = rows.first
+        } catch {
+            recentConversation = nil
+        }
     }
 
     private func loadAttention() async {

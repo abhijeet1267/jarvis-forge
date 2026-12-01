@@ -22,6 +22,32 @@ from jarvis.companion.server import CompanionServer, _verified_context
 from jarvis.config import get_settings
 
 
+def _listening_addresses(port: int) -> set:
+    """The local addresses a listening socket on `port` accepts on.
+
+    Read from the kernel via lsof, so it reports what the process actually
+    bound rather than what it was asked to bind.
+    """
+    import subprocess
+    out = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        capture_output=True, text=True, timeout=10,
+    ).stdout
+    addresses = set()
+    for line in out.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 9:
+            continue
+        # e.g. "127.0.0.1:8766" or "*:8766" or "[::1]:8766"
+        name = fields[8]
+        host = name.rsplit(":", 1)[0].strip("[]")
+        if host in ("*", "0.0.0.0", "::"):
+            addresses.add("0.0.0.0")
+        else:
+            addresses.add(host)
+    return addresses
+
+
 def _free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -30,13 +56,42 @@ def _free_port() -> int:
     return port
 
 
-def test_lan_off_does_not_start_the_gateway():
-    settings = get_settings().model_copy(update={"lan_mode": False, "companion_port": _free_port()})
+def test_lan_off_starts_the_gateway_on_loopback_only():
+    """LAN-off must not mean "no gateway"; it must mean "loopback only".
+
+    The gateway used to refuse to start unless LAN mode was on, which made
+    secure pairing impossible without widening the backend to the local
+    network -- the exact trade the device platform must not make. It now starts
+    either way, and LAN mode decides only how widely it binds.
+
+    This asserts the binding, not just the flag: a gateway that reports
+    loopback but listens on 0.0.0.0 would be the insecure version of the same
+    mistake.
+    """
+    settings = get_settings().model_copy(update={"lan_mode": False,
+                                                 "companion_port": _free_port()})
     gw = CompanionServer(settings=settings)
-    status = gw.start()
-    assert status.running is False
-    assert "LAN mode" in status.detail
-    assert gw._proc is None  # nothing to leak
+    try:
+        status = gw.start()
+        assert status.running is True, status.detail
+        assert gw.status().running is True
+
+        # The real listening address, not the flag that was passed. A child
+        # told 127.0.0.1 that somehow bound 0.0.0.0 would still be exposed.
+        binds = _listening_addresses(settings.companion_port)
+        assert binds, "nothing is listening on the companion port"
+        assert binds == {"127.0.0.1"}, (
+            f"with LAN mode off the gateway must listen on loopback only, "
+            f"but it is bound to {sorted(binds)}")
+
+        # And it really answers on loopback over verified TLS.
+        cert = settings.home / "companion" / "companion.crt"
+        client = httpx.Client(verify=_verified_context(cert), timeout=5.0)
+        r = client.get(f"https://127.0.0.1:{settings.companion_port}/companion/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+    finally:
+        gw.stop()
 
 
 def test_gateway_starts_stops_and_is_tls_verified():
@@ -150,8 +205,9 @@ def test_cert_verification_catches_a_wrong_ca():
 
 
 def test_start_failure_is_reported_not_silent():
-    """If the port is already taken, the gateway child dies on bind; start()
-    must report that instead of claiming success or hanging 15s into silence."""
+    """If the port is already taken, start() must report that at once instead of
+    claiming success, or spawning a child that dies on bind and leaving the
+    caller to wait out the whole 15s startup window for a vague "no response"."""
     port = _free_port()
     settings = get_settings().model_copy(update={"lan_mode": True, "companion_port": port})
     blocker = None
@@ -169,10 +225,15 @@ def test_start_failure_is_reported_not_silent():
     t.start()
     try:
         gw = CompanionServer(settings=settings)
+        began = time.monotonic()
         status = gw.start()
+        elapsed = time.monotonic() - began
         assert status.running is False
         assert status.detail  # an operator can read why
-        assert "exited early" in status.detail or "healthy response" in status.detail
+        # The reason names the port being taken, and the answer is immediate
+        # rather than a full startup-window wait against a doomed child.
+        assert "already in use" in status.detail
+        assert elapsed < 5.0, f"the taken port was not detected promptly ({elapsed:.1f}s)"
     finally:
         blocker.shutdown()
         t.join(timeout=5)
@@ -180,8 +241,16 @@ def test_start_failure_is_reported_not_silent():
 
 def test_main_backend_exposes_companion_status():
     """The macOS panel asks the backend it already talks to — with the same
-    auth as every other route — for the gateway's real state."""
+    auth as every other route — for the gateway's real state.
+
+    The route must mirror the manager, not guess. LAN mode off no longer means
+    "no gateway": since `d662af7` the gateway starts on loopback either way, so
+    this asserts that the reported `running`/`detail` equal the manager's own
+    status rather than pinning an environment-specific answer (a busy :8766
+    would truthfully report the bind failure, and the route must say so too).
+    """
     from jarvis.api.app import app
+    from jarvis.companion.server import get_companion_server
     # base_url matches the Host the backend's anti-rebinding check expects
     # (same convention as tests/test_api.py).
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
@@ -189,11 +258,12 @@ def test_main_backend_exposes_companion_status():
         assert r.status_code == 200
         body = r.json()
         assert set(body) == {"running", "port", "lan_mode", "detail"}
-        # Default test settings have lan_mode off, so the gateway is off and
-        # the reason must say so — never a silent `running: false`.
-        assert body["running"] is False
+        expected = get_companion_server(get_settings()).status()
+        assert body["running"] is expected.running
+        assert body["port"] == expected.port
+        assert body["detail"] == expected.detail
         assert body["lan_mode"] is False
-        assert "LAN mode" in body["detail"]
+        assert body["detail"], "a not-running gateway must say why, never blank"
         # Unauthenticated, like every protected route.
         assert client.get("/companion/status").status_code in (401, 403)
 
@@ -202,14 +272,16 @@ def test_health_includes_companion_state():
     """The macOS panel polls /health (not a separate endpoint), so the gateway's
     real state must ride along there too — the same shape as /companion/status."""
     from jarvis.api.app import app
+    from jarvis.companion.server import get_companion_server
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         body = client.get("/health", headers=AUTH_HEADERS).json()
         assert "companion" in body
         c = body["companion"]
         assert set(c) == {"running", "port", "detail"}
-        assert c["running"] is False
+        expected = get_companion_server(get_settings()).status().as_dict()
+        assert c == expected
         assert c["port"] == get_settings().companion_port
-        assert "LAN mode" in c["detail"]
+        assert c["detail"], "a not-running gateway must say why, never blank"
 
 
 def test_the_manager_is_not_replaced_by_an_equal_settings_object():

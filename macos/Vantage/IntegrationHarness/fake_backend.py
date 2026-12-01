@@ -10,6 +10,11 @@ HITSF = os.path.join(BASE, "hits")
 #: driver writes it, so the "same checkout" and "different checkout" cases
 #: are driven from one place.
 SOURCE_ROOTF = os.path.join(BASE, "source_root")
+#: The profile (data home) the fake backend claims in /health/identity. The
+#: driver writes the same JARVIS_HOME it launched with, so the app's profile
+#: guard is satisfied in the normal modes; a test that wants a profile
+#: mismatch writes a different value here.
+PROFILEF = os.path.join(BASE, "profile")
 
 def cur_mode():
     try:
@@ -21,6 +26,13 @@ def cur_mode():
 def source_root():
     try:
         with open(SOURCE_ROOTF) as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+def profile():
+    try:
+        with open(PROFILEF) as f:
             return f.read().strip()
     except Exception:
         return ""
@@ -39,6 +51,7 @@ def identity_payload(service="vantage-backend", stale=False):
             "revision": "harnessrev+dirty",
             "branch": "main",
             "source_root": root,
+            "profile": profile(),
             "python": "3.11.16",
         },
         "code": {

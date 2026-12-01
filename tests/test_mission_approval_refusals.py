@@ -450,7 +450,17 @@ def test_a_run_attempt_cannot_erase_a_denial(tmp_path, spy):
     assert _step(denied.json(), "S1")["detail"] == "denied by the operator"
 
     attempt = client.post(f"/missions/{mission_id}/run", headers=HEADERS, json={})
-    assert attempt.status_code == 404, attempt.text
+    # The refusal is a **readable** refusal now, not a bare 404. The runner
+    # deliberately returns the mission in `blocked` with the denial as its
+    # reason: "raising would turn the refusal into a 404 with no body, so a
+    # caller could not read the record it was refused against". The security
+    # property this test exists for is unchanged and asserted below — the
+    # denial survives the attempt, and no fresh confirmation is minted. Only
+    # the transport changed, and 200-with-a-blocked-mission is the richer one.
+    assert attempt.status_code == 200, attempt.text
+    assert attempt.json()["state"] == "blocked", attempt.json()
+    assert "denied by the operator" in (attempt.json().get("reason") or ""), (
+        "the refusal must say why it was refused")
 
     after = _step(_state(mission_id), "S1")
     assert after["status"] == "failed", (
@@ -874,6 +884,58 @@ def test_a_mission_confirmation_cannot_be_spent_through_the_confirm_route(tmp_pa
         f"the hub resolved a mission-owned confirmation: state is {state['state']!r}")
     assert not target.exists(), "the hub path executed the parked step"
     assert response.status_code in (200, 404, 409, 422), response.status_code
+
+
+# -- an approval the engine expired must not still resume ---------------------
+#
+# Measured 2026-11-20: a mission parked on approval resumed from a confirmation
+# the engine had itself marked `expired`. The runner compares the offered id
+# with the copy on the parked step and never reads the confirmation row's
+# state, so the engine's expiry -- which exists so an unanswered request does
+# not become a standing authorization -- had no effect on the mission path.
+# The clock is real here: the row is aged and the engine's own sweeper
+# (`policy.pending()`, which every dashboard poll calls) marks it expired.
+# Nothing is monkeypatched.
+
+def test_an_expired_confirmation_cannot_resume_a_parked_mission(tmp_path, spy):
+    """Expiry is part of what a confirmation is, not just of the chat path.
+
+    A confirmation left unanswered past ``confirm_timeout`` is no longer an
+    approval. The mission runner must refuse it the same way the generic
+    resolver does, and the refusal must be visible in the mission's record.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from jarvis.api.app import get_core
+
+    client = _client()
+    target = tmp_path / "expired.txt"
+    mission_id = _write_mission(client, target)
+    parked = _run(client, mission_id)
+    assert parked["state"] == "awaiting_approval"
+    issued = _confirmation(parked)
+    assert issued
+
+    core = get_core()
+    stale = (datetime.now(timezone.utc) - timedelta(
+        seconds=int(core.settings.confirm_timeout) + 60)).isoformat()
+    core.db.execute(
+        "UPDATE confirmations SET created_at = ? WHERE confirmation_id = ?",
+        (stale, issued))
+    core.policy.pending()          # the sweeper every dashboard poll calls
+    assert core.policy.get_confirmation(issued)["state"] == "expired"
+
+    resumed = _run(client, mission_id, {"confirmation_id": issued})
+
+    assert spy.calls == [], (
+        f"an expired confirmation authorized the parked step: {spy.calls}")
+    assert not target.exists(), "an expired approval wrote to disk"
+    assert resumed["state"] != "awaiting_approval" or \
+        _confirmation(resumed) != issued, (
+        "the expired id was still the approval the mission waits on")
+    assert "expir" in (resumed.get("reason") or "").lower(), (
+        "the refusal did not say the approval had expired: "
+        f"{resumed.get('reason')!r}")
 
 
 def test_a_mission_confirmation_is_refused_by_the_policy_layer():

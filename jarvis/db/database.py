@@ -15,6 +15,8 @@ from typing import Iterator, Optional
 
 from ..config import get_settings
 from ..logging_setup import get_logger
+from ..runtime.profiles import assert_profile_safe, resolve_profile
+from .isolation import check_home
 
 log = get_logger("db")
 
@@ -38,6 +40,56 @@ CREATE TABLE IF NOT EXISTS devices (
     online       INTEGER DEFAULT 1,
     metadata     TEXT DEFAULT '{}',   -- JSON object
     updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS device_messages (
+    message_id      TEXT PRIMARY KEY,
+    device_id       TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    body_sha256     TEXT NOT NULL,   -- dedupe key: the same note is not sent twice
+    created_at      REAL NOT NULL,
+    delivered_at    REAL,            -- set when the device collected it
+    acknowledged_at REAL,            -- set when the device said it showed it
+    receipt         TEXT DEFAULT '{}'  -- what the device reported, verbatim
+    -- No FOREIGN KEY to devices: the registry seeds built-in devices
+    -- (laptop_main, phone_main, ...) from configuration, not from rows in that
+    -- table, which is empty on a fresh install. A foreign key here rejected
+    -- every message to a device that plainly exists -- measured: 500
+    -- "FOREIGN KEY constraint failed" for phone_main. Addressability is
+    -- enforced at the route, where the registry can be asked whether the device
+    -- is real.
+);
+CREATE INDEX IF NOT EXISTS idx_device_messages_pending
+    ON device_messages (device_id, delivered_at);
+
+CREATE TABLE IF NOT EXISTS clipboard_items (
+    entry_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    content     TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'text',
+    created_at  REAL NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    source_app  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_clipboard_recent
+    ON clipboard_items (pinned DESC, created_at DESC);
+
+-- Capture is OFF unless this table says otherwise. Absence of the row is the
+-- default state, so a migration that does nothing leaves it off.
+CREATE TABLE IF NOT EXISTS clipboard_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_reports (
+    device_id   TEXT PRIMARY KEY,
+    report      TEXT NOT NULL DEFAULT '{}',  -- what the device said about itself
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_drops (
+    device_id TEXT PRIMARY KEY,
+    dropped   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -182,12 +234,38 @@ CREATE TABLE IF NOT EXISTS permissions (
     device        TEXT,
     granted       INTEGER DEFAULT 1,
     granted_at    TEXT NOT NULL DEFAULT (datetime('now')),
-    revoked_at    TEXT
+    revoked_at    TEXT,
+    -- Who wrote this row. 'user' is a person acting through a Revoke button;
+    -- 'preset' is a capability preset applied to a device.
+    --
+    -- The distinction is load-bearing: a preset transition must remove the
+    -- denials its own previous preset wrote, and must NOT remove a denial the
+    -- user made by hand. While both kinds were anonymous rows in one table
+    -- there was no way to tell them apart, so widening a preset could only
+    -- either leave every old denial in force (making the selected preset a lie:
+    -- measured 2026-11-28 -- Observer then Operator left write_file BLOCKed) or
+    -- delete hand-made denials too. Neither is acceptable, so the source is
+    -- recorded instead of inferred.
+    source        TEXT NOT NULL DEFAULT 'user'
+);
+
+-- Which capability preset is in force for a device.
+--
+-- Persisted rather than re-derived from the denial rows, because a device can
+-- be in `operator` with zero denials (nothing above DESTRUCTIVE exists for it)
+-- and another can be in `observer` with zero rows because nothing has been
+-- applied yet. The effective preset is a fact about the device, not a fact
+-- computable from the rows at any given moment. 'custom' means no preset is in
+-- force and the individual denials are the whole answer.
+CREATE TABLE IF NOT EXISTS device_presets (
+    device_id     TEXT PRIMARY KEY,
+    preset        TEXT NOT NULL DEFAULT 'custom',
+    applied_by    TEXT NOT NULL DEFAULT 'user',
+    applied_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS confirmations (
-    confirmation_id TEXT PRIMARY KEY,
-    request_id      TEXT,
+    confirmation_id TEXT PRIMARY KEY,    request_id      TEXT,
     session_id      TEXT,
     tool            TEXT NOT NULL,
     params          TEXT DEFAULT '{}',
@@ -282,6 +360,10 @@ CREATE TABLE IF NOT EXISTS design_assets (
     filename   TEXT NOT NULL,
     created_by TEXT DEFAULT 'local',
     project_id TEXT,
+    -- The mission that produced this artifact, when one did. Without it an
+    -- artifact could be listed but not traced back to the work that made it,
+    -- so "what did that mission produce" had no answer.
+    mission_id TEXT DEFAULT '',
     summary    TEXT DEFAULT '',
     added_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -515,6 +597,62 @@ CREATE TABLE IF NOT EXISTS workspaces (
     last_launched_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_name ON workspaces(name COLLATE NOCASE);
+
+-- Server-owned coding proposals.
+--
+-- This table exists because a digest the *client* computes proves nothing: it
+-- shows the client can do arithmetic, not that a person reviewed a change. The
+-- only trustworthy answer to "was this patch reviewed?" is a row the server wrote
+-- when it produced the patch, plus a decision the server recorded against it. So
+-- the patch content lives here, keyed by an id only this process issues, and the
+-- apply route reads it back rather than accepting a pair from the wire.
+CREATE TABLE IF NOT EXISTS coding_proposals (
+    proposal_id          TEXT PRIMARY KEY,
+    workspace_id         TEXT NOT NULL,
+    target_path          TEXT NOT NULL,
+    old_text             TEXT NOT NULL,
+    new_text             TEXT NOT NULL,
+    diff_text            TEXT NOT NULL DEFAULT '',
+    -- The digest the server computed over its own canonical content. Recorded so
+    -- the approval can name exactly what was approved, not as authorisation.
+    proposal_digest      TEXT NOT NULL,
+    -- What the target file held when the proposal was made. Apply refuses when the
+    -- file no longer matches, so a review cannot be applied to different content.
+    expected_source_hash TEXT NOT NULL,
+    requester            TEXT NOT NULL DEFAULT '',
+    session_id           TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL DEFAULT 'awaiting_review',
+    created_at           TEXT NOT NULL,
+    expires_at           TEXT NOT NULL DEFAULT '',
+    -- The decision, recorded by the server when a reviewer answers. An approval
+    -- names the digest it approved, so approving one proposal cannot spend another.
+    decision             TEXT NOT NULL DEFAULT '',
+    decided_at           TEXT NOT NULL DEFAULT '',
+    decided_by           TEXT NOT NULL DEFAULT '',
+    approved_digest      TEXT NOT NULL DEFAULT '',
+    applied_at           TEXT NOT NULL DEFAULT '',
+    result_hash          TEXT NOT NULL DEFAULT '',
+    backup_path          TEXT NOT NULL DEFAULT '',
+    note                 TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_coding_proposals_ws ON coding_proposals(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_coding_proposals_status ON coding_proposals(status);
+
+-- The open coding workspaces, persisted so a project does not vanish when the
+-- app restarts. The registry used to be in-memory only, so a relaunch reported
+-- zero workspaces even though nothing was wrong. `root` is the canonical path;
+-- `canonical_key` dedupes re-opens across restarts; `available` is re-checked at
+-- load time (a folder deleted while the app was down is kept but marked).
+CREATE TABLE IF NOT EXISTS saved_workspaces (
+    workspace_id  TEXT PRIMARY KEY,
+    root          TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    canonical_key TEXT NOT NULL DEFAULT '',
+    available     INTEGER NOT NULL DEFAULT 1,
+    last_opened   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_workspaces_key ON saved_workspaces(canonical_key);
 """
 
 
@@ -528,6 +666,19 @@ class Database:
     def __init__(self, path: Optional[Path] = None) -> None:
         settings = get_settings()
         self.path = Path(path) if path else settings.db_path
+        # Before anything is created or opened: a controlled process (tests,
+        # diagnostics) must not reach the live profile. This is here rather than
+        # in a caller because every stateful path ends up in this constructor,
+        # and the one time it was left to convention, a script wrote 500 rows
+        # into the operator's real audit chain.
+        check_home(settings.home, database_path=self.path)
+        # Then, before the directory is created or a single statement runs: a
+        # built-but-not-installed bundle that forgot JARVIS_HOME must not fall
+        # into the live profile. `resolve_profile` reads provenance, not merely
+        # "is JARVIS_HOME set", so a packaged process with no declared mode is a
+        # candidate and a plain checkout using a temp home is development. A
+        # production process (the installed app) is a no-op here.
+        assert_profile_safe(settings.home, resolve_profile())
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
@@ -579,11 +730,43 @@ class Database:
             },
             # v0.9 memory lifecycle. Existing rows default to a general,
             # medium-importance, non-expiring memory -- unchanged behaviour.
+            #
+            # `seq` is a monotonic cursor for incremental consolidation, and it
+            # exists because `rowid` is not one. SQLite reuses rowids after rows
+            # are deleted: save a memory, consolidate (checkpoint = 1), forget it,
+            # save another -- the new row gets rowid 1 again, lands at or below
+            # the checkpoint, and the consolidator never sees it. Measured
+            # against the real class: the second pass scanned 0 rows while a
+            # memory was sitting unprocessed in the table. `seq` is assigned from
+            # a counter kept in `consolidation_state`, which is never deleted, so
+            # it only ever increases. Existing rows are backfilled in `_migrate`.
             "memories": {
                 "memory_type": "TEXT DEFAULT 'general'",
                 "importance": "REAL DEFAULT 0.5",
                 "expires_at": "TEXT",
                 "relationships": "TEXT DEFAULT '{}'",
+                "seq": "INTEGER DEFAULT 0",
+            },
+            # `messages.seq` is the conversation-summary cursor, added for the same
+            # reason as `memories.seq`: `messages.rowid` is reused once a
+            # conversation is deleted, so after "delete a conversation, have a new
+            # one" the new turns get rowids at or below the recorded checkpoint and
+            # the summariser never sees them. Measured: pass 2 summarised 0
+            # conversations and the new session got no summary at all.
+            "messages": {
+                "seq": "INTEGER DEFAULT 0",
+                # Same durable per-row marker as `memories.processed_seq`; see
+                # that column's comment for why a cursor alone is not enough.
+                "processed_seq": "INTEGER NOT NULL DEFAULT 0",
+            },
+            # Who wrote a permission row. Existing rows predate the column and
+            # were all written by a person or by the old preset code, which used
+            # the same door; the default 'user' is the honest reading for a row
+            # whose provenance is not recorded, because it is the reading that
+            # makes a later preset transition *preserve* it rather than delete
+            # it. Erring toward preserving a restriction is the safe direction.
+            "permissions": {
+                "source": "TEXT NOT NULL DEFAULT 'user'",
             },
             "scheduled_jobs": {
                 "owner": "TEXT DEFAULT 'user'",
@@ -607,6 +790,23 @@ class Database:
                 "plan_revision": "INTEGER DEFAULT 0",
                 "intent": "TEXT DEFAULT ''",
             },
+            # The mission that produced an artifact. An artifact could be listed
+            # but not traced back to the work that made it, so "what did that
+            # mission produce" had no answer beyond guessing from the title.
+            "design_assets": {
+                "mission_id": "TEXT DEFAULT ''",
+            },
+            # The authenticated identity that raised a coding proposal, taken
+            # from the credential the backend verified -- never from a body
+            # field. `requester` cannot be used for the self-approval rule
+            # because the caller supplies it, so a comparison against
+            # `decided_by` (also caller-supplied) would agree whenever the same
+            # caller sent both. Empty means the row predates this column, and a
+            # proposal with no recorded scope is not judged rather than assumed.
+            "coding_proposals": {
+                "requester_scope": "TEXT DEFAULT ''",
+                "requester_surface": "TEXT DEFAULT ''",
+            },
         }
         for table, columns in additions.items():
             try:
@@ -623,6 +823,49 @@ class Database:
                         "schema migrated",
                         extra_fields={"table": table, "column": column},
                     )
+
+        # Backfill `memories.seq` for rows that predate the column. Done after the
+        # ALTER above, and idempotent: only rows still at the default 0 are touched.
+        # Ordering by rowid keeps the backfill in insertion order *for the rows that
+        # exist now*, which is all a histogram of existing rows can honestly claim.
+        # The counter it leaves in `consolidation_state` is what makes future
+        # assignments monotonic.
+        try:
+            pending = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE seq = 0 OR seq IS NULL").fetchone()[0]
+            if pending:
+                highest = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM memories").fetchone()[0] or 0
+                rows = self._conn.execute(
+                    "SELECT id FROM memories WHERE seq = 0 OR seq IS NULL "
+                    "ORDER BY rowid").fetchall()
+                for offset, row in enumerate(rows, start=1):
+                    self._conn.execute(
+                        "UPDATE memories SET seq = ? WHERE id = ?",
+                        (int(highest) + offset, row[0]))
+                log.info("memories seq backfilled",
+                         extra_fields={"rows": len(rows), "from": int(highest) + 1})
+        except sqlite3.Error:
+            pass
+
+        # Same backfill for `messages.seq`, the conversation-summary cursor.
+        try:
+            pending = self._conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE seq = 0 OR seq IS NULL").fetchone()[0]
+            if pending:
+                highest = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0] or 0
+                rows = self._conn.execute(
+                    "SELECT message_id FROM messages WHERE seq = 0 OR seq IS NULL "
+                    "ORDER BY rowid").fetchall()
+                for offset, row in enumerate(rows, start=1):
+                    self._conn.execute(
+                        "UPDATE messages SET seq = ? WHERE message_id = ?",
+                        (int(highest) + offset, row[0]))
+                log.info("messages seq backfilled",
+                         extra_fields={"rows": len(rows), "from": int(highest) + 1})
+        except sqlite3.Error:
+            pass
 
     @contextmanager
     def cursor(self) -> Iterator[sqlite3.Cursor]:
@@ -648,6 +891,19 @@ class Database:
         with self.cursor() as cur:
             cur.execute(sql, params)
 
+    def execute_rowcount(self, sql: str, params: tuple = ()) -> int:
+        """Run a write and return how many rows it changed.
+
+        Needed by callers that must ACT ON whether their write was the one that
+        took effect -- an atomic claim is `UPDATE ... WHERE state='pending'` and
+        then "did I win?", which `execute` (which discards the cursor) cannot
+        answer. Measured 2026-11-30: without this, twelve threads could approve
+        one confirmation and execute it twelve times.
+        """
+        with self.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.rowcount
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -656,12 +912,36 @@ class Database:
 _DB: Optional[Database] = None
 
 
+_SCHEMA_READY = False
+
+
 def get_db() -> Database:
-    """Return the process-wide database singleton."""
-    global _DB
+    """Return the process-wide database singleton, running its DDL once.
+
+    This used to execute eleven ``CREATE TABLE IF NOT EXISTS`` statements on
+    *every* call. ``IF NOT EXISTS`` makes each of those a no-op on a warm
+    database, but it is still a statement prepared and run, and the callers are
+    on the hot path: startup constructs the store many times, and every turn
+    reaches for the database again. Measured: 33 "schema migrated" lines during
+    one cold start.
+
+    The DDL is needed once per process. It runs on the first call, and a warm
+    call is a dictionary lookup.
+    """
+    global _DB, _SCHEMA_READY
     if _DB is None:
         _DB = Database()
-    
+        _SCHEMA_READY = False
+    if _SCHEMA_READY:
+        return _DB
+    _create_schema(_DB)
+    _SCHEMA_READY = True
+    return _DB
+
+
+def _create_schema(db: "Database") -> None:
+    """The chat, attachment and upload tables, created if absent."""
+    _DB = db
     # Create AI chat tables (Phase 73)
     _DB.execute("""CREATE TABLE IF NOT EXISTS ai_chats (
         id TEXT PRIMARY KEY,

@@ -24,20 +24,36 @@ APP_NAME="Vantage"
 # The native app is the product; the launcher is kept only for the TCC/permission
 # path and as an explicit fallback (`--launcher`).
 SHIP_NATIVE=1
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --native) SHIP_NATIVE=1 ;;
         --launcher) SHIP_NATIVE=0 ;;
+        --from-app)
+            [ "$#" -ge 2 ] || { echo "ERROR: --from-app needs a path" >&2; exit 2; }
+            FROM_APP="$2"; shift ;;
         -h|--help)
-            echo "usage: $0 [--native|--launcher]   (default: --native)"; exit 0 ;;
-        *) echo "unknown argument: $arg" >&2; exit 2 ;;
+            echo "usage: $0 [--native|--launcher] [--from-app PATH]   (default: --native)"
+            echo "  --from-app PATH  package an ALREADY-BUILT bundle as-is instead of"
+            echo "                   rebuilding, so the DMG ships the exact verified artifact"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
+    shift
 done
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 STAGING="dist/dmg-staging"
 FINAL_DMG="dist/${DMG_NAME}"
 
-if [ "$SHIP_NATIVE" = "1" ]; then
+if [ -n "${FROM_APP:-}" ]; then
+    # Package a bundle that was already built, signed and verified. This exists
+    # because rebuilding produces a *different* binary from the one verified
+    # and installed, so a DMG built the default way cannot be shown to be the
+    # same artifact; identical source is not identical bytes.
+    echo "=== Step 1: package the existing bundle (no rebuild) ==="
+    [ -d "$FROM_APP" ] || { echo "ERROR: --from-app path not found: $FROM_APP" >&2; exit 2; }
+    codesign --verify --strict "$FROM_APP" || { echo "ERROR: $FROM_APP signature is invalid" >&2; exit 2; }
+    echo "  · signature verified: $FROM_APP"
+    SRC_APP="$FROM_APP"
+elif [ "$SHIP_NATIVE" = "1" ]; then
     echo "=== Step 1: Build the NATIVE Vantage.app (SwiftUI) ==="
     ( cd macos/Vantage && swift build -c release && ./assemble_app.sh release )
     SRC_APP="macos/Vantage/Vantage.app"

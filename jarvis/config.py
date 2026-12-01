@@ -250,6 +250,27 @@ class Settings(BaseSettings):
     )
     powerful_commands: List[str] = Field(default_factory=list)
 
+    # --- Long-term memory (Mnemosyne) ---------------------------------------
+    # How much retrieved memory is offered to a model on a normal turn. `off`
+    # disables recall entirely without deleting anything; the other names map to
+    # character budgets in jarvis/memory/context.py. Turning recall off stops
+    # new retrieval -- it never removes a stored record.
+    memory_recall_mode: str = "balanced"
+    # Cross-conversation recall lets a memory recorded in one conversation reach
+    # another. Off leaves conversation history intact and still searchable; it
+    # only stops memories crossing conversation boundaries automatically.
+    memory_cross_conversation: bool = True
+    # Whether a turn that says "remember ..." writes a durable record.
+    memory_extraction_enabled: bool = True
+
+    # --- Conversational response shape --------------------------------------
+    # How much structure a conversational answer is asked to have. This is a real
+    # control: it selects the instruction block sent to the model (see
+    # jarvis/core/response_policy.py), so changing it changes what the provider
+    # is told. It does not change which model answers, and it never shortens
+    # required code or steps just because `concise` is selected.
+    response_depth: str = "balanced"
+
     # --- Email (v0.7) -------------------------------------------------------
     # Leave blank to use the local maildir (real .eml files, no account).
     # Set all of host + address + password to use a real IMAP/SMTP account.
@@ -329,6 +350,26 @@ class Settings(BaseSettings):
     design_mermaid_path: str = ""
     design_mermaid_enabled: bool = False
 
+    # --- Voice Operator v2 (feature-flagged, off by default) --------------
+    # Session-scoped entity resolution: let a follow-up sentence say "it" for
+    # the application a previous mission actually verified, instead of the
+    # planner refusing every pronoun. Off by default so existing behaviour is
+    # byte-for-byte the same until the feature is accepted; the environment
+    # variable is JARVIS_VOICE_OPERATOR_V2_ENABLED via the ``JARVIS_`` prefix.
+    # Disabling it restores the old refusal with no data migration, because
+    # entity memory is in-process and never persisted.
+    voice_operator_v2_enabled: bool = False
+
+    # Run a command's actions through MissionRunner instead of inline.
+    #
+    # The inline path (/command -> JarvisCore._execute_plan) runs the actions but
+    # records the mission only as a ledger stub -- steps stay "pending" and no
+    # condition is ever checked -- so the mission cannot answer "did it work?".
+    # MissionRunner records steps and conditions and runs independent verifiers.
+    # Off by default: the inline path is unchanged unless this is turned on, and
+    # turning it back off restores it with no migration.
+    command_mission_mode: bool = False
+
     # --- Scheduler + briefing (v0.8) --------------------------------------
     # Which briefing sections to include. Empty means all of them.
     briefing_sections: str = ""
@@ -356,7 +397,16 @@ class Settings(BaseSettings):
     ])
     require_wake_word: bool = True
     # Audio capture
-    audio_device: str = ":1"     # ffmpeg avfoundation input (":1" = default mic)
+    # ffmpeg's avfoundation input selector: "<video>:<audio>". The audio index
+    # is a per-machine enumeration order, not a stable name, so a hardcoded
+    # default is a guess. ":1" was right on a machine whose list had more than
+    # one audio device; on this one the built-in microphone is index 0, and
+    # ":1" failed with "Invalid audio device index" while consent read
+    # `authorized` -- a working microphone reported as broken. ":0" is the most
+    # common case (the first audio device is the built-in mic); an explicit
+    # JARVIS_AUDIO_DEVICE always wins, and the recorder names the available
+    # devices in its error so a mismatch is diagnosable instead of mysterious.
+    audio_device: str = ":0"
     listen_seconds: float = 5.0
     sample_rate: int = 16000
     # Directory for synthesised speech and captured audio.
@@ -520,6 +570,27 @@ class Settings(BaseSettings):
         return not _provider_requires_key(self.ai_provider)
 
     def ensure_dirs(self) -> None:
+        # Every stateful path creates its directory here -- the database, the
+        # log file, SkillStore, GoalStore, Journal, the pairing and TLS stores.
+        # Guarding this one call covers all of them; guarding Database alone did
+        # not, and a controlled probe was measured writing jarvis.log, skills.json
+        # and goals.json into the real profile through those other paths.
+        # Imported inside the method to avoid a config <-> db import cycle.
+        from .db.isolation import check_home
+        # And the profile KIND guard, here as well as at the lifespan: importing
+        # the API (or anything that imports `logging_setup`) calls `setup_logging`
+        # -> `ensure_dirs` at module import, which CREATES the profile directory
+        # and a `jarvis.log` file. Measured 2026-12-01 by an independent reviewer
+        # (I-R-01): a candidate process pointed at the live profile materialised
+        # the directory and a log line before the lifespan `assert_profile_safe`
+        # refused it. The token was never read, but touching the live profile's
+        # filesystem is still a breach. Guarding the one method every stateful
+        # path goes through closes it; `resolve_profile` + provenance mean a
+        # candidate cannot escape by merely forgetting JARVIS_HOME.
+        from .runtime.profiles import assert_profile_safe, resolve_profile
+
+        assert_profile_safe(self.home, resolve_profile())
+        check_home(self.home)
         self.home.mkdir(parents=True, exist_ok=True)
 
 
@@ -633,6 +704,25 @@ def get_settings() -> Settings:
     a shell variable is the one the person meant, and a UI selection must not silently
     outrank it.
     """
+    # Profile isolation must decide the data home *before* anything under it is
+    # read or created. This call sits here -- not only in the FastAPI lifespan or
+    # ``Database.__init__`` -- because ``get_settings()`` is what every launch
+    # path runs first: ``jarvis.api.app`` calls it at import, and it then does
+    # two things that are not the database's business. ``apply_llm_file`` reads
+    # ``<home>/llm.env`` (a credential) into ``os.environ``; ``Settings()`` reads
+    # the LAN switch; and ``settings.ensure_dirs()`` creates the home and its log.
+    # Measured 2026-12-01: a candidate process with no ``JARVIS_HOME`` fell back
+    # to ``~/.jarvis-forge`` and ``get_settings()`` happily read the operator's
+    # ``llm.env`` key and wrote ``jarvis.log`` there -- *before* the lifespan
+    # guard could refuse it. The home is ``data_home()`` -- the same one
+    # ``llm_file_path()`` writes to -- so refusing on it here stops the whole
+    # chain: nothing below runs for a non-production process aimed at the live
+    # profile. ``resolve_profile`` reads build provenance + an explicit
+    # ``VANTAGE_RUNTIME_MODE``, never "is JARVIS_HOME set", so a candidate cannot
+    # escape by forgetting a variable. A production process is a no-op here.
+    from .runtime.profiles import assert_profile_safe, resolve_profile
+
+    assert_profile_safe(data_home(), resolve_profile())
     for warning in apply_llm_file():
         _warn(warning)
     settings = Settings()
@@ -681,6 +771,51 @@ def _overlay_ai_selection(settings: "Settings") -> None:
     # defaults otherwise: a gateway has never heard of `o4-mini`, and the planner
     # role would spend a round trip per turn being told so.
     _overlay_text_category(settings)
+    _overlay_feature_preferences(settings)
+
+
+def _overlay_feature_preferences(settings: "Settings") -> None:
+    """Apply stored advanced-feature opt-ins the environment did not pin.
+
+    Without this, the advanced-features screen was a lie of the same kind
+    ``_overlay_text_category`` exists to prevent: a toggle that persisted
+    ``{"voice_operator_v2": true}``, reported ``source: "preference"``, and changed
+    *nothing*, because the only thing that ever read those fields was pydantic at
+    construction. The user would enable the feature, see "Enabled", and get the old
+    behavior -- or worse, believe a restart had applied it.
+
+    Environment still wins, per field, exactly as the provider overlay does. A
+    preference that is itself pinned by a ``JARVIS_*`` variable is dropped rather
+    than layered: the variable is the thing the operator meant.
+    """
+    try:
+        from .core.feature_policy import apply_preferences_to
+    except Exception:  # pragma: no cover - import cycle guard, mirrors the caller above
+        return
+
+    apply_preferences_to(settings)
+
+    # The enumerated response choices (answer depth, memory recall mode) are
+    # stored in their own file and are applied the same way and for the same
+    # reason: without this a stored choice is reported by the settings screen and
+    # ignored by every answer. The environment still wins — `save` refuses a key
+    # a JARVIS_* variable pins, and this overlay skips it too.
+    try:
+        from .core import response_preferences
+        for key in response_preferences.KEYS:
+            spec = response_preferences._CHOICES[key]   # noqa: SLF001 - same package
+            if os.environ.get(spec["env"]):
+                continue
+            stored = response_preferences._load(             # noqa: SLF001
+                settings.home if hasattr(settings, "home") else None).get(key)
+            if stored is None:
+                continue
+            try:
+                setattr(settings, spec["attr"], stored)
+            except (AttributeError, ValueError):
+                continue
+    except Exception:  # pragma: no cover - a bad preference file must not fail startup
+        pass
 
 
 def _overlay_text_category(settings: "Settings") -> None:

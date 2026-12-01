@@ -1,0 +1,142 @@
+"""The frozen-release contract: an artifact is judged against its manifest.
+
+``test_provenance_revision_matches_head`` requires the bundle's stamped revision
+to equal the live ``git rev-parse HEAD``. That is the right protection for a
+working build — a bundle whose source is not the checkout cannot be trusted —
+but it made release recording circular: ``BUILD_PROVENANCE.txt`` embeds the
+commit, so every documentation-only commit *after* the build changed the digest
+and forced a rebuild. Phase VII rebuilt the DMG four times for exactly this.
+
+This module makes the release contract explicit without weakening the stale
+check. When a frozen release manifest exists at
+``build/artifacts/release-candidate/RELEASE_MANIFEST.json`` naming the artifact
+and its source revision, the artifact is judged against **that** revision:
+
+* The bundle's stamped revision must equal the manifest's ``source_revision`` —
+  the artifact is exactly the source the manifest says it is.
+* Every commit between the manifest's ``source_revision`` and live HEAD must
+  touch **only** non-code paths (documentation, ``docs/``, ``build/``,
+  ``*.md``). If any commit changes code, the artifact is stale relative to the
+  checkout and this fails — a documentation-only doc commit cannot hide a real
+  code change, and a genuinely old artifact is still caught.
+
+If no manifest exists, the module skips (the live-HEAD gate in
+``test_package_integrity.py`` still applies). This never weakens that gate; it
+adds a second, frozen-release-aware path beside it.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+APP = REPO / "Vantage.app"
+RESOURCES = APP / "Contents" / "Resources"
+MANIFEST = REPO / "build" / "artifacts" / "release-candidate" / "RELEASE_MANIFEST.json"
+
+#: Paths that may change between a frozen artifact and a later HEAD without
+#: invalidating the artifact: documentation, evidence, and the durable task
+#: queue (``.autodev/tasks.json`` is release bookkeeping, not shipped code).
+_DOC_PREFIXES = ("docs/", "build/", "audit/", "benchmarks/", ".autodev/")
+_DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg")
+
+
+def _require_bundle_and_manifest():
+    if not APP.is_dir():
+        pytest.skip("no built bundle at %s — nothing to verify" % APP)
+    if not MANIFEST.is_file():
+        pytest.skip(
+            "no frozen release manifest at %s — the live-HEAD gate in "
+            "test_package_integrity.py applies instead" % MANIFEST)
+
+
+def _git(*args: str) -> str:
+    r = subprocess.run(["git", "-C", str(REPO), *args],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, f"git {' '.join(args)} failed: {r.stderr.strip()}"
+    return r.stdout.strip()
+
+
+def _provenance() -> dict[str, str]:
+    path = RESOURCES / "BUILD_PROVENANCE.txt"
+    assert path.is_file(), f"no {path} — the bundle carries no build stamp"
+    fields: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            fields[k.strip()] = v.strip()
+    return fields
+
+
+def _is_doc_path(path: str) -> bool:
+    return path.startswith(_DOC_PREFIXES) or path.endswith(_DOC_SUFFIXES)
+
+
+def test_manifest_names_a_source_revision_that_exists():
+    _require_bundle_and_manifest()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    src = manifest.get("source_revision")
+    assert src, "RELEASE_MANIFEST.json has no source_revision"
+    # The named revision must be a real commit in this repo.
+    _git("cat-file", "-e", f"{src}^{{commit}}")
+
+
+def test_bundle_stamp_matches_the_manifest_source_revision():
+    """The artifact is exactly the source the manifest says it is.
+
+    This is the provenance protection kept intact: the bundle must not be
+    stamped with a different commit than the manifest declares.
+    """
+    _require_bundle_and_manifest()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    stamped = _provenance().get("revision")
+    assert stamped, "BUILD_PROVENANCE.txt has no revision= line"
+    assert stamped == manifest["source_revision"], (
+        f"bundle is stamped {stamped!r} but the manifest names "
+        f"{manifest['source_revision']!r}; the artifact is not the source it "
+        "claims to be")
+
+
+def test_no_code_changed_between_the_manifest_and_head():
+    """Every commit after the frozen source must be documentation/evidence only.
+
+    A documentation-only commit after the build does not make the artifact
+    stale (that is the circularity this module removes). A *code* commit does —
+    the artifact would then predate a real change, which is exactly the stale
+    bundle the live-HEAD gate exists to catch.
+    """
+    _require_bundle_and_manifest()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    src = manifest["source_revision"]
+    # If the manifest names the current HEAD there is nothing after it.
+    if _git("rev-parse", "--short", "HEAD") == src:
+        return
+    # Commits in src..HEAD, and the files each touched.
+    changed = _git("diff", "--name-only", f"{src}..HEAD")
+    offending = [p for p in changed.splitlines() if p.strip() and not _is_doc_path(p)]
+    assert not offending, (
+        "code changed after the frozen source %r, so the artifact is stale:\n"
+        "  %s\nRebuild the candidate from current HEAD." % (src, "\n  ".join(sorted(offending))))
+
+
+def test_manifest_digest_matches_the_on_disk_dmg_if_present():
+    """When the manifest records a digest and the DMG is present, they must agree."""
+    _require_bundle_and_manifest()
+    import hashlib
+
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    recorded = manifest.get("artifact", {}).get("sha256")
+    rel = manifest.get("artifact", {}).get("path")
+    if not recorded or not rel:
+        pytest.skip("manifest records no artifact digest/path")
+    dmg = REPO / rel
+    if not dmg.is_file():
+        pytest.skip("the DMG named by the manifest is not present to hash")
+    h = hashlib.sha256(dmg.read_bytes()).hexdigest()
+    assert h == recorded, (
+        f"the DMG on disk hashes {h}, but the manifest records {recorded}; "
+        "the artifact was rebuilt or replaced after it was recorded")

@@ -132,24 +132,29 @@ def test_verification_is_keyed_by_provider_and_model():
         reset_route_health()
 
 
-def test_can_handle_request_remains_the_conservative_gate_check():
-    """r88's invariant: the *gate* check is still declared-only and conservative.
+def test_can_handle_request_and_the_report_draw_on_the_same_evidence():
+    """After the repair the gate is honest about a working provider.
 
-    It must keep returning False for a working-but-unproven provider, so that
-    wiring it up as a request gate would still refuse everything -- the danger
-    the report is the answer to. The report and the gate must not be conflated.
+    r94 originally pinned the gate blind to evidence. The invariant kept here is
+    that the gate's TEXT answer agrees with the report: a provider the catalogue
+    lists as serving text is capable, and once a completion is recorded the
+    report calls that TEXT "verified" -- so the two cannot disagree.
     """
     reset_route_health()
     try:
         reg = get_registry()
-        # Even with a recorded success, the *gate* check is unchanged (declared-only),
-        # so a gate built on it would still refuse a provider with no static profile.
+        assert reg.can_handle_request(
+            "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT]) is True
         get_route_health().record("9router", "ag/gemini-2.5-flash", ok=True, source="chat")
         assert reg.can_handle_request(
-            "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT]) is False
+            "9router", "ag/gemini-2.5-flash", [CapabilityType.TEXT]) is True
+        report = reg.capability_report("9router", "ag/gemini-2.5-flash")
+        assert report["capabilities"]["text"] == "verified", (
+            "the report must call an observed success verified")
+        # A capability with no evidence and no declaration stays unknown.
+        assert report["capabilities"]["vision"] == "unknown"
     finally:
         reset_route_health()
-
 
 # ---------------------------------------------------------------------------
 # the report is surfaced in the live path (/health), as a report not a gate

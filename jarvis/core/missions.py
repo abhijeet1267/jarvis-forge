@@ -241,6 +241,26 @@ class Mission:
             return "partial" if counts["verified"] else "unknown"
         return "verified"
 
+    # -- plan graph ---------------------------------------------------------
+    def graph_errors(self) -> List[Dict[str, Any]]:
+        """Why this plan's dependency graph cannot be executed, or ``[]``.
+
+        Computed from the stored steps, never cached and never repaired: a
+        mission recorded before creation-time validation existed is reported
+        with the graph it actually has. Nothing here rewrites the row.
+        """
+        return mission_graph_errors(self.steps)
+
+    def validate_graph(self) -> None:
+        """Raise `MissionGraphError` unless every step can become eligible.
+
+        Used by callers that must not execute a malformed plan; a mission that
+        merely loads is not rejected, so old records still read back.
+        """
+        errors = mission_graph_errors(self.steps)
+        if errors:
+            raise MissionGraphError(errors)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "mission_id": self.mission_id,
@@ -261,11 +281,171 @@ class Mission:
             "is_terminal": self.is_terminal,
             "condition_summary": self.condition_summary(),
             "verdict": self.verdict(),
+            # Read-only diagnosis of the stored plan, so an operator can see a
+            # legacy mission whose graph cannot run without anything being
+            # rewritten. An empty list is the normal case.
+            "graph_errors": self.graph_errors(),
         }
 
 
 class MissionTransitionError(ValueError):
     """An illegal state transition. Raised, never silently ignored."""
+
+
+class MissionGraphError(ValueError):
+    """A plan whose dependency graph cannot be executed as written.
+
+    Carries the structured errors so a route can report every problem at once
+    instead of the first one it hit. ``errors`` is a list of dicts with
+    ``step_id`` and ``reason``; ``str(exc)`` joins them for logs and for the
+    ``detail`` of a 4xx.
+    """
+
+    def __init__(self, errors: List[Dict[str, Any]]) -> None:
+        self.errors = list(errors or [])
+        super().__init__("; ".join(
+            f"step {e.get('step_id', '?')}: {e.get('reason', '')}"
+            for e in self.errors) or "the plan's dependency graph is invalid")
+
+
+def mission_graph_errors(steps: List[Any]) -> List[Dict[str, Any]]:
+    """Every way these steps cannot form an executable dependency graph.
+
+    The checks:
+
+    * **Duplicate step ids.** Two steps sharing an id make every reference to it
+      ambiguous and make a step's recorded status unattributable.
+    * **Empty step ids.** A blank id cannot be depended on or reported.
+    * **A dependency naming no step in the plan.** The step would stay
+      ``pending`` forever; ``scheduler.ready_steps`` treats an unknown id as
+      permanently unfinished.
+    * **A step depending on itself.** It can never become eligible.
+    * **A dependency cycle.** Every step in the cycle is permanently ineligible.
+
+    A step may depend on an id that appears *later* in the list; declaration
+    order is not execution order, so that is not an error. Only a genuinely
+    unexecutable graph is refused.
+
+    **Finished steps are exempt from the eligibility checks.** A step that is
+    ``done``, ``failed`` or ``skipped`` does not need to become eligible again,
+    and a dependency on it is satisfied (the scheduler treats those three as
+    finished). This is what keeps a legacy record readable and loadable: a
+    malformed edge that involved work which already ran is an oddity in the
+    record, not a reason to call a finished mission invalid. A malformed edge
+    that still blocks a *pending* step is reported, because that step really
+    cannot run. Creation passes only pending steps, so every malformed shape is
+    caught there.
+
+    The input is anything with ``step_id``, ``depends_on`` and optionally
+    ``status`` (a `MissionStep` or a dict's step), so the same function serves
+    creation, steering, and the read-only diagnosis on a loaded mission.
+    """
+    def _field(step: Any, name: str, default: Any) -> Any:
+        if isinstance(step, dict):
+            return step.get(name, default)
+        return getattr(step, name, default)
+
+    ids = [str(_field(step, "step_id", "") or "").strip() for step in steps]
+    statuses = [str(_field(step, "status", "pending") or "pending")
+                for step in steps]
+    errors: List[Dict[str, Any]] = []
+
+    seen: set = set()
+    duplicates: List[str] = []
+    for index, step_id in enumerate(ids):
+        if not step_id:
+            errors.append({"step_id": "", "reason":
+                           f"step {index + 1} has an empty id, which cannot be "
+                           "depended on or reported"})
+            continue
+        if step_id in seen and step_id not in duplicates:
+            duplicates.append(step_id)
+        seen.add(step_id)
+    for step_id in duplicates:
+        errors.append({"step_id": step_id, "reason": (
+            f"step id {step_id!r} appears more than once; ids must be unique "
+            "so a step's status and dependencies name exactly one step")})
+
+    # A duplicate id makes the graph ambiguous; further per-step checks on it
+    # would report noise. Keep the duplicate error and check the rest.
+    known = set(ids) - {""}
+    # A dependency on a finished step is satisfied (the scheduler treats
+    # done/failed/skipped as finished), so such an edge can never strand
+    # anything.
+    finished_ids = {step_id for step_id, status in zip(ids, statuses)
+                    if step_id and status in ("done", "failed", "skipped")}
+    dependencies: Dict[str, List[str]] = {}
+    for step, step_id, status in zip(steps, ids, statuses):
+        if not step_id:
+            continue
+        deps = [str(d) for d in (_field(step, "depends_on", None) or [])]
+        if step_id in duplicates:
+            continue
+        if status in ("done", "failed", "skipped"):
+            # It already ran (or is deliberately skipped); whether its own
+            # dependencies exist no longer decides anything.
+            continue
+        missing = [d for d in deps if d not in known]
+        self_ref = [d for d in deps if d == step_id]
+        if self_ref:
+            errors.append({"step_id": step_id, "reason":
+                           f"step {step_id} depends on itself, so it can never "
+                           "become eligible"})
+        for dep in missing:
+            label = repr(dep) if dep else "an empty id"
+            errors.append({"step_id": step_id, "reason":
+                           f"step {step_id} depends on {label}, which is not a "
+                           "step in this plan; it would stay pending forever"})
+        # Only an edge from this pending step to another still-pending step can
+        # form a cycle that matters; unknown and self edges were reported above
+        # and finished dependencies are already satisfied.
+        dependencies[step_id] = [
+            d for d in deps
+            if d in known and d != step_id and d not in finished_ids]
+
+    # Cycle detection over the edges that survived (unknown, self, and
+    # finished-dependency edges are already settled above). Kahn's algorithm:
+    # peel off steps whose dependencies are all satisfied; anything left over
+    # is in, or depends on, a cycle. O(V+E), no recursion.
+    in_degree = {step_id: len(deps) for step_id, deps in dependencies.items()}
+    dependents: Dict[str, List[str]] = {step_id: [] for step_id in dependencies}
+    for step_id, deps in dependencies.items():
+        for dep in deps:
+            dependents[dep].append(step_id)
+    ready = [step_id for step_id, count in in_degree.items() if count == 0]
+    resolved = 0
+    while ready:
+        step_id = ready.pop()
+        resolved += 1
+        for dependent in dependents[step_id]:
+            in_degree[dependent] -= 1
+            if in_degree[dependent] == 0:
+                ready.append(dependent)
+
+    if resolved != len(dependencies):
+        stranded = sorted(step_id for step_id, count in in_degree.items()
+                          if count > 0)
+        remaining = set(stranded)
+        # Every stranded step still has a dependency inside the stranded set,
+        # so walking dependencies from one must revisit a node; the closed
+        # walk contains the cycle a person needs to see.
+        walk = [stranded[0]]
+        seen_at = {stranded[0]: 0}
+        cycle = [stranded[0]]
+        while True:
+            nxt = next((dep for dep in dependencies[walk[-1]]
+                        if dep in remaining), None)
+            if nxt is None or nxt in seen_at:
+                if nxt is not None:
+                    cycle = walk[seen_at[nxt]:] + [nxt]
+                break
+            seen_at[nxt] = len(walk)
+            walk.append(nxt)
+        errors.append({"step_id": cycle[0], "reason": (
+            "dependency cycle: " + " -> ".join(cycle) +
+            "; these steps can never become eligible: " + ", ".join(stranded))})
+
+    return errors
 
 
 class MissionService:
@@ -313,7 +493,7 @@ class MissionService:
             mission.conditions.append(SuccessCondition(
                 condition_id=str(raw.get("condition_id") or f"C{len(mission.conditions) + 1}"),
                 statement=str(raw.get("statement") or ""),
-                verifier=str(raw.get("verifier") or ""),
+                verifier=_verifier_spec_text(raw.get("verifier")),
             ))
         for raw in (steps or []):
             mission.steps.append(MissionStep(
@@ -328,6 +508,15 @@ class MissionService:
 
         if not mission.request:
             raise ValueError("a mission needs the request that created it")
+
+        # A malformed dependency graph must be refused here, before the row is
+        # written. Once stored it reaches execution, where the only defence is
+        # the run-time stranded-step guard -- which catches the problem late and
+        # only on the paths that have it. Nothing has been persisted yet, so a
+        # refusal leaves no partial mission behind.
+        errors = mission_graph_errors(mission.steps)
+        if errors:
+            raise MissionGraphError(errors)
 
         self._insert(mission, actor=actor)
         log.info("mission created", extra_fields={
@@ -407,7 +596,132 @@ class MissionService:
         mission.updated_at = now
         mission.reason = reason
         mission.version += 1
+        if target in TERMINAL:
+            self._record_experience(mission)
         return mission
+
+    def _record_experience(self, mission: Mission) -> None:
+        """Keep what a finished mission actually established, as an experience.
+
+        `mission` has been a memory category since the store was written and
+        nothing ever wrote to it — checked: no code path produced one — so "what
+        did we learn when we tried this before" had no answer beyond reading the
+        mission again.
+
+        **Only missions that did real work.** Every conversational turn creates a
+        mission, so recording every terminal mission wrote one memory per
+        sentence: measured, a plain "remember that my old car plate is …" produced
+        a second memory describing the mission that remembered it, which is the
+        outcome echo three deletion tests exist to prevent. A mission earns an
+        experience when it has success conditions to report on, or when it failed
+        after starting — that is, when there is something to learn.
+
+        Two other rules:
+
+        * **The verdict is the authoritative one**, from `mission.verdict()`, which
+          is computed from independently observed conditions. An assistant saying
+          it finished is not evidence, so this never stores a claim as a success.
+        * **Only terminal states.** A running mission is not experience; recording
+          it would fill memory with work in progress that later contradicts itself.
+
+        Idempotent per mission: the content carries the mission id and the state,
+        and a re-entry into the same terminal state finds the existing record
+        rather than writing a second copy.
+        """
+        try:
+            # Something must have actually been *done*. Three tests exist to stop
+            # a conversational turn writing a second memory about itself, and the
+            # earlier gates here did not stop it: every turn creates a mission, and
+            # a recall mission verifies its own condition, so "has a verified
+            # condition" was true for "do you remember …". Measured, "a command
+            # whose only effect was reading memory wrote 1 new memories".
+            #
+            # The precise question is whether a step that changes something ran.
+            # A completed step whose tool is a read establishes nothing new, so it
+            # is not experience; a failed mission is recorded regardless, because
+            # the failure is the lesson.
+            def _did_real_work(m: Mission) -> bool:
+                try:
+                    from ..tools import build_default_registry
+
+                    registry = build_default_registry()
+                except Exception:
+                    registry = None
+                for step in m.steps:
+                    if step.status != "done":
+                        continue
+                    tool = str(step.tool or "")
+                    if not tool:
+                        continue
+                    spec = registry.get(tool) if registry is not None else None
+                    if spec is None:
+                        # Unknown tool: treat as real work rather than lose a
+                        # lesson this code cannot classify.
+                        return True
+                    # RiskLevel.READ is 0; anything above it changes something.
+                    if int(getattr(spec.risk, "value", spec.risk) or 0) > 0:
+                        return True
+                return False
+
+            # A failure is always worth remembering — the lesson is the failure.
+            # `partially_completed` is NOT: measured, a plain read ("what is on my
+            # calendar") settles as partially_completed with its step still
+            # pending and no conditions, so treating that state as an exemption
+            # let every conversational turn write an experience about itself.
+            if not _did_real_work(mission) and mission.state != MissionState.FAILED.value:
+                return
+            from ..memory.store import (MemoryScope, MemoryStore,
+                                        SOURCE_OBSERVED_TOOL_RESULT,
+                                        SOURCE_VERIFIED_MISSION_RESULT)
+
+            store = MemoryStore()
+            verdict = mission.verdict()
+            # `request` is what was asked for; `outcome` is what it promised.
+            # The dataclass has no `goal`/`project_id` — read from the fields that
+            # exist rather than inventing them.
+            asked = " ".join(str(mission.request or "").split())[:200]
+            promised = " ".join(str(mission.outcome or "").split())[:160]
+            state = str(mission.state)
+            counts = mission.condition_summary()
+            marker = f"[mission {mission.mission_id}]"
+            content = (
+                f"{marker} {asked or 'mission'} — finished as {state}, "
+                f"verdict {verdict} ({counts.get('verified', 0)} of "
+                f"{len(mission.conditions)} conditions verified)."
+            )
+            if promised:
+                content += f" It set out to: {promised}"
+            project = str((mission.scope or {}).get("project_id") or "") or None
+            # One experience per mission per outcome: a mission that is retried
+            # and ends differently is a new lesson, but the same outcome twice is
+            # not a second one.
+            existing = store.search(content, limit=5)
+            for hit in existing:
+                text = str(getattr(hit, "content", "") or "")
+                if marker in text and f"verdict {verdict}" in text:
+                    return
+            store.remember(
+                content,
+                scope=MemoryScope.LONG_TERM,
+                source="mission",
+                project_id=project,
+                category="mission",
+                # Provenance is not a label of convenience. `VERIFIED_MISSION_RESULT`
+                # is used only when the mission's own verdict is "verified" --
+                # every condition independently observed. A cancelled, failed or
+                # partial mission is still worth remembering, but it is an
+                # observed tool result, not a verified one, and saying otherwise
+                # would let a run that did not succeed be recalled as though it had.
+                source_type=(SOURCE_VERIFIED_MISSION_RESULT if verdict == "verified"
+                             else SOURCE_OBSERVED_TOOL_RESULT),
+            )
+        except Exception as exc:
+            # A memory that cannot be written must not fail the transition: the
+            # mission's state is the record that matters, and a completed mission
+            # rolled back because the memory store was busy would be worse.
+            log.info("mission experience not recorded",
+                     extra_fields={"mission_id": mission.mission_id,
+                                   "error": str(exc)[:120]})
 
     # -- steps and conditions ----------------------------------------------
     def mark_step(self, mission_id: str, step_id: str, *, status: str,
@@ -470,6 +784,17 @@ class MissionService:
             raise MissionTransitionError(f"no mission {mission_id!r}")
 
         _apply(mission, steps=steps, reason=reason)
+
+        # A revision replaces the remaining plan, so it must pass the same graph
+        # check creation does -- otherwise steering is a way to smuggle a plan
+        # that cannot run past the validation added at create time. Nothing is
+        # written yet: `_apply` only changed the in-memory copy, so a refusal
+        # leaves the stored row exactly as it was. Steps that already ran keep
+        # their status and are exempt inside `mission_graph_errors`, so a
+        # revision is judged only on the work it is actually proposing.
+        errors = mission_graph_errors(mission.steps)
+        if errors:
+            raise MissionGraphError(errors)
 
         self.db.execute(
             """UPDATE missions
@@ -577,6 +902,19 @@ def _iso(epoch: float) -> str:
 
     return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
 
+def _verifier_spec_text(raw: Any) -> str:
+    """The stored form of a condition's verifier spec: JSON, never ``str()``.
+
+    A condition's verifier is data `mission_runner._verifier_from_spec` reads
+    back with `json.loads`. Callers pass either a ready JSON string or the
+    declarative dict itself, so a dict is serialised here. `str(dict)` would
+    store a Python repr, which is not JSON and parses to nothing -- the
+    condition then stays UNKNOWN forever with a spec that looks populated.
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, sort_keys=True)
+    return str(raw or "")
+
 
 def _from_row(row: Any) -> Mission:
     def _load(value: Any, default: Any) -> Any:
@@ -591,7 +929,7 @@ def _from_row(row: Any) -> Mission:
         SuccessCondition(
             condition_id=str(c.get("condition_id") or ""),
             statement=str(c.get("statement") or ""),
-            verifier=str(c.get("verifier") or ""),
+            verifier=_verifier_spec_text(c.get("verifier")),
             status=str(c.get("status") or ConditionStatus.PENDING.value),
             observation=str(c.get("observation") or ""),
             evidence=list(c.get("evidence") or []),

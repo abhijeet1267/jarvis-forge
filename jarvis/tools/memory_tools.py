@@ -41,12 +41,21 @@ async def remember_fact(
     except ValueError:
         privacy_enum = PrivacyLevel.INTERNAL
 
+    # Categorised the same way an automatically extracted memory is, so the
+    # Memory Centre's tabs see explicit and implicit memories alike. Without
+    # this, "remember this framework" landed uncategorised and the Procedures
+    # tab -- which filters on category -- could never show it.
+    from ..memory.extract import classify
+
+    candidate = classify(content)
     item = ctx.memory.remember(
         content,
         scope=scope_enum,
         source="user",
         project_id=project_id,
         privacy=privacy_enum,
+        category=candidate.category if candidate else "",
+        summary=candidate.reason if candidate else "",
     )
     return ok(
         "remember_fact",
@@ -160,20 +169,29 @@ async def search_memory(ctx: ToolContext, query: str = "", since: str = "",
     # The retrieval block promised to say which retrievers contributed; the reason
     # one of them did not was being discarded two layers down. A recalled fact and a
     # recall that lost its semantic half deserve different sentences.
-    degraded = ""
+    #
+    # It is returned as *data*, not appended to the sentence. This used to read
+    # "… ranking algorithm. (semantic search was unavailable, so this is
+    # keyword-only: HTTP Error 400: Bad Request)" — measured in a live reply on
+    # 2026-11-26. An HTTP status in a chat answer is noise to the reader and
+    # invites the model to reason about transport instead of the question. The
+    # detail still reaches the surface through `retrieval` and `degraded_note`,
+    # where an inspector can show it and the answer text stays clean.
+    degraded_note = ""
     if retrieval.get("error"):
-        degraded = (
-            f" (semantic search was unavailable, so this is keyword-only: "
-            f"{retrieval['error']})"
+        degraded_note = (
+            "Semantic search is unavailable, so this used keyword matching only. "
+            f"Reason: {retrieval['error']}"
         )
 
     if not ranked:
         return ok(
             "search_memory",
-            f"I have nothing stored about {query!r} yet.{degraded}",
+            f"I have nothing stored about {query!r} yet.",
             device=ctx.device_id,
             results=[],
             retrieval=retrieval,
+            degraded_note=degraded_note,
             top_is_echo=False,
         )
 
@@ -192,11 +210,12 @@ async def search_memory(ctx: ToolContext, query: str = "", since: str = "",
     )
     return ok(
         "search_memory",
-        f"Here is what I remember{clause}: {top['content']}{degraded}",
+        f"Here is what I remember{clause}: {top['content']}",
         device=ctx.device_id,
         query=query,
         results=results,
         retrieval=retrieval,
+        degraded_note=degraded_note,
         top_is_echo=top["is_echo"],
     )
 

@@ -1,0 +1,220 @@
+"""Turn a natural-language goal into a validated, dependency-aware task graph.
+
+:mod:`jarvis.coding.agent_team` runs a mission, but it takes hand-written task
+dicts. This module is the missing front half: it asks a model to decompose a
+free-form goal into tasks, then *validates* that graph before anyone runs it.
+
+The output of :func:`plan_from_goal` is a plain dict whose ``tasks`` list is
+already in the exact shape :class:`AgentTeam` consumes (``id``, ``depends_on``,
+``writes``, plus a ``goal``/``description`` prompt for the worker), so a caller
+can pass ``plan["tasks"]`` straight to ``AgentTeam().run(...)``.
+
+Rules enforced structurally, never by "fixing" the plan:
+
+* **Shape is strict.** Every task must be an object carrying only the declared
+  fields; unknown keys are refused rather than ignored, so a model cannot smuggle
+  in an ``approved``/``permissions``/``risk`` field that a later reader might
+  honour. This is the same posture :mod:`jarvis.core.mission_goals` takes.
+* **The graph is validated by the team's own validator.** Cycles, a dependency on
+  a task that does not exist, duplicate ids, and two tasks writing the same file
+  are all refused with the team's :class:`AgentTeamError`, returned as
+  ``{"ok": False, "error": ...}``. Nothing is silently reordered or deduplicated.
+* **The planner is injectable.** ``planner`` is a ``complete_json``-shaped
+  callable ``(system, user, *, task_type, timeout) -> Optional[dict]``. The
+  default resolves the gateway router lazily; tests pass a fake. A planner that
+  does not answer, returns malformed output, or raises yields ``ok=False`` -- it
+  is never turned into a plausible-looking plan.
+
+Planning has no authority. This module never writes a file, never runs a task,
+and never grants a permission: it turns a goal into a dict and stops. Whether a
+task is allowed to run remains the job of the permission engine downstream.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+from .agent_team import AgentTeam, AgentTeamError
+
+#: A model helper matching ``ModelRouter.complete_json``: it takes a system and
+#: a user prompt and returns a parsed JSON object, or ``None`` when the model was
+#: unreachable or its answer was not JSON. Injected so tests need no network.
+Planner = Callable[..., Awaitable[Optional[Dict[str, Any]]]]
+
+#: The only fields a task may carry. Anything else is a refusal -- see the
+#: module docstring. ``goal``/``description`` are produced here, not accepted
+#: from the model, so the model cannot address the worker directly.
+_TASK_FIELDS = frozenset({"id", "description", "depends_on", "writes"})
+
+#: The only top-level key a plan may carry.
+_PLAN_FIELDS = frozenset({"tasks"})
+
+
+def _system_prompt(max_tasks: int) -> str:
+    return (
+        "You turn a person's coding goal into a small dependency-aware task graph. "
+        "Reply with ONE JSON object and nothing else -- no prose, no code fences.\n"
+        "Allowed shape:\n"
+        '  {"tasks": [{"id": "t1", "description": "one sentence of what to '
+        'change", "depends_on": [], "writes": ["relative/path.py"]}]}\n'
+        "Rules:\n"
+        "- Each task has a unique short id, a one-sentence description, the ids "
+        "it depends_on, and the files it writes.\n"
+        "- Use depends_on ONLY for real ordering: a task that needs another "
+        "task's output. Independent work must not depend on each other, so it "
+        "can run concurrently.\n"
+        "- 'writes' lists each file the task creates or edits; two tasks must "
+        "never write the same file.\n"
+        "- Every depends_on must name a task id in this plan, and dependencies "
+        "must not form a cycle.\n"
+        f"- Use at most {max_tasks} tasks.\n"
+        "- Never add fields, permissions, approvals, commands or risk tiers. "
+        "Only the fields above.\n"
+    )
+
+
+def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+    """Validate a planner's JSON answer into team-ready tasks, or an error.
+
+    Returns ``(tasks, "")`` on success or ``(None, reason)``. This is the shape
+    gate: graph-level rules (cycles, unknown deps, overlapping writers) are left
+    to :class:`AgentTeam`, which owns them, and are applied by the caller.
+    """
+    if not isinstance(raw, dict):
+        return None, "the planner did not return a JSON object"
+
+    unknown_top = set(raw) - _PLAN_FIELDS
+    if unknown_top:
+        return None, f"the plan has undeclared field(s): {sorted(unknown_top)}"
+
+    tasks_raw = raw.get("tasks")
+    if not isinstance(tasks_raw, list):
+        return None, "the plan has no 'tasks' list"
+    if not tasks_raw:
+        return None, "the plan has no tasks"
+    if len(tasks_raw) > max_tasks:
+        return None, f"the plan has {len(tasks_raw)} tasks; at most {max_tasks} allowed"
+
+    tasks: List[Dict[str, Any]] = []
+    for index, item in enumerate(tasks_raw):
+        if not isinstance(item, dict):
+            return None, f"task #{index} is not an object"
+        unknown = set(item) - _TASK_FIELDS
+        if unknown:
+            return None, f"task #{index} has undeclared field(s): {sorted(unknown)}"
+
+        tid = item.get("id")
+        if not isinstance(tid, str) or not tid.strip():
+            return None, f"task #{index} has no valid 'id'"
+        tid = tid.strip()
+
+        description = item.get("description")
+        if not isinstance(description, str) or not description.strip():
+            return None, f"task {tid!r} has no 'description'"
+        description = description.strip()
+
+        depends_on = item.get("depends_on", [])
+        if depends_on is None:
+            depends_on = []
+        if not isinstance(depends_on, list) or not all(
+                isinstance(d, str) and d.strip() for d in depends_on):
+            return None, f"task {tid!r}: 'depends_on' must be a list of task ids"
+
+        writes = item.get("writes", [])
+        if writes is None:
+            writes = []
+        if not isinstance(writes, list) or not all(
+                isinstance(w, str) and w.strip() for w in writes):
+            return None, f"task {tid!r}: 'writes' must be a list of file paths"
+
+        tasks.append({
+            "id": tid,
+            # The worker reads 'goal'; 'description' keeps the plan readable.
+            "description": description,
+            "goal": description,
+            "depends_on": [d.strip() for d in depends_on],
+            "writes": [w.strip() for w in writes],
+        })
+    return tasks, ""
+
+
+def _default_planner() -> Optional[Planner]:
+    """Resolve the gateway router's ``complete_json`` lazily, or ``None``.
+
+    Never constructed at import time: the gateway is heavy and may be
+    unconfigured. A router that cannot be built means "no model", reported
+    honestly by the caller rather than crashing.
+    """
+    try:
+        from ..gateway.router import ModelRouter
+        return ModelRouter().complete_json
+    except Exception:  # noqa: BLE001 - no model configured is a reportable state
+        return None
+
+
+async def plan_from_goal(
+    goal: str,
+    *,
+    repo: Optional[str] = None,
+    planner: Optional[Planner] = None,
+    max_tasks: int = 6,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """Decompose ``goal`` into a validated task graph for :class:`AgentTeam`.
+
+    On success returns ``{"ok": True, "goal", "tasks", "order", "count"}`` where
+    ``tasks`` is directly runnable by ``AgentTeam().run(project, plan["tasks"])``
+    and ``order`` is the topological launch order. On any failure -- empty goal,
+    no planner, a planner that does not answer or raises, malformed output, or an
+    invalid graph (cycle, unknown dependency, two tasks writing one file, over
+    ``max_tasks``) -- returns ``{"ok": False, "goal", "error": ...}`` and never a
+    fabricated plan.
+    """
+    clean_goal = (goal or "").strip()
+    if not clean_goal:
+        return {"ok": False, "goal": clean_goal, "error": "the goal is empty"}
+
+    if not isinstance(max_tasks, int) or max_tasks < 1:
+        return {"ok": False, "goal": clean_goal,
+                "error": "max_tasks must be a positive integer"}
+
+    active_planner = planner if planner is not None else _default_planner()
+    if active_planner is None:
+        return {"ok": False, "goal": clean_goal,
+                "error": "no model planner is configured"}
+
+    context = repo.strip() if isinstance(repo, str) and repo.strip() else "(not specified)"
+    user_prompt = f"Repo: {context}\nGoal: {clean_goal}"
+
+    try:
+        raw = await active_planner(
+            _system_prompt(max_tasks), user_prompt,
+            task_type="planning", timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - a planner failure is a reportable result
+        return {"ok": False, "goal": clean_goal,
+                "error": f"the planner raised {type(exc).__name__}: {exc}"}
+
+    if raw is None:
+        return {"ok": False, "goal": clean_goal,
+                "error": "the planner did not produce a plan"}
+
+    tasks, problem = _clean_plan(raw, max_tasks)
+    if tasks is None:
+        return {"ok": False, "goal": clean_goal, "error": problem}
+
+    # Graph-level validation reuses the team's own rules: cycles, unknown
+    # dependencies, duplicate ids and overlapping writers are all refused there.
+    # We never repair the graph -- an invalid plan is reported, not fixed.
+    try:
+        planned = AgentTeam().plan(tasks)
+    except AgentTeamError as exc:
+        return {"ok": False, "goal": clean_goal, "error": str(exc)}
+
+    return {
+        "ok": True,
+        "goal": clean_goal,
+        "tasks": planned["tasks"],
+        "order": planned["order"],
+        "count": len(planned["tasks"]),
+    }

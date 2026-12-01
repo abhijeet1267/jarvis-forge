@@ -15,6 +15,10 @@ import com.vantage.companion.ui.navigation.AppNavigation
 import com.vantage.companion.ui.setup.SetupScreen
 import com.vantage.companion.ui.setup.SetupViewModel
 import com.vantage.companion.ui.theme.Background
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import com.vantage.companion.ui.theme.VantageTheme
 import com.vantage.companion.voice.VoiceController
 
@@ -23,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var setupViewModel: SetupViewModel
     private lateinit var voiceController: VoiceController
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as VantageApplication
@@ -35,15 +40,29 @@ class MainActivity : ComponentActivity() {
 
         setupViewModel = ViewModelProvider(
             this,
-            SetupViewModel.Factory(apiClient, sessionStore),
+            SetupViewModel.Factory(apiClient, sessionStore, applicationContext),
         )[SetupViewModel::class.java]
 
         handleIntent(intent)
 
         setContent {
             VantageTheme {
+                // Compose keys its accessibility tree by semantics, so a
+                // `Modifier.testTag` is invisible to UIAutomator -- and to any
+                // external driver -- unless the root opts in here. Without it
+                // the pairing form's three fields were distinguishable only by
+                // tap order, which is exactly the coordinate-driven interaction
+                // this project forbids: typing into "the second field" put the
+                // laptop address there and the fingerprint into the pairing
+                // code. Measured 2026-11-29.
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    // Compose 1.7 exposes `testTagsAsResourceId` as a semantics
+                    // property, and only on a node that opts in does a
+                    // `Modifier.testTag` reach UIAutomator. Without it the
+                    // pairing form's fields were addressable only by tap order.
+                    modifier = Modifier.fillMaxSize().semantics {
+                        testTagsAsResourceId = true
+                    },
                     color = Background,
                 ) {
                     val hasSession by sessionStore.hasSession

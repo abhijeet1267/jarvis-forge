@@ -90,9 +90,21 @@ def _osascript(script: str, args: List[str], timeout: float = 8.0) -> Tuple[int,
 
     Kept as a module function rather than inlined so the refusal paths can be proven without an
     event ever reaching a desktop.
+
+    A stall is returned, not raised. ``subprocess.run(timeout=...)`` raises
+    ``TimeoutExpired``, and nothing up the call stack caught it, so a slow
+    ``osascript`` -- a machine under load, or macOS showing an automation
+    permission sheet -- turned "I could not click" into an exception out of the
+    tool. Measured in a full-suite run: two desktop-control tests failed with a
+    raw ``subprocess.TimeoutExpired`` while passing in isolation. Every caller
+    here already treats a non-zero code as a refusal and reports it, so a timeout
+    belongs on that same path with the reason stated.
     """
-    completed = subprocess.run(["osascript", "-e", script, *args],
-                               capture_output=True, text=True, timeout=timeout)
+    try:
+        completed = subprocess.run(["osascript", "-e", script, *args],
+                                   capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 1, f"osascript did not answer within {timeout:g}s"
     return completed.returncode, (completed.stdout or completed.stderr).strip()
 
 

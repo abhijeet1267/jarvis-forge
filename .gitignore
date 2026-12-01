@@ -9,6 +9,9 @@
 
 # --- Python -----------------------------------------------------------------
 .venv/
+# A worktree may symlink .venv to the shared one; a trailing slash matches
+# only a directory, so the link showed up as untracked and could be committed.
+.venv
 venv/
 env/
 __pycache__/
@@ -115,3 +118,10 @@ tools/input_probe/vantage-probe
 # Agent worktrees and staged build artifacts are not source.
 .claude/worktrees/
 native/desktop_executor/vantage-desktop.staging
+
+# The assembled Mac bundle and its icon set are build output. `assemble_app.sh`
+# writes them into the repo root, so without this a stray `git add -A` would
+# commit a several-hundred-megabyte app (and its staged Python site-packages)
+# as if it were source.
+/Vantage.app/
+/Vantage.iconset/

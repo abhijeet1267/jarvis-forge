@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// Vantage's visual language: warm-white, ivory, emerald and champagne gold.
+/// Vantage's visual language: **Aurora** — porcelain white, platinum silver and
+/// classic gold, with restrained RGB accents reserved for live intelligence.
 ///
 /// Light is the designed appearance. Every colour is a *dynamic* NSColor pair, so
 /// the app still behaves in dark mode instead of forcing one scheme — the earlier
@@ -10,40 +11,111 @@ import AppKit
 /// screen cannot drift into its own palette.
 ///
 /// Rules this file exists to enforce:
-/// - one accent for primary action and success (emerald), one for emphasis (gold);
-/// - gold is a *border and small accent*, never a large fill;
+/// - the identity is white / silver / gold — never dark blue or black surfaces;
+/// - gold is the primary accent, and gold **text** uses the deep antique tone,
+///   never pale gold on white (that fails contrast);
+/// - RGB (violet / azure / emerald / rose / amber / crimson) appears only where
+///   it *means* something — AI activity, processing, verified execution,
+///   creativity, attention, error. It is never decoration;
 /// - text hierarchy is three levels, not ad-hoc opacity values;
-/// - spacing and radii come from the scale, so screens line up without guessing.
+/// - spacing, radii and type sizes come from the scale, so screens line up
+///   without guessing.
+///
+/// The token *names* (`accent`, `gold`, `warning`…) predate this palette and are
+/// used by screens throughout the app. They are kept so the visual change does
+/// not require touching 1,900 source files; only their values moved, and the
+/// semantic Aurora names below are added for new work.
 enum V {
-    // MARK: - Colour tokens
+    // MARK: - Surfaces
 
-    static let background = Color(nsColor: .vBackground)
-    static let surface = Color(nsColor: .vSurface)
-    static let surfaceAlt = Color(nsColor: .vSurfaceAlt)
-    static let sidebar = Color(nsColor: .vSidebar)
+    /// Main application background — porcelain white.
+    static var background: Color { Color(nsColor: .vBackground) }
+    /// Main content surface — pure white.
+    static var surface: Color { Color(nsColor: .vSurface) }
+    /// Secondary surface — silver mist.
+    static var surfaceAlt: Color { Color(nsColor: .vSurfaceAlt) }
+    /// Sidebar — platinum white.
+    static var sidebar: Color { Color(nsColor: .vSidebar) }
+    /// Elevated card — pearl white.
+    static var elevated: Color { Color(nsColor: .vElevated) }
+    /// Selected row background — champagne cream.
+    static var selected: Color { Color(nsColor: .vSelected) }
 
-    static let text = Color(nsColor: .vText)
-    static let textSecondary = Color(nsColor: .vTextSecondary)
-    static let textTertiary = Color(nsColor: .vTextTertiary)
+    // MARK: - Text
 
-    static let accent = Color(nsColor: .vAccent)            // emerald
-    static let accentPressed = Color(nsColor: .vAccentPressed)
-    static let accentSoft = Color(nsColor: .vAccentSoft)    // emerald tint for fills
+    /// Primary text — graphite.
+    static var text: Color { Color(nsColor: .vText) }
+    /// Secondary text — slate grey.
+    static var textSecondary: Color { Color(nsColor: .vTextSecondary) }
+    /// Muted information and metadata — steel grey.
+    static var textTertiary: Color { Color(nsColor: .vTextTertiary) }
+    /// Disabled text — muted silver.
+    static var textDisabled: Color { Color(nsColor: .vTextDisabled) }
 
-    static let gold = Color(nsColor: .vGold)                // champagne
-    static let goldBorder = Color(nsColor: .vGoldBorder)
-    static let goldSoft = Color(nsColor: .vGoldSoft)
+    // MARK: - Classic gold
 
-    static let border = Color(nsColor: .vBorder)
-    static let divider = Color(nsColor: .vDivider)
-    static let fill = Color(nsColor: .vFill)                // subtle hover/quiet fill
+    /// Primary accent — classic gold. Use for the single most important action
+    /// on a screen, and for small emphasis borders. Not a large fill.
+    static var accent: Color { Color(nsColor: .vAccent) }
+    static var accentPressed: Color { Color(nsColor: .vAccentPressed) }
+    /// Pale gold tint for fills behind gold text.
+    static var accentSoft: Color { Color(nsColor: .vAccentSoft) }
 
-    static let danger = Color(nsColor: .vDanger)
-    static let dangerSoft = Color(nsColor: .vDangerSoft)
-    static let warning = Color(nsColor: .vWarning)
-    static let warningSoft = Color(nsColor: .vWarningSoft)
-    static let success = accent
-    static let successSoft = accentSoft
+    /// Premium highlight — champagne gold.
+    static var gold: Color { Color(nsColor: .vGold) }
+    /// Soft highlight — pale gold, for borders and hairlines.
+    static var goldBorder: Color { Color(nsColor: .vGoldBorder) }
+    /// Ivory gold background, for selected/emphasis surfaces.
+    static var goldSoft: Color { Color(nsColor: .vGoldSoft) }
+    /// Accessible gold **text** — deep antique gold. Gold-coloured body text on
+    /// white must use this, not `gold` or `goldBorder`.
+    static var goldText: Color { Color(nsColor: .vGoldText) }
+
+    // MARK: - Lines and fills
+
+    /// Border — soft silver.
+    static var border: Color { Color(nsColor: .vBorder) }
+    /// Stronger border — brushed silver.
+    static var borderStrong: Color { Color(nsColor: .vBorderStrong) }
+    static var divider: Color { Color(nsColor: .vDivider) }
+    /// Subtle hover/quiet fill — silver mist at low weight.
+    static var fill: Color { Color(nsColor: .vFill) }
+
+    // MARK: - Status
+
+    /// Verified execution / connected — emerald (RGB). Also the success colour.
+    static var success: Color { Color(nsColor: .vEmerald) }
+    static var successSoft: Color { Color(nsColor: .vEmeraldSoft) }
+    /// Error — crimson (RGB).
+    static var danger: Color { Color(nsColor: .vDanger) }
+    static var dangerSoft: Color { Color(nsColor: .vDangerSoft) }
+    /// Attention / caution — amber (RGB). Deliberately distinct from gold so a
+    /// warning is never mistaken for brand emphasis.
+    static var warning: Color { Color(nsColor: .vWarning) }
+    static var warningSoft: Color { Color(nsColor: .vWarningSoft) }
+
+    // MARK: - Semantic RGB accents
+    //
+    // These mean something. Use them for *live* state, never as surface colour.
+
+    /// AI intelligence / reasoning activity.
+    static var violet: Color { Color(nsColor: .vViolet) }
+    static var violetSoft: Color { Color(nsColor: .vVioletSoft) }
+    /// Active processing / in-flight work.
+    static var azure: Color { Color(nsColor: .vAzure) }
+    static var azureSoft: Color { Color(nsColor: .vAzureSoft) }
+    /// Verified execution — aliases `success`.
+    static var emerald: Color { Color(nsColor: .vEmerald) }
+    static var emeraldSoft: Color { Color(nsColor: .vEmeraldSoft) }
+    /// Creativity / generated artifacts.
+    static var rose: Color { Color(nsColor: .vRose) }
+    static var roseSoft: Color { Color(nsColor: .vRoseSoft) }
+    /// Attention — aliases `warning`.
+    static var amber: Color { Color(nsColor: .vWarning) }
+    /// Error — aliases `danger`.
+    static var crimson: Color { Color(nsColor: .vDanger) }
+    /// Connected / live link — jade.
+    static var jade: Color { Color(nsColor: .vJade) }
 
     // MARK: - Metrics
 
@@ -61,12 +133,14 @@ enum V {
 
     enum Radius {
         static let control: CGFloat = 7
+        static let button: CGFloat = 9
         static let card: CGFloat = 12
+        static let container: CGFloat = 16
         static let pill: CGFloat = 999
     }
 
     enum Font {
-        static let pageTitle = SwiftUI.Font.system(size: 24, weight: .semibold, design: .default)
+        static let pageTitle = SwiftUI.Font.system(size: 26, weight: .semibold, design: .default)
         static let sectionTitle = SwiftUI.Font.system(size: 13, weight: .semibold)
         static let cardTitle = SwiftUI.Font.system(size: 14, weight: .semibold)
         static let body = SwiftUI.Font.system(size: 13)
@@ -74,6 +148,14 @@ enum V {
         static let label = SwiftUI.Font.system(size: 12, weight: .medium)
         static let caption = SwiftUI.Font.system(size: 11)
         static let mono = SwiftUI.Font.system(size: 11, design: .monospaced)
+        /// Technical output, paths, ids, logs — monospaced and selectable.
+        static let monoBody = SwiftUI.Font.system(size: 12, design: .monospaced)
+    }
+
+    enum Shadow {
+        /// Cards sit on the page by border weight, not by heavy drop shadow.
+        static let card = Color.black.opacity(0.04)
+        static let raised = Color.black.opacity(0.08)
     }
 
     // MARK: - Motion
@@ -88,8 +170,17 @@ enum V {
         !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    /// Hover feedback — 80–120 ms is the design target; 0.12 keeps it responsive
+    /// without looking abrupt.
+    static let hover: Animation = .easeOut(duration: 0.12)
+    /// Button interaction — 100–150 ms.
+    static let press: Animation = .easeOut(duration: 0.13)
+    /// Selection / navigation transition — 120–180 ms.
     static let quick: Animation = .easeOut(duration: 0.16)
+    /// Panel expansion — 180–250 ms.
     static let standard: Animation = .easeInOut(duration: 0.22)
+    /// Sidebar collapse.
+    static let sidebarTransition: Animation = .easeInOut(duration: 0.2)
 
     static func animate<Result>(_ animation: Animation = quick,
                                 _ body: () throws -> Result) rethrows -> Result {
@@ -101,38 +192,107 @@ enum V {
 // MARK: - Dynamic colour definitions
 
 extension NSColor {
-    fileprivate static func pair(light: String, dark: String) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return NSColor(hex: isDark ? dark : light)
+    /// Resolves the light/dark/white choice **eagerly**, from the stored
+    /// appearance preference.
+    ///
+    /// Two measured failures shaped this:
+    ///
+    /// 1. With `NSColor(name:dynamicProvider:)`, choosing Classic White moved
+    ///    the checkmark and changed no pixel — the two captures were identical.
+    ///    AppKit memoises a dynamic colour's value per appearance *impression*,
+    ///    and both light themes share `.aqua`, so no new impression is ever made
+    ///    and the first value wins for the life of the process. Dark appeared to
+    ///    work only because it also changes `preferredColorScheme`.
+    ///
+    /// 2. Resolving eagerly against `NSApp.effectiveAppearance` is also wrong.
+    ///    Measured: with the app's own preference set to Aurora Light on a
+    ///    dark-mode Mac, the whole window rendered charcoal, because the app-wide
+    ///    effective appearance is the *system's* and says nothing about the
+    ///    per-window `.preferredColorScheme` the scene applies.
+    ///
+    /// So the single source of truth is the same stored preference that
+    /// `preferredColorScheme` is derived from. Reading it here means the tokens
+    /// and the scene can never disagree about which scheme is in force.
+    fileprivate static func pair(light: String, dark: String,
+                                 white: String? = nil) -> NSColor {
+        switch VantageAppearance.storedChoice {        case .dark:
+            return NSColor(hex: dark)
+        case .classicWhite:
+            // A real option in Settings → Appearance, so it has to actually
+            // differ: the same structure with the warm porcelain taken out.
+            return NSColor(hex: white ?? light)
+        case .aurora, .system:
+            // `.system` has no fixed palette of its own; follow the system,
+            // which is what `preferredColorScheme(nil)` does for the scene.
+            if VantageAppearance.storedChoice == .system,
+               NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+                return NSColor(hex: dark)
+            }
+            return NSColor(hex: light)
         }
     }
 
-    static let vBackground = pair(light: "FAFAF7", dark: "17181A")
-    static let vSurface = pair(light: "FFFFFF", dark: "1F2124")
-    static let vSurfaceAlt = pair(light: "F4F2EA", dark: "25272B")
-    static let vSidebar = pair(light: "F2F0E8", dark: "1B1D20")
+    // Surfaces — Aurora light values are the specification; dark values are
+    // neutral charcoal derivatives (never navy, never pure black).
+    //
+    // The light values are **warm**: r ≥ g ≥ b on every one of them. The previous
+    // set was cool-blue (b > r by 3–6), which is a different identity from the
+    // white / silver / gold this file claims to be — measured from the values
+    // themselves, not judged by eye. Lightness order and the separation between
+    // levels are preserved, so nothing else had to move with them.
+    //
+    // The `white:` argument is Classic White: the same Aurora structure with
+    // the warm porcelain cast removed, so the two light options are visibly
+    // different rather than two names for one palette.
+    static var vBackground: NSColor { pair(light: "FAF9F6", dark: "16171A", white: "FFFFFF") }
+    static var vSurface: NSColor { pair(light: "FFFFFF", dark: "1D1E22", white: "FFFFFF") }
+    static var vSurfaceAlt: NSColor { pair(light: "F0EEE9", dark: "23252A", white: "F1F2F4") }
+    static var vSidebar: NSColor { pair(light: "F2F0EB", dark: "191A1E", white: "F5F6F8") }
+    static var vElevated: NSColor { pair(light: "FDFCF9", dark: "22242A", white: "FFFFFF") }
+    static var vSelected: NSColor { pair(light: "F8F1E3", dark: "2F2A1E", white: "FBF4E4") }
 
-    static let vText = pair(light: "252821", dark: "ECEDE8")
-    static let vTextSecondary = pair(light: "6B6F66", dark: "A7AAA2")
-    static let vTextTertiary = pair(light: "8E928A", dark: "7E827A")
+    // Text
+    static var vText: NSColor { pair(light: "30343B", dark: "EDEEF1") }
+    static var vTextSecondary: NSColor { pair(light: "5D6570", dark: "A8AEB8") }
+    // Tertiary is metadata only (code-block captions, provenance badges), but it
+    // still has to be readable: against the darkest light surface the warm
+    // palette introduced it measured 3.6:1 at its old value. This clears 4.5:1
+    // on all six light surfaces while staying distinguishable from secondary.
+    static var vTextTertiary: NSColor { pair(light: "636B76", dark: "868D98") }
+    static var vTextDisabled: NSColor { pair(light: "A0A7B0", dark: "5A6069") }
 
-    static let vAccent = pair(light: "16845B", dark: "3FBF8A")
-    static let vAccentPressed = pair(light: "116B49", dark: "34A576")
-    static let vAccentSoft = pair(light: "E7F3ED", dark: "1E3A2E")
+    // Classic gold
+    static var vAccent: NSColor { pair(light: "B89442", dark: "D6B665") }
+    static var vAccentPressed: NSColor { pair(light: "9C7C34", dark: "C4A455") }
+    static var vAccentSoft: NSColor { pair(light: "FAF4E5", dark: "332C1C") }
+    static var vGold: NSColor { pair(light: "D4AF37", dark: "E2C463") }
+    static var vGoldBorder: NSColor { pair(light: "EBD9A6", dark: "4C4126") }
+    static var vGoldSoft: NSColor { pair(light: "FAF4E5", dark: "2C2718") }
+    // Deep antique gold: the only gold permitted as text on a light surface.
+    static var vGoldText: NSColor { pair(light: "7D6024", dark: "E4C77E") }
 
-    static let vGold = pair(light: "C6A45A", dark: "D9BC7C")
-    static let vGoldBorder = pair(light: "E4D5B2", dark: "4A4130")
-    static let vGoldSoft = pair(light: "FBF6E9", dark: "2E2A20")
+    // Lines
+    static var vBorder: NSColor { pair(light: "DDE2E8", dark: "33363C") }
+    static var vBorderStrong: NSColor { pair(light: "C5CBD3", dark: "43474E") }
+    static var vDivider: NSColor { pair(light: "E8ECF0", dark: "2B2E33") }
+    static var vFill: NSColor { pair(light: "F2F4F7", dark: "26282D") }
 
-    static let vBorder = pair(light: "E6E2D8", dark: "34373C")
-    static let vDivider = pair(light: "EDEAE2", dark: "2E3136")
-    static let vFill = pair(light: "F7F6F1", dark: "26282C")
+    // Status
+    static var vDanger: NSColor { pair(light: "C94C55", dark: "EC8089") }
+    static var vDangerSoft: NSColor { pair(light: "FBECEC", dark: "3A2325") }
+    static var vWarning: NSColor { pair(light: "CF9138", dark: "E3AE62") }
+    static var vWarningSoft: NSColor { pair(light: "FBF2E3", dark: "38301F") }
+    static var vEmerald: NSColor { pair(light: "2E9D78", dark: "4FC29B") }
+    static var vEmeraldSoft: NSColor { pair(light: "E8F5F0", dark: "1D3730") }
 
-    static let vDanger = pair(light: "B3261E", dark: "F2938C")
-    static let vDangerSoft = pair(light: "FCEDEB", dark: "3A2220")
-    static let vWarning = pair(light: "97620B", dark: "E0B05A")
-    static let vWarningSoft = pair(light: "FDF4E3", dark: "37301F")
+    // Semantic RGB
+    static var vViolet: NSColor { pair(light: "9271D6", dark: "AE93E6") }
+    static var vVioletSoft: NSColor { pair(light: "F1ECFA", dark: "2B2440") }
+    static var vAzure: NSColor { pair(light: "42A5DE", dark: "6CBEEA") }
+    static var vAzureSoft: NSColor { pair(light: "EAF4FB", dark: "1C313E") }
+    static var vRose: NSColor { pair(light: "DC7CA7", dark: "E89BBC") }
+    static var vRoseSoft: NSColor { pair(light: "FBEDF3", dark: "3A2430") }
+    static var vJade: NSColor { pair(light: "38A77D", dark: "56C096") }
 }
 
 extension NSColor {

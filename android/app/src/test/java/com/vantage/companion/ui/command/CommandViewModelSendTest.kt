@@ -70,6 +70,12 @@ class CommandViewModelSendTest {
     private fun viewModel(): CommandViewModel {
         val store = SessionStore(InMemorySharedPreferences(), InMemorySharedPreferences())
         store.saveBackendURL(server.url("/").toString().trimEnd('/'))
+        // The client refuses to carry a session token with no host to verify it
+        // against, so a fixture that stores one must pin too. MockWebServer is
+        // plain http, so the pin is never exercised -- its presence is what
+        // makes this the same state a paired device is in.
+        store.saveCertFingerprint(
+            "3DF3CB13C0F3760315C86D71DA911286BA69E648421D4136348F0DDFE9E3E435")
         store.saveSession("session-token", "phone")
         return CommandViewModel(VantageApiClient(store), store)
     }
@@ -180,5 +186,52 @@ class CommandViewModelSendTest {
         // Text chat is independent of speech: nothing in the send path reads it.
         assertEquals(1, server.requestCount)
         assertTrue(vm.history.value.any { it.role == CommandRole.ASSISTANT })
+    }
+
+    /**
+     * A blank `mission_id` is not a mission.
+     *
+     * Measured 2026-11-29 on the emulator against a real backend: an
+     * unrecognised command came back `intent: unknown`, `mission_id: ""`, and
+     * the transcript offered "View mission" anyway. Tapping it requested
+     * `/missions/` and took a 307 -- a dead control on a reply that was never a
+     * mission. The backend's own contract is `mission_id: str = ""`, so the
+     * blank is correct wire data; the client must not read it as an id.
+     */
+    @Test
+    fun `a blank mission id does not offer a receipt`() = runBlocking {
+        server.enqueue(MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"reply":"I did not understand that.","intent":"unknown","mission_id":"","actions":[]}"""))
+        val vm = viewModel()
+
+        vm.updateInput("createascratchinTextEditcontainingANDROIDCONNECTEDMISSION")
+        vm.send()
+        settle(vm)
+
+        val last = vm.history.value.last()
+        assertEquals(CommandRole.ASSISTANT, last.role)
+        assertEquals("a reply with no mission must not carry an id", null, last.missionId)
+        assertEquals("no receipt is openable for an ordinary answer", null,
+                     vm.lastMissionId.value)
+    }
+
+    @Test
+    fun `a real mission id is still carried through`() = runBlocking {
+        server.enqueue(MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"reply":"Working on it.","intent":"mission","mission_id":"MIS-abc123","actions":[]}"""))
+        val vm = viewModel()
+
+        vm.updateInput("create a scratch note in TextEdit containing ANDROID CONNECTED")
+        vm.send()
+        settle(vm)
+
+        // The guard must not have swallowed the real case: a mission that does
+        // exist still gets its receipt.
+        assertEquals("MIS-abc123", vm.history.value.last().missionId)
+        assertEquals("MIS-abc123", vm.lastMissionId.value)
     }
 }

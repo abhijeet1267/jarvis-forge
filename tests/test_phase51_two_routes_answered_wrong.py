@@ -270,10 +270,22 @@ def _call_open_app(monkeypatch, running: bool):
 
 
 def test_a_seen_process_is_reported_as_open(monkeypatch):
+    """A process that was already running must not be described as freshly launched.
+
+    The old assertion pinned the literal string "Mail is open". The handler now says
+    "Mail was already open" and appends what `focus_app` could prove, because the
+    launch itself changed nothing -- a different, more precise sentence for the same
+    fact. What this pins is that Mail is described as open, on the strength of an
+    observation, and not as opened now.
+    """
     result, seen = _call_open_app(monkeypatch, running=True)
     assert any(a[:3] == ["open", "-a", "Mail"] for a in seen), seen
     assert result.ok is True, result.error
-    assert "Mail is open" in result.message
+    message = result.message
+    assert "Mail" in message and "open" in message.lower(), message
+    assert "was already open" in message or "is open" in message, message
+    assert "launched" not in message.lower(), (
+        f"a process that was already running was reported as launched: {message!r}")
 
 
 def test_an_unseen_process_is_not_reported_as_open(monkeypatch):

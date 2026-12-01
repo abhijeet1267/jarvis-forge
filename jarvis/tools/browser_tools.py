@@ -36,6 +36,7 @@ pretend to have browsed anything.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Dict, List, Optional
 
 from ..core.models import RiskLevel, ToolSpec
@@ -51,6 +52,70 @@ def _controller() -> Any:
 
     return BrowserController.get_instance()
 
+
+def _owner_key(ctx: ToolContext) -> str:
+    """The identity a browser session is owned by -- distinct per context.
+
+    A context with a session id owns its pages under that id. A context *without*
+    one is not a shared person: it gets an opaque token minted here and kept on
+    the context, so two ownerless contexts (a CLI turn before its first reply, a
+    test's ``ToolContext()``) can never reach each other's pages.
+
+    Recording a shared ``None`` for every ownerless context was a latent leak.
+    Nothing in production reaches the browser tools with an empty session id
+    today, so it was not live -- but ``ToolContext.session_id`` is a plain
+    string, ``/ai/chat/send`` builds an empty one whenever it is given only a
+    conversation id, and the next surface to forget a session id would have
+    handed its pages to every other. The token costs one attribute and makes the
+    empty id unable to mean "everyone". It is random, so it cannot be guessed
+    across contexts.
+    """
+    if ctx.session_id:
+        return ctx.session_id
+    token = getattr(ctx, "_browser_owner", "")
+    if not token:
+        token = f"anonymous:{uuid.uuid4().hex[:16]}"
+        ctx._browser_owner = token
+    return token
+
+
+def _session_for(ctx: ToolContext, browser_session: str = "") -> tuple:
+    """The session these tools may act on, and why not when they may not.
+
+    Returns ``(session_id, None)`` or ``(None, refusal)``.
+
+    A session id the caller *names* used to be used as given. That made every
+    tool reachable across conversations: the controller's `latest_session_for`
+    scoped the automatic choice correctly -- "another conversation's browser is
+    not this one's to read" -- but nothing checked an explicit one. A conversation
+    that knew or guessed another's id could read its page, click in it or close
+    it.
+
+    So an explicit id is verified against the caller, and an unknown id gets the
+    same answer as a foreign one: this conversation has no such page. Saying
+    "that is not yours" would confirm the id exists.
+
+    Ownership is `_owner_key(ctx)` on both the storing side (`browser_open`) and
+    the checking side, so the two always agree. A context with no session id is
+    given a per-context token rather than a shared ``None``: an empty id is a
+    valid state (``ToolContext.session_id`` defaults to ``""``), and two such
+    contexts must not be one bucket.
+    """
+    controller = _controller()
+    caller = _owner_key(ctx)
+    wanted = (browser_session or "").strip()
+    if wanted:
+        session = controller._sessions.get(wanted)
+        if session is None or getattr(session, "owner_session", None) != caller:
+            return None, fail(
+                "browser", "There is no page by that name in this conversation. "
+                'Say "open <url>" first.', device=ctx.device_id)
+        return wanted, None
+    automatic = controller.latest_session_for(caller)
+    if not automatic:
+        return None, fail("browser", "There is no page open in this conversation. "
+                         'Say "open <url>" first.', device=ctx.device_id)
+    return automatic, None
 
 def _not_available(tool: str, device: str) -> Any:
     from .browser_controller import PLAYWRIGHT_AVAILABLE, PLAYWRIGHT_MISSING
@@ -73,8 +138,11 @@ async def browser_open(ctx: ToolContext, url: str = "") -> Any:
 
     controller = _controller()
     try:
+        # Recorded under the same key `_session_for` checks against. A context
+        # with no session id gets its own token, so it is not aliased with every
+        # other ownerless context.
         session = await controller.create_session(
-            owner_session=ctx.session_id or None,
+            owner_session=_owner_key(ctx),
             device=ctx.device_id,
         )
     except Exception as exc:
@@ -123,11 +191,9 @@ async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.read", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.read", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
 
     result = await _controller().read_page(session_id)
     if not result.ok:
@@ -143,6 +209,46 @@ async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     )
 
 
+async def browser_page_info(ctx: ToolContext, browser_session: str = "") -> Any:
+    """Report the current page's title and URL.
+
+    The controller could always answer this (`page_title`, `current_url`), but
+    neither had a tool, so "what is this page called" reached no capability at all
+    and fell through to the model -- which answered with a dictionary definition of
+    the phrase. A page's own metadata is the one answer that cannot be guessed.
+    """
+    from .browser_controller import PLAYWRIGHT_AVAILABLE
+
+    if not PLAYWRIGHT_AVAILABLE:
+        return _not_available("browser.page_info", ctx.device_id)
+
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
+
+    title = await _controller().page_title(session_id)
+    url = await _controller().current_url(session_id)
+    if not title.ok and not url.ok:
+        return fail("browser.page_info",
+                    "I could not read this page's title or address; the session may "
+                    "have closed.", device=ctx.device_id)
+
+    name = (title.output or {}).get("title") or ""
+    address = (url.output or {}).get("url") or ""
+    if name and address:
+        message = f"This page is “{name}” at {address}."
+    elif name:
+        message = f"This page is “{name}”."
+    else:
+        message = f"This page is at {address}."
+    # `verified` is about the observation, not the page's trustworthiness: the title
+    # came from the live browser, so it is a real reading. The content itself is
+    # still untrusted data.
+    return ok("browser.page_info", message, device=ctx.device_id,
+              verified=bool(name or address), title=name, url=address,
+              browser_session=session_id)
+
+
 async def browser_click(ctx: ToolContext, browser_session: str = "", selector: str = "") -> Any:
     """Click an element on an open page."""
     from .browser_controller import PLAYWRIGHT_AVAILABLE
@@ -150,11 +256,9 @@ async def browser_click(ctx: ToolContext, browser_session: str = "", selector: s
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.click", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.click", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
     if not (selector or "").strip():
         return fail("browser.click", "What should I click?", device=ctx.device_id)
 
@@ -172,11 +276,9 @@ async def browser_type(ctx: ToolContext, browser_session: str = "", selector: st
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.type", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.type", "There is no page open in this conversation. "
-                    'Say "open <url>" first.', device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
     if not (selector or "").strip():
         return fail("browser.type", "Which field should I type into?", device=ctx.device_id)
 
@@ -193,11 +295,9 @@ async def browser_close(ctx: ToolContext, browser_session: str = "") -> Any:
     if not PLAYWRIGHT_AVAILABLE:
         return _not_available("browser.close", ctx.device_id)
 
-    session_id = (browser_session or "").strip() or _controller().latest_session_for(
-        ctx.session_id) or ""
-    if not session_id:
-        return fail("browser.close", "There is no page open in this conversation to "
-                    "close.", device=ctx.device_id)
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        return refusal
 
     result = await _controller().close_session(session_id)
     if not result.ok:
@@ -344,6 +444,20 @@ SPECS: List[tuple] = [
             tags=["browser", "read"],
         ),
         browser_read,
+    ),
+    (
+        ToolSpec(
+            name="browser_page_info",
+            description="Report the title and address of the open browser page.",
+            agent="laptop",
+            risk=RiskLevel.READ,
+            reversible=True,
+            requires_confirmation=False,
+            parameters={"browser_session": "string"},
+            required_parameters=[],
+            tags=["browser", "read"],
+        ),
+        browser_page_info,
     ),
     (
         ToolSpec(

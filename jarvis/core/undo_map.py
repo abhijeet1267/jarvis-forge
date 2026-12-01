@@ -280,11 +280,16 @@ class UndoMap:
                                               "the undo is recorded below it")
             path = record.get("path", "")
             current = self._current_hash(path)
-            if (state == REVERSIBLE and record.get("undo_kind") == "restore"
-                    and current and record.get("after_sha256")
-                    and current != record.get("after_sha256")):
-                state, why = CONFLICTED, ("the file changed after this action, so "
-                                          "undoing it would overwrite newer work")
+            if state == REVERSIBLE and record.get("undo_kind") == "restore":
+                after = record.get("after_sha256") or ""
+                if after and current != after:
+                    state, why = CONFLICTED, ("the file changed or vanished after this "
+                                              "action, so undoing it would overwrite "
+                                              "newer work")
+                elif not after and current:
+                    state, why = CONFLICTED, ("something was created at the path after "
+                                              "this action, so undoing it would "
+                                              "overwrite it")
             out.append({
                 "entry_id": record["entry_id"],
                 "tool": record.get("tool", ""),
@@ -340,9 +345,13 @@ class UndoMap:
         if state != REVERSIBLE:
             raise UndoError(why)
 
-        path = Path(str(record.get("path") or "")).expanduser()
-        if not str(path):
+        # The guard is on the raw value: `Path("")` stringifies to ".", so
+        # converting first made "names no file" unreachable and pointed an undo
+        # at the process's working directory instead.
+        raw_path = str(record.get("path") or "")
+        if not raw_path:
             raise UndoError("this entry names no file to undo")
+        path = Path(raw_path).expanduser()
 
         before = record.get("before_sha256", "")
         after = record.get("after_sha256", "")
@@ -350,6 +359,39 @@ class UndoMap:
         if after and current and current != after:
             raise UndoError(f"{path} has changed since this action; undoing it would "
                             "overwrite newer work, so it was refused")
+        # The pre-image may only be put back where the recorded effect left
+        # nothing newer. The check above covers "the file exists with different
+        # bytes"; two more shapes can destroy work, both measured restoring over
+        # a person's file:
+        #
+        # * the file is gone (`current` is empty) but the effect recorded what
+        #   it left: restoring would resurrect content deleted after the fact;
+        # * the effect was a delete, so it left nothing and recorded no
+        #   `after_sha256`: anything at the path now was created afterwards, and
+        #   writing the pre-image over it would destroy it.
+        if record.get("undo_kind") != "remove":
+            if after:
+                if current != after:
+                    raise UndoError(
+                        f"{path} is missing or unreadable now, so it changed after "
+                        "this action; restoring the pre-image would write over that "
+                        "change, so it was refused")
+            elif current:
+                raise UndoError(
+                    f"something now exists at {path} that this action did not leave "
+                    "there; undoing would overwrite it, so it was refused")
+            if current:
+                # The effect names this very file, so the name will be taken
+                # again before the rest of undo() runs. Check the content at
+                # that instant rather than at the moment above.
+                try:
+                    now = _sha256(path.read_bytes())
+                except OSError as exc:
+                    raise UndoError(f"{path} could not be read before restoring it: {exc}")
+                if now != current:
+                    raise UndoError(f"{path} changed while the undo was being checked; "
+                                    "undoing it would overwrite newer work, so it was "
+                                    "refused")
 
         if record.get("undo_kind") == "remove":
             if not path.exists():
@@ -359,11 +401,16 @@ class UndoMap:
             except OSError as exc:
                 raise UndoError(f"{path} could not be removed: {exc}")
             restored = f"removed {path}, which this action had created"
+        elif not before:
+            # The funnel records a file an action created as undo_kind="restore"
+            # with no pre-image (absent from disk before the effect). Undoing it
+            # is removal -- which is what classify() promises -- not a refusal.
+            try:
+                path.unlink()
+            except OSError as exc:
+                raise UndoError(f"{path} could not be removed: {exc}")
+            restored = f"removed {path}, which this action had created"
         else:
-            if not before:
-                raise UndoError(
-                    f"no pre-image was captured for {path}, so its previous contents "
-                    "cannot be restored")
             data = self.store.get_blob(before)
             if data is None:
                 raise UndoError(f"the captured contents of {path} are missing from the "
