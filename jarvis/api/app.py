@@ -1053,6 +1053,11 @@ app.include_router(_build_context_router(require_auth))
 from .interop_routes import build_router as _build_interop_router  # noqa: E402
 app.include_router(_build_interop_router(require_auth))
 
+# Owner Acceptance Center: one checklist of what the owner must verify/grant,
+# each row built from a real probe (never a claim). Read-only.
+from .acceptance_routes import build_router as _build_acceptance_router  # noqa: E402
+app.include_router(_build_acceptance_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
