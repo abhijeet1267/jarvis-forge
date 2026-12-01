@@ -577,7 +577,19 @@ class Settings(BaseSettings):
         # and goals.json into the real profile through those other paths.
         # Imported inside the method to avoid a config <-> db import cycle.
         from .db.isolation import check_home
+        # And the profile KIND guard, here as well as at the lifespan: importing
+        # the API (or anything that imports `logging_setup`) calls `setup_logging`
+        # -> `ensure_dirs` at module import, which CREATES the profile directory
+        # and a `jarvis.log` file. Measured 2026-12-01 by an independent reviewer
+        # (I-R-01): a candidate process pointed at the live profile materialised
+        # the directory and a log line before the lifespan `assert_profile_safe`
+        # refused it. The token was never read, but touching the live profile's
+        # filesystem is still a breach. Guarding the one method every stateful
+        # path goes through closes it; `resolve_profile` + provenance mean a
+        # candidate cannot escape by merely forgetting JARVIS_HOME.
+        from .runtime.profiles import assert_profile_safe, resolve_profile
 
+        assert_profile_safe(self.home, resolve_profile())
         check_home(self.home)
         self.home.mkdir(parents=True, exist_ok=True)
 
