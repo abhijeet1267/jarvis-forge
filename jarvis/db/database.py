@@ -15,6 +15,7 @@ from typing import Iterator, Optional
 
 from ..config import get_settings
 from ..logging_setup import get_logger
+from ..runtime.profiles import assert_profile_safe, resolve_profile
 from .isolation import check_home
 
 log = get_logger("db")
@@ -671,6 +672,13 @@ class Database:
         # and the one time it was left to convention, a script wrote 500 rows
         # into the operator's real audit chain.
         check_home(settings.home, database_path=self.path)
+        # Then, before the directory is created or a single statement runs: a
+        # built-but-not-installed bundle that forgot JARVIS_HOME must not fall
+        # into the live profile. `resolve_profile` reads provenance, not merely
+        # "is JARVIS_HOME set", so a packaged process with no declared mode is a
+        # candidate and a plain checkout using a temp home is development. A
+        # production process (the installed app) is a no-op here.
+        assert_profile_safe(settings.home, resolve_profile())
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)

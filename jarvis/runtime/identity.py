@@ -140,9 +140,28 @@ def identity() -> Dict[str, Any]:
         "revision": _REVISION,
         "branch": _BRANCH,
         "source_root": str(_REPO_ROOT),
+        "runtime_mode": _runtime_mode(),
         "python": f"{os.sys.version_info.major}.{os.sys.version_info.minor}."
                   f"{os.sys.version_info.micro}",
     }
+
+
+def _runtime_mode() -> str:
+    """The kind of process this is (see ``jarvis.runtime.profiles``).
+
+    Resolved per call rather than at import: a launcher or test may set the mode
+    after this module is imported, and the answer should follow. An unrecognised
+    declaration must not make the *identity* route fail, so this reports
+    ``"unknown"`` while the database guard (which reads ``resolve_profile``
+    directly) still refuses the run. Imported lazily to avoid a cycle with the
+    runtime package during ``jarvis`` import.
+    """
+    from .profiles import ProfileSafetyError, resolve_profile
+
+    try:
+        return resolve_profile()
+    except ProfileSafetyError:
+        return "unknown"
 
 
 def fingerprint() -> str:
