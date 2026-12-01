@@ -9994,7 +9994,24 @@ and 7 stale ones in `/private/tmp`. Total: 34 checkouts of one repo.
 **Verified.** `swift build --package-path macos/Vantage`: Build complete, 0
 errors. `pytest -k "identity or status or project or docs"`: 400 passed, 3
 skipped. `tests/test_release_pipeline.py`: 3 passed. `.venv/bin/python -c
-"import jarvis"`: OK. Lifecycle harness: see evidence below.
+"import jarvis"`: OK. Lifecycle harness (`run_lifecycle_check.sh`): 31 PASS,
+0 FAIL, `ALL CHECKS PASSED` + `PARSER CHECKS PASSED`.
+
+**Two real defects found by the harness, both fixed.** (1) `feat/v28`'s own tip
+does not compile the harness at all — `MainWindowRegistry.swift` referenced
+`VantageApp.mainWindowID`, and every glob-based harness excludes that file.
+The constant moved to `MainWindowScene.id` (`f6deb68`); `lifecycle_check.swift`
+also needed the `.recovering(attempt:)` case (`c2c59fd`). (2) The harness trap
+never killed the phase-1 fake backend, so aborted runs leaked servers: 25 were
+found listening, some a day old, making later runs fail identity/profile checks
+against a scratch dir that no longer existed (`b5fd47a`). With those fixed the
+harness exposed a genuine app bug: `refreshHealth()` returned false on an
+outstanding identity refusal while `refresh()` re-checks identity only when it
+returns true, so a refused backend could never be re-evaluated — a replaced,
+correct backend stayed refused forever. Returning true without setting
+`.running` breaks the deadlock while `isReadyForOperations` keeps refusing
+until identity is confirmed (`a297d99`). That single fix turned all 9 failing
+checks green.
 
 **Not verified.** The installed app was not launched (no GUI session); the
 full 6800-test suite was run by a concurrent session, not this one.
