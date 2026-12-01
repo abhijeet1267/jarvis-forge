@@ -25,7 +25,7 @@ REVIEW_REQUIRED, FAILED, COMPLETED_UNVERIFIED, VERIFIED.
 | V34-1 | Concurrent dispatcher (per-task worktrees, dep ordering) | **VERIFIED** | 3-worktree live mission, measured overlap 12.2s, dep edge honoured |
 | V34-2 | Real 3-worker model-backed mission + genuine repair | **VERIFIED** | spec 10/10 unchanged, sha256 before==after; repair of real dedup bug |
 | V34-3 | Native Developer Studio live UI | **BLOCKED_EXTERNAL** | needs owner GUI; SwiftUI views exist |
-| V34-4 | Patch-oriented edits (prefer minimal patches) | **READY** | LocalCoder writes full files + diffs; could prefer structured patches |
+| V34-4 | NL goal → validated task graph | **VERIFIED** | jarvis/coding/planning.plan_from_goal; rejects cycle/missing-dep/ownership; model can't grant perms; 10 passed (d2d5fa6) |
 | V34-5 | Provider adapters (Claude Code / Codex / etc.) | **PARTIAL** | coding_agent adapter exists; multi-provider discovery not extended |
 
 ## V35 — JARVIS voice operator
@@ -53,16 +53,18 @@ REVIEW_REQUIRED, FAILED, COMPLETED_UNVERIFIED, VERIFIED.
 | V37-2 | Real XLSX + deterministic analysis | **VERIFIED** | openpyxl round-trip, exact stats, 11 passed; create_spreadsheet tool e2e |
 | V37-3 | Grounded research with verified citations | **VERIFIED** | re-reads cited line; insufficient-evidence honest; 10 passed |
 | V37-4 | Native Create Studio live (preview/edit/export) | **BLOCKED_EXTERNAL** | needs owner GUI session |
-| V37-5 | Interactive Canvas components | **PARTIAL** | declarative schema validates; new component set not expanded this round |
+| V37-5 | CSV/XLSX import + formula-injection guard | **VERIFIED** | importers.py typed import; REAL export formula-injection (`=cmd|`) closed via sanitize_cell; 32 passed (228fcb8). Canvas component expansion still PARTIAL |
 
 ## V38 — optional interoperability
 
 | ID | Task | State | Evidence / blocker |
 |---|---|---|---|
 | V38-1 | Versioned interop contract + graceful absence | **VERIFIED** | 30 passed |
-| V38-2 | LIVE AI Studio (local OpenAI-compatible) discovery + inference | **VERIFIED** | real mist-8b reply, 6 passed live |
+| V38-2 | Local OpenAI-compatible inference (server IDENTIFIED as LM Studio, not AI Studio) | **VERIFIED** | real inference; /api/v0/models+lsof prove LM Studio; capability registry choose_model (4057b95) |
 | V38-3 | LIVE ActionMesh discovery | **VERIFIED (unauth)** | live :57121 → REJECTED 401, not faked |
-| V38-4 | Live authenticated ActionMesh delegation + receipt | **BLOCKED_EXTERNAL** | needs owner-provided scoped ActionMesh credential |
+| V38-4 | Live authenticated ActionMesh delegation + receipt | **BLOCKED_EXTERNAL** | needs owner-provided scoped ActionMesh credential (401 confirmed live) |
+| V33-9 | Cross-process approval claim safety | **VERIFIED** | policy.py:687 atomic UPDATE...WHERE state='pending' via execute_rowcount; 10 rounds → 10 winners/10 losers; mutation (drop WHERE) → 2 winners; RLock is in-process only (f9f535b) |
+| V36-4 | Native Anywhere backend endpoint | **VERIFIED (backend)** | POST /context/transform authenticated, size/action-validated, no clipboard read, 8 passed (53be21e); Swift panel still has NO backend call (native wiring TODO) |
 
 ## Campaign-2 integration commit map
 `34fa54f` (openpyxl) → 056ce6e (XLSX) → fe04d91 (contextual) → 41cfa3d (live AI
