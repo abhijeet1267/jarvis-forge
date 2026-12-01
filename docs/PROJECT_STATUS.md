@@ -9838,3 +9838,22 @@ closed; V38 :1234 identified as LM Studio (not AI Studio) + capability registry;
 V36 authenticated /context/transform endpoint (Swift native wiring still TODO).
 137 campaign tests pass. Production 8e8108a untouched. Candidate 5214b1d
 CONDITIONAL GO, not installed. Remaining: docs/REMAINING_WORK_LEDGER.md.
+
+---
+
+## Campaign 4 (2026-12-01): native integration + AI Studio discovery
+
+Base `4444cbe`; HEAD `e620b07`. 4 real workers + lead:
+- V36: Swift Anywhere panel now calls authenticated `POST /context/transform`
+  (mirrors backend contract; `swift build` OK).
+- V34: `run_mission_from_goal` connects NL goal → validated plan → AgentTeam.
+- V37: `DesignAssetStore.reconcile()` crash recovery (removes own temps; reports
+  not deletes unrecorded/missing; idempotent).
+- V38: **AI Studio is REAL** — `AI Studio.app` (com.abhijeet.aistudio.native v1.2.0),
+  `studio_api.py` :17801 `Server: StudioAPI/2`, distinct from LM Studio. All API
+  paths 401 → live auth BLOCKED_EXTERNAL (needs scoped credential). Classifier
+  distinguishes LM Studio / AI Studio / Ollama / OpenAI-unknown.
+
+New candidate `44ae395` (dmg `a08ab9b5…77ff`) with C3+C4 fixes; stored immutably
+and verified (packaged acceptance, R01, integrity). Prior `5214b1d` preserved.
+164 campaign tests pass. Production 8e8108a untouched (411/115, ok). Not installed.

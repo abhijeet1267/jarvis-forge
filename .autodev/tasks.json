@@ -3106,6 +3106,28 @@
         "live authenticated ActionMesh owner credential",
         "install needs owner auth"
       ]
+    },
+    "V33-V38-campaign4": {
+      "title": "Campaign 4: Swift Anywhere wiring, NL mission runner, artifact recovery, AI Studio found",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "docs/REMAINING_WORK_LEDGER.md",
+        "candidate 44ae395 dmg a08ab9b5",
+        "swift build OK w/ Anywhere wiring",
+        "run_mission_from_goal",
+        "reconcile() crash recovery",
+        "AI Studio present at :17801 (401 auth-gated)",
+        "164 tests pass"
+      ],
+      "remaining": [
+        "native GUI drive (owner session)",
+        "AI Studio scoped credential",
+        "ActionMesh scoped credential",
+        "live voice perms",
+        "prod-schema migration isolated copy",
+        "install needs owner auth"
+      ]
     }
   }
 }
