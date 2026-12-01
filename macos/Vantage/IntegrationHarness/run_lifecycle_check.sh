@@ -27,6 +27,13 @@ kill_fixtures() {
     [ -f "$pidf" ] || continue
     kill "$(cat "$pidf")" 2>/dev/null || true
   done
+  # The phase-1 fake backend is started directly (line above), so `$!` is its
+  # real pid. It must be reaped here as well: line 66 kills it on the happy
+  # path, but any early exit -- a swiftc error, `set -e`, a failing driver --
+  # used to leave it listening forever. Twenty-five such orphans from earlier
+  # runs were found holding ports and serving stale profiles, which made every
+  # later run's identity checks fail.
+  [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null || true
 }
 cleanup() {
   kill_fixtures
