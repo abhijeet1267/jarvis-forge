@@ -9857,3 +9857,23 @@ Base `4444cbe`; HEAD `e620b07`. 4 real workers + lead:
 New candidate `44ae395` (dmg `a08ab9b5…77ff`) with C3+C4 fixes; stored immutably
 and verified (packaged acceptance, R01, integrity). Prior `5214b1d` preserved.
 164 campaign tests pass. Production 8e8108a untouched (411/115, ok). Not installed.
+
+---
+
+## Campaign 5 (2026-12-01, resumed from a stale directive)
+
+Actual HEAD at resume was 0b92b72 (the directive's 4444cbe baseline was already
+superseded by Campaign 4). Executed genuinely-remaining executable work:
+- Migration acceptance (synthetic old-schema DB → real Database() migration:
+  logical content hash preserved, idempotent, rollback copy re-migrates) — VERIFIED.
+- Independent security review (rev-sec2): SAFE on reviewed axes; two findings both
+  fixed — F1 suffix gap (PGPASSWORD/DATABASE_URL/... now dropped) and F2 discovery
+  redirect-following (now refused).
+- Branch discipline: release/v33-stable pinned at the accepted candidate source;
+  integration/v33-v38 + develop/* track the dev trunk (not all-same-HEAD).
+
+New candidate `3fbc12a` (dmg `6904a384…83a1`) contains the F1/F2 fixes + migration
+acceptance; stored immutably. Prior candidates 44ae395 (a08ab9b5) and 5214b1d
+(69d33535) preserved. Packaged acceptance + R01 verified. Production 8e8108a
+untouched. Nothing installed. Still BLOCKED_EXTERNAL: native GUI drive, live voice
+perms, AI Studio/ActionMesh scoped credentials, real isolated prod-schema copy, install.
