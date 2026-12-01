@@ -1041,6 +1041,13 @@ app.include_router(_build_desktop_router(require_auth))
 from .generative_routes import build_router as _build_generative_router  # noqa: E402
 app.include_router(_build_generative_router(require_auth))
 
+# Selected-text transform: the backend door for the native Anywhere panel.
+# ``jarvis/context/selected.py`` was real and unreachable -- measured 2026-12-01,
+# zero references under jarvis/api -- so the panel had nothing to call. The text
+# is supplied by the caller; this route never reads the clipboard.
+from .context_routes import build_router as _build_context_router  # noqa: E402
+app.include_router(_build_context_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
