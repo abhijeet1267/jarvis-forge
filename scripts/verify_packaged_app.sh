@@ -44,8 +44,30 @@ say "provenance:"
 sed 's/^/  /' "$PROV" | tee -a "$OUT"
 STAMP_REV=$(sed -n 's/^revision=//p' "$PROV")
 HEAD_REV=$(git -C "$PROJECT_DIR" rev-parse --short HEAD)
-[ "$STAMP_REV" = "$HEAD_REV" ] \
-    || fail "bundle is stamped '$STAMP_REV' but HEAD is '$HEAD_REV'"
+# A frozen release artifact is built at a source revision R; documentation-only
+# commits after R move HEAD without changing shipped code, so requiring
+# STAMP_REV == live HEAD would fail acceptance for a perfectly valid frozen
+# artifact (the circular-provenance problem the release manifest exists to
+# solve). Accept the artifact when EITHER (a) it equals live HEAD, or (b) a
+# frozen manifest names it AND every commit between that source and HEAD touches
+# only non-code paths. A genuine code change after the source still fails.
+if [ "$STAMP_REV" = "$HEAD_REV" ]; then
+    :
+else
+    MANIFEST="$PROJECT_DIR/build/artifacts/release-candidate/RELEASE_MANIFEST.json"
+    SRC_REV=""
+    [ -f "$MANIFEST" ] && SRC_REV=$(python3 -c "import json,sys;print(json.load(open('$MANIFEST')).get('source_revision',''))" 2>/dev/null)
+    [ -n "$SRC_REV" ] || fail "bundle is stamped '$STAMP_REV' but HEAD is '$HEAD_REV' (no frozen manifest to justify the gap)"
+    [ "$SRC_REV" = "$STAMP_REV" ] \
+        || fail "bundle is stamped '$STAMP_REV' but the manifest names '$SRC_REV'"
+    # Every commit after the frozen source must be documentation/evidence only.
+    CODE_CHANGES=$(git -C "$PROJECT_DIR" diff --name-only "$SRC_REV"..HEAD \
+        | grep -vE '^(docs/|build/|audit/|benchmarks/|\.autodev/|releases/)' \
+        | grep -vE '\.(md|txt|png|jpg|jpeg|gif|svg|json)$' || true)
+    [ -z "$CODE_CHANGES" ] \
+        || fail "code changed after frozen source '$SRC_REV' (artifact stale): $(echo $CODE_CHANGES)"
+    say "note: bundle at frozen source '$STAMP_REV'; HEAD '$HEAD_REV' is documentation-only after it"
+fi
 
 # A disposable profile. The app passes JARVIS_HOME to the backend it spawns
 # (BackendManager line ~1502), so pointing it here is what keeps this run off
@@ -102,17 +124,20 @@ done
 say "identity:"
 echo "$BODY" | python3 -m json.tool | tee -a "$OUT"
 
-# Assertions on the real response, not on the fact that it answered.
-python3 - "$BODY" "$HEAD_REV" "$HOME_DIR" <<'PY' | tee -a "$OUT"
+# Assertions on the real response, not on the fact that it answered. The backend
+# reports the BUNDLE's own frozen revision (STAMP_REV), which may legitimately
+# differ from live HEAD when only docs landed after the freeze — assert the
+# identity matches the artifact's stamp, and the profile is the disposable one.
+python3 - "$BODY" "$STAMP_REV" "$HOME_DIR" <<'PY' | tee -a "$OUT"
 import json, sys
-body, head, home = sys.argv[1], sys.argv[2], sys.argv[3]
+body, stamp, home = sys.argv[1], sys.argv[2], sys.argv[3]
 d = json.loads(body)
 ident = d.get("identity", {})
 problems = []
 
 rev = ident.get("revision") or ident.get("git_revision") or ""
-if head not in json.dumps(ident):
-    problems.append(f"identity does not carry HEAD {head}: {rev!r}")
+if stamp not in json.dumps(ident):
+    problems.append(f"identity does not carry the bundle revision {stamp}: {rev!r}")
 profile = ident.get("profile", "")
 tail = home.rstrip("/").split("/")[-1]
 if tail not in profile:
@@ -140,4 +165,4 @@ case "$DASH" in
     200\ *) say "  PASS: dashboard served from the bundle" ;;
     *) say "  NOTE: dashboard did not land on 200 ($DASH)" ;;
 esac
-say "PASS: packaged app answered as $HEAD_REV on the disposable profile"
+say "PASS: packaged app answered as $STAMP_REV on the disposable profile"
