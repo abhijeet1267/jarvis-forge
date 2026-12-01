@@ -41,8 +41,16 @@ BRACE = re.compile(r"\{[^}]*\}")
 #: Paths whose interpolated segment is chosen from a fixed set in the client.
 #: Recorded here with the expansion that must be served, because a static scan
 #: cannot see through a variable and silently skipping it would hide a real 404.
+#:
+#: ``DevicesView.decide`` builds ``/devices/pair/\(id)/\(approved ? "approve" :
+#: "deny")``. The generic ``\( ... )`` matcher stops at the first ``)`` inside the
+#: ternary, so the scan yields the fragment ``.../\(approved ? `` rather than a
+#: usable path. :func:`client_paths` folds that fragment back to the key below so
+#: the dynamic registry matches what the client actually calls.
+_DECIDE = "/devices/pair/\\(id)/\\(approved ? \"approve\" : \"deny\")"
+
 DYNAMIC_PATHS = {
-    "/devices/pair/\\(pairingId)/\\(action)": [
+    _DECIDE: [
         "/devices/pair/{pairing_id}/approve",
         "/devices/pair/{pairing_id}/deny",
     ],
@@ -76,8 +84,19 @@ def collect_served(routes) -> Set[str]:
 def client_paths() -> Set[str]:
     """Every literal path the macOS client requests."""
     found: Set[str] = set()
+    # The ternary in ``DevicesView.decide`` contains a ``)`` that the generic
+    # matcher stops at, leaving a fragment. Fold the fragment back to the exact
+    # call so the dynamic registry key matches what the caller writes.
+    decide_fragment = _DECIDE.split(')/\\(')[0]  # "/devices/pair/\(id"
     for source in VIEWS.rglob("*.swift"):
-        found.update(CALL.findall(source.read_text(encoding="utf-8")))
+        text = source.read_text(encoding="utf-8")
+        if _DECIDE in text:
+            found.add(_DECIDE)
+            text = text.replace(_DECIDE, '"__decide__"')
+        for found_path in CALL.findall(text):
+            if found_path.startswith(decide_fragment):
+                continue  # the folded decide call, already recorded verbatim
+            found.add(found_path)
     return found
 
 

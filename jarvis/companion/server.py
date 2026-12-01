@@ -91,6 +91,23 @@ class CompanionServer:
     def port(self) -> int:
         return self._s().companion_port
 
+    def _port_in_use(self) -> bool:
+        """Whether something already listens on the gateway port.
+
+        Probed on the loopback address the gateway itself binds; a foreign
+        listener there (another Mac's backend, a leaked test child) is enough
+        to make the spawn fail, so the check is deliberately conservative.
+        """
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", self.port))
+            return False
+        except OSError:
+            return True
+        finally:
+            probe.close()
+
     def start(self) -> GatewayStatus:
         """Start the gateway if LAN mode is on and it is not already running.
 
@@ -106,6 +123,16 @@ class CompanionServer:
         # phone was to widen the binding to 0.0.0.0.
         if self._alive():
             return self.status()
+
+        # A port held by another process is the one failure a retry can only
+        # repeat. Report it at once, with the real bind reason, instead of
+        # spawning a child that dies on bind and waiting out the full startup
+        # window for a "no healthy response" that hides why.
+        if self._port_in_use():
+            self._last_error = (f"port {self.port} is already in use by another "
+                                "process; the gateway was not started")
+            log.error("companion gateway not started: %s", self._last_error)
+            return GatewayStatus(False, self.port, self._last_error)
 
         try:
             cert_fp = ensure(s)

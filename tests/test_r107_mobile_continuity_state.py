@@ -44,10 +44,32 @@ def test_the_new_product_surfaces_are_not_on_the_phone_allowlist():
 
 
 def test_the_gateway_allowlist_stays_a_strict_subset_of_the_backend_surface():
-    """The two-layer rule: the gateway may never grant more than the backend."""
-    src = (REPO / "tests" / "test_companion_gateway.py").read_text()
-    assert "BACKEND_PHONE_ALLOWED" in src and "PHONE_ALLOWED - {\"/health\"}" in src, (
-        "the subset relationship between the two allowlists must stay pinned")
+    """The two-layer rule: the gateway may never grant more than the backend.
+
+    The earlier version asserted a literal string (``PHONE_ALLOWED - {"/health"}``)
+    in another test file's source, so it broke on a comment rewrite, not on a
+    security change — and, worse, a comment could satisfy it. This compares the
+    two live allowlists as sets instead, fail-closed.
+    """
+    from jarvis.api.app import (
+        PHONE_ALLOWED as BACKEND_ALLOWED,
+        PHONE_ALLOWED_PREFIXES as BACKEND_PREFIXES,
+    )
+    from jarvis.companion.gateway import (
+        PHONE_ALLOWED as GATEWAY_ALLOWED,
+        PHONE_ALLOWED_PREFIXES as GATEWAY_PREFIXES,
+    )
+
+    gateway = set(GATEWAY_ALLOWED)
+    backend = set(BACKEND_ALLOWED)
+    # Non-empty guard: a vacuous subset is not a passing invariant.
+    assert gateway, "the gateway allowlist must not be empty — nothing to pin"
+    assert backend, "the backend allowlist must not be empty — nothing to pin"
+    assert gateway <= backend, (
+        "the gateway may grant no path the backend does not also permit; "
+        f"widened: {sorted(gateway - backend)}")
+    assert set(GATEWAY_PREFIXES) <= set(BACKEND_PREFIXES), (
+        "the gateway's prefix rules must be a subset of the backend's")
 
 
 def test_the_android_client_still_has_no_planner_surface():
