@@ -51,11 +51,8 @@ struct VantageApp: App {
         }
     }
 
-    /// The scene id, so the one rebuild path can name this window.
-    static let mainWindowID = "vantage-main"
-
     var body: some Scene {
-        WindowGroup(id: Self.mainWindowID) {
+        WindowGroup(id: MainWindowScene.id) {
             ContentView()
                 // 880, not 800: the Devices page's own minimums are the app
                 // sidebar's 200 + its list's 300 + its detail's 380, so a 800

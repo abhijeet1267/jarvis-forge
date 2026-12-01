@@ -13,6 +13,15 @@ import AppKit
 /// The fix is to remember the real `NSWindow` and show it again. Attaching an
 /// `NSViewRepresentable` reader to the content view captures the window once,
 /// on the main actor, without creating a second one.
+
+/// The scene id lives outside `VantageApp` because the integration harnesses
+/// compile `Sources/` themselves and exclude `VantageApp.swift` for carrying
+/// `@main`. A constant defined there left every glob-based harness unable to
+/// compile the moment this file began referring to it.
+enum MainWindowScene {
+    static let id = "vantage-main"
+}
+
 @MainActor
 final class MainWindowRegistry {
     static let shared = MainWindowRegistry()
@@ -110,7 +119,7 @@ struct WindowOpenerInstaller: View {
             .frame(width: 0, height: 0)
             .onAppear {
                 MainWindowFactory.shared.openNewWindow = {
-                    openWindow(id: VantageApp.mainWindowID)
+                    openWindow(id: MainWindowScene.id)
                 }
             }
     }
