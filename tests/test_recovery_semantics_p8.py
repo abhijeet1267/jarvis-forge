@@ -116,9 +116,16 @@ def test_a_durable_job_row_exists_before_the_approved_action_executes(core):
     """The row is opened, then the agent runs -- so a crash mid-run leaves a row.
 
     Proven from *inside* the executing agent: at the instant ``execute`` is
-    called, exactly one job row must already exist and carry the approval's
-    provenance. If the row were opened after execution, this assertion would be
-    0 and a crash would leave no trace of the work.
+    called, a job row for THIS action must already exist and carry the
+    approval's provenance. If the row were opened after execution, the action's
+    own row would be absent and a crash would leave no trace of the work.
+
+    The assertion is "the approval's job row exists at execute time", not "the
+    table holds exactly one row" — a prior test in the same session can leave its
+    own job rows behind, and counting absolute rows made this fail only when run
+    after another suite (measured 2026-12-01: p5 + this file → 2 == 1). The row
+    is identified by the ``approved_job_id`` the orchestrator stamps on the ctx,
+    which is exactly the provenance link the test means to prove.
     """
     cid = _park(core)
     seen = {}
@@ -126,8 +133,12 @@ def test_a_durable_job_row_exists_before_the_approved_action_executes(core):
     class _PeekSpy(_SpyCodingAgent):
         async def execute(self, action, ctx):
             seen["job_id_at_execute"] = getattr(ctx, "approved_job_id", "")
-            seen["rows_at_execute"] = core.db.query(
-                "SELECT COUNT(*) AS n FROM tasks")[0]["n"]
+            # Does the approval's own row exist *now*? Query the exact id, not a
+            # global count, so unrelated rows from earlier tests are irrelevant.
+            seen["own_row_at_execute"] = (
+                core.db.query("SELECT COUNT(*) AS n FROM tasks WHERE job_id = ?",
+                              (seen["job_id_at_execute"],))[0]["n"]
+                if seen["job_id_at_execute"] else 0)
             return await super().execute(action, ctx)
 
     core.agents = {"spy": _PeekSpy()}
@@ -135,7 +146,9 @@ def test_a_durable_job_row_exists_before_the_approved_action_executes(core):
                                           approver_surface="dashboard"))
     core.agents = {"spy": core._p8_spy}
 
-    assert seen["rows_at_execute"] == 1, "no job row existed when the action ran"
+    assert seen["job_id_at_execute"], "the approval ran with no job id provenance"
+    assert seen["own_row_at_execute"] == 1, (
+        "the approval's job row did not exist when the action ran")
     job = core.tasks.get(seen["job_id_at_execute"])
     assert job is not None, "the approval ran with no tracked job"
     assert job["goal"], "the job row has no goal"
