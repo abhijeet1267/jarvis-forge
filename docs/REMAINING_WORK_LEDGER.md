@@ -135,3 +135,26 @@ migration against a real isolated prod copy, installation (owner digest approval
 F1/F2 fixes + migration test landed AFTER the 44ae395 build. A fresh candidate
 should be cut when the stable-release scope next advances; 44ae395 remains the
 last immutable accepted artifact containing the Campaign 3+4 fixes.
+
+## Campaign 6 (2026-12-02) — consolidation recovery + native unblock
+
+The repo was consolidated into /AppData/Vantage (feat/v28 merged to main). During
+consolidation the acceptance-center commit `9904c56` was orphaned (on no branch);
+recovered via cherry-pick (conflict on the app.py router-mount region resolved by
+keeping BOTH interop and acceptance mounts) → `421f12f`.
+
+| Item | State | Evidence |
+|---|---|---|
+| Orphaned acceptance-center recovered | **VERIFIED** | `421f12f`; 33 route tests pass; live /acceptance/center returns real per-item status |
+| Native view-layer acceptance UNBLOCKED | **VERIFIED** | scene-id moved to MainWindowScene (f6deb68) → offscreen harness renders Home 2360x2000, Devices 2200x1520 (docs/NATIVE_VIEW_ACCEPTANCE.md) |
+| `verify_packaged_app.sh` frozen-manifest fix | **VERIFIED** | bdc14f8; packaged acceptance passes at 3fbc12a with doc-only HEAD |
+| F1/F2 re-verified on final revision | **VERIFIED** | docs/F1F2_FINAL_VERIFICATION.md |
+| Interop status/test routes | **VERIFIED** | live: lm_studio ok, ai_studio REACHABLE_AUTH_REQUIRED, actionmesh 401 |
+| Owner Acceptance Session prepared | **DONE** | docs/OWNER_ACCEPTANCE_SESSION.md |
+
+Consolidation integrity: production 8e8108a untouched (411/115, ok); all 3
+immutable candidates preserved (5214b1d, 44ae395, 3fbc12a); 254 P9 tests pass.
+
+Genuinely remaining work is now owner/external only: live voice perms, scoped
+AI Studio / ActionMesh credentials, live GUI interaction, real-prod-copy
+migration authorization, install approval of 6904a384…83a1.
