@@ -23,8 +23,10 @@ def store(tmp_path, monkeypatch):
     fake_settings = SimpleNamespace(home=tmp_path / "home")
     (tmp_path / "home").mkdir()
     s = DesignAssetStore(settings=fake_settings)
-    # _record()/list() need a DB; the conftest DB is fine, but keep this test
-    # self-contained by pointing db at the same isolated home is automatic.
+    # The store uses the shared get_db() singleton, so other tests may have
+    # left asset rows. Assert on the DELTA (rows created by THIS write), which
+    # is isolation-independent, rather than the absolute count.
+    s._baseline = [a.asset_id for a in s.all()]
     return s
 
 
@@ -43,7 +45,7 @@ def test_writer_failure_leaves_no_file_and_no_record(store):
     names = _files(store)
     assert not any(n.endswith(".xlsx") for n in names), f"placeholder left: {names}"
     assert not any(".tmp-" in n for n in names), f"temp left: {names}"
-    assert store.all() == [], "a failed write must not record an asset"
+    assert [a.asset_id for a in store.all()] == store._baseline, "a failed write must not record an asset"
 
 
 def test_validation_rejection_leaves_no_file_and_no_record(store):
@@ -57,7 +59,7 @@ def test_validation_rejection_leaves_no_file_and_no_record(store):
     with pytest.raises(ValueError):
         store.save_bytes("Sheet", "spreadsheet", garbage, format="xlsx", validate=validate)
     assert not any(n.endswith(".xlsx") for n in _files(store))
-    assert store.all() == []
+    assert [a.asset_id for a in store.all()] == store._baseline
 
 
 def test_successful_write_is_atomic_and_recorded(store):
@@ -68,4 +70,4 @@ def test_successful_write_is_atomic_and_recorded(store):
     final = store.directory / asset.filename
     assert final.is_file() and final.read_bytes().startswith(b"PK")
     assert not any(".tmp-" in n for n in _files(store)), "temp not cleaned up"
-    assert len(store.all()) == 1
+    assert len([a for a in store.all() if a.asset_id not in store._baseline]) == 1
