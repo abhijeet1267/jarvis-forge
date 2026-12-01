@@ -82,11 +82,39 @@ def test_provenance_revision_matches_head():
     describe different code. This is the cheap first gate: if it is stale, no
     other assertion in this module can be trusted, because the source inside may
     be from any earlier commit.
+
+    Frozen-release exception (Phase VIII): a release artifact is built at a
+    frozen source ``R`` and then only documentation commits land, which change
+    HEAD but not the code. ``BUILD_PROVENANCE.txt`` embeds the commit, so
+    requiring live-HEAD equality forced a rebuild after every doc commit — the
+    circularity that made release recording never converge. When a frozen
+    manifest exists (``tests/test_release_manifest_contract.py``), the artifact
+    is judged against the manifest's ``source_revision`` instead, AND that
+    module separately fails if any *code* changed between ``R`` and HEAD. The
+    stale-bundle protection is therefore preserved, not weakened; the check is
+    only relaxed for documentation-only drift. Without a manifest this gate
+    stays exactly as before.
     """
     _require_bundle()
     stamped = _provenance().get("revision")
     head = _git_head()
     assert stamped, "BUILD_PROVENANCE.txt has no revision= line"
+
+    manifest_path = REPO / "build" / "artifacts" / "release-candidate" / "RELEASE_MANIFEST.json"
+    if manifest_path.is_file():
+        import json as _json
+        try:
+            manifest = _json.loads(manifest_path.read_text(encoding="utf-8"))
+            source = manifest.get("source_revision")
+        except Exception as exc:  # a broken manifest must not silently pass
+            pytest.fail(f"RELEASE_MANIFEST.json is unreadable ({exc}); the frozen "
+                        "release contract cannot be evaluated")
+        if source:
+            assert stamped == source, (
+                f"bundle is stamped {stamped!r} but the frozen manifest names "
+                f"{source!r}; the artifact is not the source it claims to be")
+            return
+
     assert stamped == head, (
         f"bundle is stamped {stamped!r} but HEAD is {head!r}; the artifact does "
         "not match the checkout it claims to be — rebuild before releasing")
