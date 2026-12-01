@@ -26,8 +26,9 @@ P5  VERIFICATION HONESTY: PASS.
     mission_runner._verifier_from_spec returns None for unknown/malformed
     specs; _verify_all records that as ConditionStatus.UNKNOWN, never VERIFIED.
 P6  NATIVE NAVIGATION: PASS (overloaded, as expected).
-    ContentView.swift has 54 NavItem cases in 8 sidebar groups (61 total
-    declarations). Grouped; still a very large sidebar.
+    ContentView.swift has 56 NavItem cases in 8 sidebar groups (the count grew
+    from 54: `createStudio` and `developerTeam` were each given a screen, a
+    title, an icon and a group). Grouped; still a very large sidebar.
 """
 from __future__ import annotations
 
@@ -181,8 +182,8 @@ def test_p5_unknown_verifier_is_unknown_not_verified():
 def test_p6_navbar_groups_and_case_count():
     """Record the sidebar's actual size; flag overload beyond a sane bar.
 
-    Measured: 54 NavItem cases in 8 groups. The review question was whether it
-    is overloaded: 54 top-level destinations is more than one navigation bar
+    Measured: 56 NavItem cases in 8 groups. The review question was whether it
+    is overloaded: 56 top-level destinations is more than one navigation bar
     should carry, even grouped. This test documents the count and keeps the
     groups well-formed instead of silently regressing.
     """
@@ -197,8 +198,8 @@ def test_p6_navbar_groups_and_case_count():
         "cases: the app would not compile")
     # The overload finding: assert the current real number, so a change is
     # deliberate rather than accidental.
-    assert cases == 54, f"NavItem case count changed from 54 to {cases}"
-    assert total_in_groups == 54, "every NavItem case should appear in exactly one group"
+    assert cases == 56, f"NavItem case count changed from 56 to {cases}"
+    assert total_in_groups == 56, "every NavItem case should appear in exactly one group"
 
 
 if __name__ == "__main__":

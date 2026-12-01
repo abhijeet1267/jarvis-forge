@@ -2447,10 +2447,14 @@ class RulePlanner:
         Deliberately NOT matched: "write a note", "write a file", "write to X" --
         those name a *document* or a *recipient*, and typing them into whatever
         happens to be focused is the wrong action with the wrong target. They
-        keep their existing routes.
+        keep their existing routes. "write a research brief" -- and any authored
+        artifact named after "write/save" -- also declines, because this rule runs
+        ahead of the rules that know what a brief, report or summary *is*.
         """
-        if re.search(r"\b(?:save|store|file|document|note|email|message)\b",
-                     text, re.I) and not re.search(r'["“\']', raw):
+        if re.search(
+                r"\b(?:save|store|file|document|note|email|message|brief|report|"
+                r"summary|outline|memo|draft)\b",
+                text, re.I) and not re.search(r'["“\']', raw):
             return None
 
         quoted = re.search(r'\b(?:type|write|enter)\b[^"“\']*["“\'](?P<body>.+?)["”\']',
