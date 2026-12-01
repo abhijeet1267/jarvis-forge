@@ -3062,6 +3062,27 @@
         "typed Job/Mission status contract before V34/V36 integration",
         "install V33 candidate requires owner auth"
       ]
+    },
+    "V33-V38-completion-pass2": {
+      "title": "Accelerated completion pass 2: XLSX, contextual, live AI Studio/ActionMesh, 3-worker mission",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "docs/REMAINING_WORK_LEDGER.md",
+        "build/artifacts/v33v38b/LEDGER.md",
+        "V33 candidate 5214b1d dmg 69d33535",
+        "241 campaign-2 tests passed",
+        "live mist-8b inference; live ActionMesh REJECTED 401",
+        "3-worktree mission overlap 12.2s spec 10/10"
+      ],
+      "remaining": [
+        "native GUI acceptance (V33-V38) owner session",
+        "live voice (owner perms)",
+        "production-schema migration (isolated copy)",
+        "live authenticated ActionMesh (owner credential)",
+        "interactive Canvas expansion",
+        "install V33 candidate requires owner auth"
+      ]
     }
   }
 }

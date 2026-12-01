@@ -9802,3 +9802,25 @@ absence + no blind retry.
 verified increment; native GUI journeys, XLSX/grounded-research, live interop and
 live voice remain PARTIAL/BLOCKED_EXTERNAL. V33 candidate (4d165f4, dmg
 1783bd81…a473) remains CONDITIONAL GO, uninstalled.
+
+---
+
+## Accelerated completion campaign (2026-12-01, second pass)
+
+Base `34fa54f`; HEAD `4afada6`; `release/v33-stable` at the candidate head.
+Six real workers + lead closed implementation gaps (not verification repeats):
+real XLSX+analysis (V37), grounded citations (V37), contextual transforms (V36),
+LIVE AI Studio inference + LIVE ActionMesh discovery (V38), a real 3-worktree
+concurrent mission with measured overlap and genuine repair (V34), companion/
+route fixes plus a real port-in-use defect (V33), and planner routing of
+report/documentation/spreadsheet to real generators.
+
+New V33 candidate: source `5214b1d`, dmg
+`69d33535a667fdb6333d198fe573249ea822a59103cfa3531dd29cc890c87a76`
+(supersedes historical `4d165f4`, contains S7 + F1 fixes). Verified: provenance,
+signature, package integrity (9), candidate-record consistency (8), packaged
+acceptance, R01 refuse-candidate/allow-production/unset-refused. Not installed;
+production 8e8108a untouched (411/115, integrity ok).
+
+Campaign-2 tests together: 241 passed; live mission 1 passed (25s).
+Remaining work: `docs/REMAINING_WORK_LEDGER.md` (resume from there).
