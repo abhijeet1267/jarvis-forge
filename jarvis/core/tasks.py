@@ -164,7 +164,22 @@ class TaskManager:
         because a plan can stop half-way: the approval for step 2 arrives in a
         different call, and anything not recomputed there stayed ``running``
         forever.
+
+        A ``cancelled`` job is terminal and is NOT recomputed. Cancellation is a
+        decision a person made, not a state the steps imply; the steps of a
+        cancelled job usually still read ``pending`` (nothing ran), and a bare
+        recompute would resurrect them into ``incomplete`` -- a cancelled job
+        reappearing as live work. Measured 2026-12-01 (P8 recovery audit): a
+        cancel during an approved execution, followed by the execution's own
+        settlement, flipped the job ``cancelled`` -> ``done`` because the
+        success write recomputed over the decision. The decision outranks the
+        steps, so it is returned untouched.
         """
+        current = self.db.query(
+            "SELECT status FROM tasks WHERE job_id = ?", (job_id,)
+        )
+        if current and current[0]["status"] == "cancelled":
+            return "cancelled"
         status = job_status_for(self.step_statuses(job_id))
         self.set_status(job_id, status)
         return status
