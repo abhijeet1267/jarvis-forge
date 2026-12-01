@@ -2452,8 +2452,8 @@ class RulePlanner:
         ahead of the rules that know what a brief, report or summary *is*.
         """
         if re.search(
-                r"\b(?:save|store|file|document|note|email|message|brief|report|"
-                r"summary|outline|memo|draft)\b",
+                r"\b(?:save|store|file|document|documentation|note|email|message|brief|report|"
+                r"summary|outline|memo|draft|spreadsheet|workbook|worksheet|slides?|deck)\b",
                 text, re.I) and not re.search(r'["“\']', raw):
             return None
 
@@ -3856,12 +3856,13 @@ class RulePlanner:
         diagram = re.search(r"\b(diagram|architecture diagram|system diagram|draw)\b", text)
         flow = re.search(r"\b(flowchart|flow chart|process flow)\b", text)
         ui = re.search(r"\b(ui|ux|mockup|mock up|wireframe|screen|layout|dashboard design)\b", text)
-        docs = re.search(r"\b(document\w*|readme|guide|write up the docs)\b", text)
+        docs = re.search(r"\b(document\w*|readme|guide|report|write up the docs)\b", text)
         deck = re.search(r"\b(presentation|slides?|deck|slide deck)\b", text)
+        sheets = re.search(r"\b(spreadsheet\w*|workbook|xlsx|worksheet)\b", text)
         assets = re.search(r"\b(design assets?|my assets?)\b", text)
         review = re.search(r"\b(analyze|review|critique)\b", text)
 
-        if not (diagram or flow or ui or docs or deck or assets):
+        if not (diagram or flow or ui or docs or deck or sheets or assets):
             return None
 
         def _title(source: Optional[str] = None) -> str:
@@ -3925,6 +3926,15 @@ class RulePlanner:
                 return Intent("create_documentation", note="What should the document be called?")
             return Intent(
                 "create_documentation", tool="create_documentation", params={"title": title}
+            )
+
+        # --- spreadsheet ---------------------------------------------------
+        if sheets:
+            title = _title()
+            if not title:
+                return Intent("create_spreadsheet", note="What should the spreadsheet be called?")
+            return Intent(
+                "create_spreadsheet", tool="create_spreadsheet", params={"title": title}
             )
 
         # --- flow ----------------------------------------------------------

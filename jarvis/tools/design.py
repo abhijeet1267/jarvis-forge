@@ -181,6 +181,75 @@ async def create_documentation(
                    {"sections": result["sections"], "docx": docx_path})
 
 
+async def create_spreadsheet(
+    ctx: ToolContext,
+    title: str = "",
+    headers: str = "",
+    rows: str = "",
+) -> Any:
+    """Build a real editable .xlsx workbook.
+
+    ``headers`` is a comma-separated column list; ``rows`` is newline-separated,
+    comma-separated values (numbers kept numeric). This is the spreadsheet
+    counterpart to create_documentation/create_presentation: without it a
+    "generate a spreadsheet" request had no tool to reach and fell through the
+    planner as not-understood.
+    """
+    if not title:
+        return fail("create_spreadsheet", "What is the spreadsheet called?",
+                    device=ctx.device_id)
+
+    def _split_headers(text: str) -> list[str]:
+        return [h.strip() for h in text.split(",") if h.strip()]
+
+    def _parse_rows(text: str) -> list[list[Any]]:
+        out: list[list[Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            cells: list[Any] = []
+            for cell in line.split(","):
+                cell = cell.strip()
+                try:
+                    cells.append(int(cell))
+                except ValueError:
+                    try:
+                        cells.append(float(cell))
+                    except ValueError:
+                        cells.append(cell)
+            out.append(cells)
+        return out
+
+    cols = _split_headers(headers)
+    data = _parse_rows(rows)
+    if not cols:
+        return fail("create_spreadsheet",
+                    "Which columns should the spreadsheet have?", device=ctx.device_id)
+
+    from ..design.sheets import write_spreadsheet
+
+    store = _store(ctx.settings)
+    # write_spreadsheet produces BINARY xlsx; store.save() writes text. Record
+    # the asset first (it reserves the filename under the design dir), then let
+    # write_spreadsheet write the real bytes to that exact path so the recorded
+    # asset points at the actual workbook.
+    asset = store.save(
+        title, "spreadsheet", "xlsx", format="xlsx", extension="xlsx",
+        summary=f"Workbook: {len(cols)} column(s), {len(data)} row(s)",
+    )
+    out = store.directory / asset.filename
+    written = write_spreadsheet(
+        title, [{"name": "Sheet1", "headers": cols, "rows": data, "summary": True}], path=out)
+    if not written.get("ok"):
+        return fail("create_spreadsheet",
+                    "; ".join(written.get("problems") or ["the workbook could not be written"]),
+                    device=ctx.device_id)
+    return _finish(ctx, store, asset,
+                   {"sheets": written.get("sheets"), "columns": cols, "rows": len(data),
+                    "xlsx": str(out)})
+
+
 async def create_presentation(
     ctx: ToolContext,
     title: str = "",
@@ -416,6 +485,20 @@ SPECS = [
             tags=["design", "docs"],
         ),
         create_documentation,
+    ),
+    (
+        ToolSpec(
+            name="create_spreadsheet",
+            description="Create a real editable .xlsx workbook from columns and rows.",
+            agent="design",
+            risk=RiskLevel.LOW,
+            reversible=True,
+            allowed_devices=["laptop_main"],
+            parameters={"title": "string", "headers": "string", "rows": "string"},
+            required_parameters=["title"],
+            tags=["design", "sheets"],
+        ),
+        create_spreadsheet,
     ),
     (
         ToolSpec(
