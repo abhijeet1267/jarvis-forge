@@ -76,3 +76,25 @@ ActionMesh discovery) → e8f25c7 (3-worker mission) → 5214b1d (V33 defects) �
 3. For BLOCKED_EXTERNAL items, only proceed with explicit owner action (GUI session,
    permission grant, scoped credential, install authorization).
 4. Do not re-verify VERIFIED items whose evidence still holds.
+
+---
+
+## Campaign 3 updates (2026-12-01)
+
+Base `9ea2253`. Corrections made by the lead this pass:
+
+- **Immutable release storage added**: `releases/<ver>/<sha>/<digest>/` with a
+  guard (`tests/test_immutable_releases_p9.py`). Historical `4d165f4`/`1783bd81`
+  DMG recorded UNAVAILABLE (overwritten before storage existed; source in git).
+- **Atomic binary artifact write**: `DesignAssetStore.save_bytes()` — temp file →
+  validate (openpyxl load) → atomic os.replace → record only on success. Fixes
+  the text-placeholder-then-overwrite defect (`28fae1b`, `9ea2253`).
+- **Branch reconciliation**: all version branches carry the verified integrated
+  HEAD; the V33 candidate `5214b1d` deliberately includes accumulated verified
+  capability code — recorded as a cumulative build, not a blind experimental
+  merge (documented in `docs/V33_CANDIDATE_2026-12-01.md`).
+
+Workers dispatched this pass: v34-nl-plan (NL goal→task graph), v37-datastudio
+(CSV/XLSX import + formula-injection guard), v38-aistudio (server identity +
+capability registry), v33-xproc (real two-process claim race), v36-anywhere
+(native Anywhere backend endpoint).
