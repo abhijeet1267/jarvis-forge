@@ -167,6 +167,33 @@ final class BackendManager: ObservableObject {
     }
     @Published private(set) var identityRefusal: IdentityRefusal?
 
+    /// True only when a backend this app is willing to operate against is
+    /// ready: `state == .running`, identity accepted for this checkout and
+    /// profile, and `/health` last answered `ok`.
+    ///
+    /// This is the signal initial-load views (the Daily Briefing; later the
+    /// conversation and mission center) gate their first read on. It is
+    /// derived from the fields `checkIdentity()`'s accepted path already sets —
+    /// it is not a second state machine. `refreshHealth()` moves to `.running`
+    /// from `/health` alone, *before* identity is consulted, so the extra
+    /// guards matter: identity must be present, must report Vantage, must not
+    /// be refused, and must serve this app's profile. Without them a foreign
+    /// or wrong-profile backend flickers "ready" for the duration of the
+    /// identity probe, and a view would read another checkout's data.
+    ///
+    /// `nil` identity is not ready: the whole point is that "something
+    /// answered on the port" is not enough. Observation is `ObservableObject`
+    /// driven — `state`, `identity`, `health` and `identityRefusal` are all
+    /// `@Published`, so a SwiftUI view reading this recomputes whenever any of
+    /// them changes.
+    var isReadyForOperations: Bool {
+        guard state == .running else { return false }
+        guard !identityRefused, identityRefusal == nil else { return false }
+        guard let id = identity, id.service == "vantage-backend" else { return false }
+        guard profileRefusal(for: id) == nil else { return false }
+        return health?.status == "ok"
+    }
+
     /// True when automatic recovery spent its budget. The connection card uses
     /// this to distinguish "still retrying" from "recovery failed", which is the
     /// only difference between the two `.error` states a person sees.
