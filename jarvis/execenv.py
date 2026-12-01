@@ -40,6 +40,15 @@ _SECRET_PREFIXES = (
 _SECRET_NAMES = frozenset({
     "API_TOKEN", "MASTER_TOKEN", "ACCESS_TOKEN",
     "JARVIS_API_TOKEN", "JARVIS_MASTER_TOKEN",
+    # Well-known DB/registry/auth credential names that have NO underscore
+    # separator before the secret word, so the _SECRET_SUFFIXES rule below
+    # misses them. Independent review (2026-12-01, LOW) proved PGPASSWORD,
+    # MYSQL_PWD, REDISCLI_AUTH, DATABASE_URL and DOCKER_AUTH_CONFIG survived
+    # into a child; a backend launched from such a shell would leak DB/registry
+    # credentials to model-reachable untrusted code.
+    "PGPASSWORD", "MYSQL_PWD", "REDISCLI_AUTH", "DATABASE_URL", "MONGODB_URI",
+    "DOCKER_AUTH_CONFIG", "DATABASE_PASSWORD", "DATABASE_USER",
+    "AWS_SESSION_TOKEN", "AZURE_CLIENT_SECRET", "GITHUB_TOKEN", "GH_TOKEN",
 })
 
 #: Suffixes that mark a variable as credential-bearing regardless of vendor.

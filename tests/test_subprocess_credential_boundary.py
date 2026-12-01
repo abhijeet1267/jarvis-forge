@@ -170,3 +170,23 @@ def test_suffix_matched_secrets_do_not_reach_a_child(monkeypatch):
         assert k not in child, f"credential variable {k} leaked into the child env"
     assert child.get("PYTEST_CURRENT_TEST") == "test_x (call)", \
         "a non-secret exempt variable was wrongly dropped"
+
+
+def test_named_db_registry_credentials_do_not_reach_a_child(monkeypatch):
+    """Independent review (2026-12-01, LOW): credential names with no separator
+    before the secret word must also be dropped, or a backend launched from a
+    shell that exported them leaks DB/registry credentials to a child.
+    """
+    from jarvis import execenv
+
+    leaks = {
+        "PGPASSWORD": "x", "MYSQL_PWD": "x", "REDISCLI_AUTH": "x",
+        "DATABASE_URL": "postgres://u:p@h/db", "MONGODB_URI": "mongodb://u:p@h",
+        "DOCKER_AUTH_CONFIG": "{}", "AWS_SESSION_TOKEN": "x",
+        "AZURE_CLIENT_SECRET": "x", "GH_TOKEN": "x",
+    }
+    for k, v in leaks.items():
+        monkeypatch.setenv(k, v)
+    child = execenv.scrubbed_child_env("/tmp/work")
+    for k in leaks:
+        assert k not in child, f"credential variable {k} leaked into the child env"
