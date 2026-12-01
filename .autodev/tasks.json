@@ -3022,6 +3022,25 @@
         "fresh independent review of b0e6e6a diff (team K)",
         "install requires owner authorization naming digest aa60d593…33c19"
       ]
+    },
+    "PHASE8-release-candidate": {
+      "title": "Phase VIII: frozen candidate 4d165f4, dmg 1783bd81, CONDITIONAL GO",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "docs/PHASE8_GATE_MATRIX.md — R01-R20, R20 VERIFIED SAFE",
+        "docs/PHASE8_REPORT.md — CONDITIONAL GO decision",
+        "docs/PHASE8_FAILURE_MANIFEST.md — 38 adjudicated, 0 unexplained critical",
+        "docs/PHASE8_MISSION_EVIDENCE.md — 3-module real mission, 5/5, spec intact",
+        "docs/PHASE8_INSTALL_PROCEDURE.md — prepared, not executed",
+        "frozen dmg sha256 1783bd81372b0c27884c41b7fc33a9e766d04a7268b82ce9406fbc349553a473"
+      ],
+      "remaining": [
+        "owner install authorization for the exact digest",
+        "O01 grant Mic+Speech (owner)",
+        "O02/O03 physical Android + SDK",
+        "R19 production-schema migration re-run with owner auth before production install"
+      ]
     }
   }
 }

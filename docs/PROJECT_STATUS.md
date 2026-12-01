@@ -9732,3 +9732,38 @@ removed reversibly (backup `build/artifacts/phase7/prod-cleanup/`), restoring
 - A fresh independent review of the final `b0e6e6a` diff (team K) was not
   re-run within budget; one earlier reviewer was rejected for fabricated
   findings and the security audit was redone from source by the lead.
+
+---
+
+## Phase VIII — final trust closure (2026-12-01)
+
+Frozen candidate source **`4d165f4`**; DMG sha256
+`1783bd81372b0c27884c41b7fc33a9e766d04a7268b82ce9406fbc349553a473`; production
+`8e8108a` untouched. **Decision: CONDITIONAL GO** (`docs/PHASE8_REPORT.md`).
+Full matrix `docs/PHASE8_GATE_MATRIX.md`; failure manifest
+`docs/PHASE8_FAILURE_MANIFEST.md`; mission `docs/PHASE8_MISSION_EVIDENCE.md`;
+install plan `docs/PHASE8_INSTALL_PROCEDURE.md`; worker ledger
+`build/artifacts/phase8/WORKER-LEDGER.md`.
+
+**Six real workers** (A,B,C,D,G,I) ran concurrently in explicit worktrees at
+`dd5ebb7`; final review (K) at the frozen artifact. Two real bugs fixed by
+workers (cancelled-job resurrection; profile/credential leaks) plus lead fixes.
+
+**Security:** candidate isolation now guarded at four layers (get_settings,
+ensure_dirs, Database, lifespan) — a packaged build that forgets
+`VANTAGE_RUNTIME_MODE` resolves to candidate and is REFUSED the live profile,
+verified on the frozen bundle. Credential scrub (`jarvis/execenv`) across 6
+subprocess surfaces; 4 live leaks closed. All mutation-verified where load-bearing.
+
+**Regression:** broad suite 38 failed / 6374 passed / 76 skipped / 1 xfailed --
+every failure adjudicated (3 resolved, 1 genuine known gap S7 mitigated, 14 stale
+test fakes vs correct changes, 16 pre-existing drift owner-action, 3 need GUI/live,
+1 stale ratchet). ZERO unexplained critical. Campaign suites: 100 passed together.
+
+**R20 independent review:** SAFE (separate worker, frozen artifact, independent
+probes). One low documented limitation (in-process claim RLock).
+
+**Owner-gated open:** install authorization (digest above); O01 voice (grant
+Mic/Speech); O02/O03 Android hardware + SDK; R19 production-schema migration not
+re-run (not authorized to touch production) — exercise with owner auth before a
+production install if schema differs.
