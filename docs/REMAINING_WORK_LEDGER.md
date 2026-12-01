@@ -100,3 +100,16 @@ Workers dispatched this pass: v34-nl-plan (NL goal→task graph), v37-datastudio
 (CSV/XLSX import + formula-injection guard), v38-aistudio (server identity +
 capability registry), v33-xproc (real two-process claim race), v36-anywhere
 (native Anywhere backend endpoint).
+
+
+## Campaign 4 completions (2026-12-01)
+
+| Task | State | Evidence |
+|---|---|---|
+| V36-3 Native Anywhere → /context/transform | **VERIFIED (wiring+build)** | Swift posts via authed APIClient, mirrors backend contract, handles errors; `swift build` OK (5e257cd). Live GUI drive needs owner session. |
+| V34-6 NL goal → plan → AgentTeam | **VERIFIED (backend)** | `run_mission_from_goal` validates before dispatch, dependency order, honest failure (1e49a88). Native Studio drive needs owner session. |
+| V37-6 Artifact crash recovery | **VERIFIED** | `reconcile()` removes only own temps; reports (not deletes) unrecorded/missing; idempotent (037c4b2). |
+| V38-5 AI Studio presence | **VERIFIED (identity) / BLOCKED_EXTERNAL (auth)** | AI Studio.app + studio_api.py:17801 (StudioAPI/2) confirmed; all paths 401 → needs scoped credential (e6c955b). |
+| V33-10 Fresh candidate with C3+C4 fixes | **VERIFIED** | 44ae395 dmg a08ab9b5…; 5214b1d preserved immutably. |
+
+Still BLOCKED_EXTERNAL: native GUI drive (owner session), AI Studio auth, ActionMesh auth, live voice (perms), production-schema migration.
