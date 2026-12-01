@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-01",
+  "updated": "2026-12-02",
   "version": 1,
   "note": "Durable task queue for the autodev supervisor. Statuses: pending, ready, running, completed, failed, blocked, skipped. A task is completed only when its acceptance criteria are met AND evidence is recorded. Priority: lower = sooner. Mirror of docs/PROJECT_ROADMAP.md.",
   "tasks": {
@@ -239,7 +239,7 @@
       "updated": "2026-10-21T09:47:32.145785+00:00",
       "evidence": [
         "Every skip names an external prerequisite (grouped by cause: playwright not installed, Pillow not installed, qrcode not installed, macOS-only desktop tests, no Vantage.app in dist/, no physical device, no real API key, mic permission)",
-        "Clean full suite 2026-10-21 (nothing else running): 2822 passed / 33 skipped / 0 failed (174s) — .venv/bin/python -m pytest -q -p no:cacheprovider",
+        "Clean full suite 2026-10-21 (nothing else running): 2822 passed / 33 skipped / 0 failed (174s) \u2014 .venv/bin/python -m pytest -q -p no:cacheprovider",
         "The 5 OCR failures seen in one run were a 45s timeout under concurrent Gradle load, not a defect: clean run is green, and test_vision.py is 49/49."
       ]
     },
@@ -335,7 +335,7 @@
         "QR/manual entry -> POST /companion/pairing-redeem",
         "scoped token stored (EncryptedSharedPreferences, already done)",
         "OkHttp CertificatePinner on served fingerprint",
-        "allowed paths 200 / denied 403 / expired+reused codes fail — verified against a real gateway"
+        "allowed paths 200 / denied 403 / expired+reused codes fail \u2014 verified against a real gateway"
       ],
       "blockers": [
         "needs R1.3 (a running gateway) to verify end-to-end"
@@ -367,7 +367,7 @@
         "legacy installers/android/ retired or clearly marked"
       ],
       "blockers": [
-        "Android SDK / gradle availability in this environment is unverified — may be BLOCKED on toolchain"
+        "Android SDK / gradle availability in this environment is unverified \u2014 may be BLOCKED on toolchain"
       ],
       "files": [
         "installers/build_release.sh:93",
@@ -475,7 +475,7 @@
       "max_attempts": 3,
       "updated": "2026-10-21T09:33:01.098016+00:00",
       "evidence": [
-        "jarvis/tools/base.py ok() defaults to Verification.UNKNOWN (not SUCCESS) — verified in source 2026-10-21. Write-side tools either observe the effect before claiming success (open_application reads the process table, write_file reads the file back) or return unverified()/UNKNOWN. Pinned by test_phase10_verification_authority, test_phase11_write_file, test_home."
+        "jarvis/tools/base.py ok() defaults to Verification.UNKNOWN (not SUCCESS) \u2014 verified in source 2026-10-21. Write-side tools either observe the effect before claiming success (open_application reads the process table, write_file reads the file back) or return unverified()/UNKNOWN. Pinned by test_phase10_verification_authority, test_phase11_write_file, test_home."
       ]
     },
     "R3.1-macos-lifecycle": {
@@ -495,7 +495,7 @@
       "evidence": [
         "audit 2026-10-16: no terminationHandler; SIGTERM to /usr/bin/env",
         "ContentView.onDisappear no longer kills the backend; connect() is idempotent; SIGINT escalation to the Python child. 2026-10-21 live check: 3 cold launches each produced a window and a live backend connection; backend killed -> app alive -> backend restarted -> app reconnected (GET /health 200).",
-        "2026-10-21: fixed a P0 — the app could launch with ZERO windows (scene never activated, so .task never ran and it never connected). Root cause: stale per-bundle-id app state. Fix in VantageApp.swift (ApplePersistenceIgnoreState/NSQuitAlwaysKeepsWindows registered before AppKit restores state)."
+        "2026-10-21: fixed a P0 \u2014 the app could launch with ZERO windows (scene never activated, so .task never ran and it never connected). Root cause: stale per-bundle-id app state. Fix in VantageApp.swift (ApplePersistenceIgnoreState/NSQuitAlwaysKeepsWindows registered before AppKit restores state)."
       ],
       "attempts": 0,
       "max_attempts": 3,
@@ -537,7 +537,7 @@
       "max_attempts": 2,
       "updated": "2026-10-21T09:33:01.098016+00:00",
       "evidence": [
-        "HomeView/ProvidersView/SettingsView render a distinct per-section error state with Retry instead of an empty list; SectionPresentationTests.swift covers the mapping. 2026-10-21: verified live — app exercised against a stopped and a restarted backend."
+        "HomeView/ProvidersView/SettingsView render a distinct per-section error state with Retry instead of an empty list; SectionPresentationTests.swift covers the mapping. 2026-10-21: verified live \u2014 app exercised against a stopped and a restarted backend."
       ]
     },
     "R3.4-version-plist": {
@@ -555,7 +555,7 @@
       "max_attempts": 1,
       "updated": "2026-10-21T09:33:01.098016+00:00",
       "evidence": [
-        "macos/Vantage/Sources/Views/SettingsView.swift:392 appVersion reads Bundle.main.infoDictionary[\"CFBundleShortVersionString\"] (falls back to \"dev\") — not hardcoded"
+        "macos/Vantage/Sources/Views/SettingsView.swift:392 appVersion reads Bundle.main.infoDictionary[\"CFBundleShortVersionString\"] (falls back to \"dev\") \u2014 not hardcoded"
       ]
     },
     "R3.5-url-encoding": {
@@ -1306,7 +1306,7 @@
         {
           "date": "2026-11-27",
           "what": "LocalMailProvider.move implemented and verified by reading both folders back; move_email is DESTRUCTIVE, gated, refuses maildir escapes. Verified on isolated maildirs. IMAP move deliberately left unimplemented (needs an archive-vs-flag decision and must not touch a real account).",
-          "verified": "docs/PROJECT_STATUS.md §47; live GUI runs; focused pytest sweeps"
+          "verified": "docs/PROJECT_STATUS.md \u00a747; live GUI runs; focused pytest sweeps"
         }
       ]
     },
@@ -1337,7 +1337,7 @@
       "priority": 1,
       "depends_on": [],
       "acceptance": [
-        "owner decision: gate (dangerous — refuses a working provider) vs delete"
+        "owner decision: gate (dangerous \u2014 refuses a working provider) vs delete"
       ],
       "blockers": [
         "Owner-gated architectural choice. The safe reporting half is done (R6.4a2). Wiring can_handle_request as a live gate would refuse a working provider (r88 pins it returns False for the live 9router model). Deleting the tracked module or the owner's untracked providers.py.multimodal copy is not an agent decision."
@@ -1350,7 +1350,7 @@
         {
           "date": "2026-11-27",
           "what": "Repaired rather than deleted. TEXT follows the route-health ledger OR the configured-provider catalogue; everything else still False; text success never implies another capability. live openai_compatible/groq/9router/openai -> True, unknown -> False. r88/r94 rewritten to pin the honest contract; 442 passed.",
-          "verified": "docs/PROJECT_STATUS.md §47; live GUI runs; focused pytest sweeps"
+          "verified": "docs/PROJECT_STATUS.md \u00a747; live GUI runs; focused pytest sweeps"
         }
       ]
     },
@@ -1374,7 +1374,7 @@
         {
           "date": "2026-11-27",
           "what": "Device acceptance DONE on the eg34 emulator: APK installed and ran, MainActivity resumed, pairing screen rendered with cert pinning. BLOCKED on rebuild (AGP 8.7.3 absent from the offline cache; downloading forbidden) and on pairing/auth/commands (gateway hard-gated on LAN mode, which widens the backend to 0.0.0.0 - not authorized for a test).",
-          "verified": "docs/PROJECT_STATUS.md §47; live GUI runs; focused pytest sweeps"
+          "verified": "docs/PROJECT_STATUS.md \u00a747; live GUI runs; focused pytest sweeps"
         },
         {
           "date": "2026-11-28",
@@ -1403,8 +1403,8 @@
       "evidence": {
         "date": "2026-10-23",
         "iteration": 82,
-        "lifecycle": "IntegrationHarness/run_lifecycle_check.sh — 12/12 checks against REAL BackendManager + real local backend",
-        "command_center": "IntegrationHarness/run_command_center_check.sh — 17/17 against REAL ConversationService/APIClient",
+        "lifecycle": "IntegrationHarness/run_lifecycle_check.sh \u2014 12/12 checks against REAL BackendManager + real local backend",
+        "command_center": "IntegrationHarness/run_command_center_check.sh \u2014 17/17 against REAL ConversationService/APIClient",
         "seam": "JARVIS_BACKEND_PORT (production default 8765 unchanged)",
         "suite": "non-OCR 3220 passed / 0 failed (310 s) incl. tests/test_r96_macos_integration_harness.py; OCR 81/81 in isolation"
       }
@@ -1423,14 +1423,14 @@
       "evidence": {
         "date": "2026-10-23",
         "iteration": "81 loop",
-        "email": "r95 (17 tests) — file routes decline email organize honestly (backend has no op)",
-        "calendar": "r90 (5 new tests) — file routes defer to calendar rule (backend has cancel_event); container-exclusion shared",
+        "email": "r95 (17 tests) \u2014 file routes decline email organize honestly (backend has no op)",
+        "calendar": "r90 (5 new tests) \u2014 file routes defer to calendar rule (backend has cancel_event); container-exclusion shared",
         "suite": "non-OCR full 3217 passed / 0 failed (272.69 s); OCR cluster 12/12 in isolation",
-        "calendar+design+paper+schedule+workspace": "r90 (13 total deferral tests) — file routes defer to the domain rule via _names_a_domain_thing"
+        "calendar+design+paper+schedule+workspace": "r90 (13 total deferral tests) \u2014 file routes defer to the domain rule via _names_a_domain_thing"
       }
     },
     "R-release-macos-dmg-artifact": {
-      "title": "macOS DMG ships which artifact — native SwiftUI GUI (com.jarvisforge.vantage) vs Tk launcher (com.jarvisforge.app)?",
+      "title": "macOS DMG ships which artifact \u2014 native SwiftUI GUI (com.jarvisforge.vantage) vs Tk launcher (com.jarvisforge.app)?",
       "status": "completed",
       "priority": 2,
       "depends_on": [],
@@ -1463,7 +1463,7 @@
       "evidence": {
         "date": "2026-10-24",
         "iteration": "fast-build",
-        "note": "3222→3272 suite; r97 16, r98 6 browser, planner-native.png",
+        "note": "3222\u21923272 suite; r97 16, r98 6 browser, planner-native.png",
         "suite": "3272 passed / 0 failed (non-OCR)"
       }
     },
@@ -1583,7 +1583,7 @@
       }
     },
     "E9-cross-app-research": {
-      "title": "Connected goal workflow: goal → ordered dependency-linked tasks (no calendar write)",
+      "title": "Connected goal workflow: goal \u2192 ordered dependency-linked tasks (no calendar write)",
       "status": "completed",
       "priority": 3,
       "depends_on": [],
@@ -1709,7 +1709,7 @@
       ],
       "evidence": [
         "BackendManager.startBackend replaced `env uv run uvicorn ...` (ignored run.py: port refusal, LAN host, HTTPS) with backendInterpreter()+run.py serve+--host from the same lan_mode switch; bindHost(interpreter) checked in a compiled harness (5/5).",
-        "backend_lifecycle._startup_failure_reason surfaces the launcher sentence (e.g. single-instance claim) — verified live against the refused-start path; 4 new tests.",
+        "backend_lifecycle._startup_failure_reason surfaces the launcher sentence (e.g. single-instance claim) \u2014 verified live against the refused-start path; 4 new tests.",
         "macOS Makefile install target no longer `rm -rf /Applications/Vantage.app`; it calls installers/macos/install_app.sh (backup, atomic swap, verify). Verified: backup created, install verified."
       ],
       "attempts": 1,
@@ -1754,7 +1754,7 @@
         "Fixed tooling: run_lifecycle_check.sh no longer mutates the tracked fixture (was making the live backend report stale); run_command_center_check.sh now enumerates Sources/ (17/17 passed).",
         "Focused backend regression 131 passed.",
         "Release build clean; bundle assembled; codesign verified; installed via installers/macos/install_app.sh with backup; installed app launches, attaches to backend pid 86594, one listener, no duplicate.",
-        "BLOCKED: window ops cannot be exercised — AXIsProcessTrusted false and screen locked. Buttons disabled with the reason shown."
+        "BLOCKED: window ops cannot be exercised \u2014 AXIsProcessTrusted false and screen locked. Buttons disabled with the reason shown."
       ],
       "attempts": 1,
       "max_attempts": 3
@@ -1786,7 +1786,7 @@
         "Backend focused 43 passed; broad non-OCR 3637 passed / 21 skipped / 0 failed.",
         "Release build clean; bundle 11 MB codesign valid; installed with backup 20261028-171857; installed app attached to backend pid 59871, one listener, no duplicate spawn.",
         "Palette window probe: repeated show keeps ONE panel, dismiss hides, reopening reuses it.",
-        "NOT VERIFIED: the physical Option-Space press — screen locked, no global key events reach any process."
+        "NOT VERIFIED: the physical Option-Space press \u2014 screen locked, no global key events reach any process."
       ],
       "attempts": 1,
       "max_attempts": 3
@@ -1826,7 +1826,7 @@
       "max_attempts": 3
     },
     "V10-1-automation-studio": {
-      "title": "V10: Automation Studio — record a demonstration, review the draft, save and run it",
+      "title": "V10: Automation Studio \u2014 record a demonstration, review the draft, save and run it",
       "status": "completed",
       "priority": 0,
       "acceptance": [
@@ -2464,19 +2464,19 @@
         },
         {
           "date": "2026-11-16",
-          "T1": "VERIFIED level 3 — 4-leg probe, each move confirmed by pointer readback",
-          "T2-T8": "PERMISSION BLOCKED level 1 — CGPreflightPostEventAccess()=false. Level-3 observables now exist in the fixture (context_menu_openings, selection_length/field_text_length, scroll_offset, dropped_item/drop_count) and read zero without an event, which is the correct reading.",
-          "T9": "PARTIALLY VERIFIED level 3 — POST /missions/plan planned 5 chained steps from the sentence; S1 open_application opened TextEdit, S2 moved the real pointer and verified it, S3 stopped on post-event access",
-          "T10": "VERIFIED — a move during takeover returns HTTP 409",
+          "T1": "VERIFIED level 3 \u2014 4-leg probe, each move confirmed by pointer readback",
+          "T2-T8": "PERMISSION BLOCKED level 1 \u2014 CGPreflightPostEventAccess()=false. Level-3 observables now exist in the fixture (context_menu_openings, selection_length/field_text_length, scroll_offset, dropped_item/drop_count) and read zero without an event, which is the correct reading.",
+          "T9": "PARTIALLY VERIFIED level 3 \u2014 POST /missions/plan planned 5 chained steps from the sentence; S1 open_application opened TextEdit, S2 moved the real pointer and verified it, S3 stopped on post-event access",
+          "T10": "VERIFIED \u2014 a move during takeover returns HTTP 409",
           "defect_found": "TextEdit was absent from jarvis/registry/apps.py, so the required demonstration could not open the application it names. Registered with 'text editor' alias; 'editor' left to VS Code.",
           "tests": "test_desktop_planner 58 passed; test_desktop_native 29 passed; test_phase28 33 passed; test_missions_api 30 passed; phase41/39/51/52/r43 166 passed. Published tool count 196 -> 200, pinned by test_phase52.",
           "verdict": "2 verified, 1 partial, 7 permission blocked, 0 failed. No click, keystroke, scroll or drag has ever executed on this machine.",
-          "blocked_on": "Post-event access for native/desktop_executor/VantageDesktopDev.app — a person's grant, not scriptable. Accessibility is needed only for the semantic AX path."
+          "blocked_on": "Post-event access for native/desktop_executor/VantageDesktopDev.app \u2014 a person's grant, not scriptable. Accessibility is needed only for the semantic AX path."
         },
         {
           "date": "2026-11-27",
           "what": "Executor lookup repaired (value matching, exact-name precedence, AXOpen/AXConfirm fallback, set_element_value exposed). Observed live: cursor move verified; file opened by name with no coordinates; text written to a named field and read back. Desktop missions now carry a desktop_element condition so they can verify. Voice Operator gained a Cancel for a parked plan.",
-          "verified": "docs/PROJECT_STATUS.md §47; live GUI runs; focused pytest sweeps"
+          "verified": "docs/PROJECT_STATUS.md \u00a747; live GUI runs; focused pytest sweeps"
         }
       ],
       "blocked_on": "Accessibility grant for macos/Vantage/Vantage.app itself. macOS grants to the responsible process; granting VantageDesktopDev.app or the executor cannot work (docs/DESKTOP_PERMISSION_MODEL.md). Corrected 2026-11-18: the previous text named the dev bundle, which the project measured to be ineffective."
@@ -2626,11 +2626,11 @@
         "macos/Vantage/Sources/Views/DevicesView.swift"
       ],
       "evidence": [
-        "2026-11-28: observed defect on pid 54863 — code 3f9b34332627bacb minted ~00:27 still read 'Single use · expires in 120s' when re-read ~00:31. The string was Text(\"... expires in \\(pairing.expires_in_seconds)s ...\") at DevicesView.swift:389, the static server constant, with no countdown and no expiry branch.",
+        "2026-11-28: observed defect on pid 54863 \u2014 code 3f9b34332627bacb minted ~00:27 still read 'Single use \u00b7 expires in 120s' when re-read ~00:31. The string was Text(\"... expires in \\(pairing.expires_in_seconds)s ...\") at DevicesView.swift:389, the static server constant, with no countdown and no expiry branch.",
         "Backend enforcement verified NOT broken: POST https://127.0.0.1:8766/companion/pairing-redeem with the expired code returned HTTP 403 {\"detail\":\"Invalid or expired pairing code\"} (--cacert ~/.jarvis-forge/companion/companion.crt; certificate verification not disabled).",
         "Fix: mintedAt state + secondsRemaining() + isExpired() + .task(id: mintedAt) 1s ticker. Expired branch renders the code struck through with 'This code expired...' and hides fingerprint/address, which no longer describe anything actionable.",
         "VERIFIED LIVE after rebuild+reinstall (pid 56818, window 2653): code 684ebe3316074a13 minted; countdown read back through AX as 117s -> 100s -> 85s -> 77s -> 59s -> 49s -> 26s, tracking wall clock.",
-        "VERIFIED LIVE: expired-state transition observed by a background poll that exited on first match — 'EXPIRED-STATE-SEEN after 24 polls', panel then read: code 684ebe3316074a13 (struck) + 'This code expired. It can no longer pair a device - start pairing again for a fresh one.' No user action was involved; the ticker drove it.",
+        "VERIFIED LIVE: expired-state transition observed by a background poll that exited on first match \u2014 'EXPIRED-STATE-SEEN after 24 polls', panel then read: code 684ebe3316074a13 (struck) + 'This code expired. It can no longer pair a device - start pairing again for a fresh one.' No user action was involved; the ticker drove it.",
         "swift build -c release: Build complete (44-46s), no errors. assemble_app.sh release: codesign ok, 273M. Installed via mv-aside to Vantage.app.bak.20261128_0045 then ditto (backup kept, not deleted).",
         "Backend regression suite after the change: pytest tests/test_companion_gateway.py tests/test_phone_device_identity.py -> 54 passed, 1 skipped, exit 0."
       ],
@@ -2654,12 +2654,12 @@
         "macos/Vantage/Sources/Views/DevicesView.swift"
       ],
       "evidence": [
-        "Gap confirmed by source: DevicesView.swift contained no NSPasteboard/copy code at all, while the V28 brief §2 lists 'copy connection details' as required Devices UI acceptance.",
+        "Gap confirmed by source: DevicesView.swift contained no NSPasteboard/copy code at all, while the V28 brief \u00a72 lists 'copy connection details' as required Devices UI acceptance.",
         "The certificate fingerprint is 64 hex characters and the code 16 more; both are typed by hand on the phone today.",
         "Implemented copyConnectionDetails(): copies 'Address: 127.0.0.1:<port>' / 'Fingerprint: ...' / 'Pairing code: ...' via NSPasteboard.general, matching the existing copy pattern in ConnectionsView.swift:393. Button label flips to 'Copied'; reset on mint.",
         "Setup Guide step 2 corrected: it said 'Enter address 127.0.0.1' with no port, while the panel beside it correctly reads 127.0.0.1:8766. Android's own field placeholder is '192.168.1.50:8766', confirming the port is expected (SetupScreen.kt:105).",
         "Corrected an earlier draft of that copy which claimed the block was ordered 'in the order the device asks for them': the phone screen uses three named fields, so no cross-field order exists. The claim was removed rather than shipped.",
-        "swift build -c release: Build complete (44.55s). Not yet assembled/reinstalled for the final text, and not yet pressed on screen — the display was locked (full-screen capture entirely black, AX reporting 0 windows, System Events 'Invalid index -1719')."
+        "swift build -c release: Build complete (44.55s). Not yet assembled/reinstalled for the final text, and not yet pressed on screen \u2014 the display was locked (full-screen capture entirely black, AX reporting 0 windows, System Events 'Invalid index -1719')."
       ],
       "attempts": 1,
       "max_attempts": 3
@@ -3011,16 +3011,16 @@
       "status": "implemented_not_accepted",
       "priority": "P0",
       "evidence": [
-        "build/artifacts/phase7/GATE-MATRIX.md — CONDITIONAL GO",
-        "build/artifacts/release-candidate/README.md — DMG sha256 aa60d593…33c19",
-        "build/artifacts/phase7/PROD-POLLUTION-INCIDENT.md — 45 rows cleaned, 411/115 restored",
+        "build/artifacts/phase7/GATE-MATRIX.md \u2014 CONDITIONAL GO",
+        "build/artifacts/release-candidate/README.md \u2014 DMG sha256 aa60d593\u202633c19",
+        "build/artifacts/phase7/PROD-POLLUTION-INCIDENT.md \u2014 45 rows cleaned, 411/115 restored",
         "scripts/verify_packaged_app.sh PASS; scripts/verify_job_restart_recovery.sh PASS",
         "full suite 6364 passed / 45 failed (pre-existing) / 73 skipped"
       ],
       "remaining": [
         "owner audio/Privacy unblocks voice (G13)",
         "fresh independent review of b0e6e6a diff (team K)",
-        "install requires owner authorization naming digest aa60d593…33c19"
+        "install requires owner authorization naming digest aa60d593\u202633c19"
       ]
     },
     "PHASE8-release-candidate": {
@@ -3028,11 +3028,11 @@
       "status": "implemented_not_accepted",
       "priority": "P0",
       "evidence": [
-        "docs/PHASE8_GATE_MATRIX.md — R01-R20, R20 VERIFIED SAFE",
-        "docs/PHASE8_REPORT.md — CONDITIONAL GO decision",
-        "docs/PHASE8_FAILURE_MANIFEST.md — 38 adjudicated, 0 unexplained critical",
-        "docs/PHASE8_MISSION_EVIDENCE.md — 3-module real mission, 5/5, spec intact",
-        "docs/PHASE8_INSTALL_PROCEDURE.md — prepared, not executed",
+        "docs/PHASE8_GATE_MATRIX.md \u2014 R01-R20, R20 VERIFIED SAFE",
+        "docs/PHASE8_REPORT.md \u2014 CONDITIONAL GO decision",
+        "docs/PHASE8_FAILURE_MANIFEST.md \u2014 38 adjudicated, 0 unexplained critical",
+        "docs/PHASE8_MISSION_EVIDENCE.md \u2014 3-module real mission, 5/5, spec intact",
+        "docs/PHASE8_INSTALL_PROCEDURE.md \u2014 prepared, not executed",
         "frozen dmg sha256 1783bd81372b0c27884c41b7fc33a9e766d04a7268b82ce9406fbc349553a473"
       ],
       "remaining": [
@@ -3127,6 +3127,27 @@
         "live voice perms",
         "prod-schema migration isolated copy",
         "install needs owner auth"
+      ]
+    },
+    "campaign6-consolidation-native-unblock": {
+      "title": "Campaign 6: recover orphaned acceptance center, unblock native view acceptance, interop status API",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "421f12f acceptance center recovered",
+        "f6deb68 native harness renders Home+Devices",
+        "docs/NATIVE_VIEW_ACCEPTANCE.md",
+        "docs/GATE_MATRIX_FINAL.md",
+        "docs/OWNER_ACCEPTANCE_SESSION.md",
+        "254 P9 tests pass",
+        "production 8e8108a untouched"
+      ],
+      "remaining": [
+        "live voice perms",
+        "scoped AI Studio/ActionMesh credentials",
+        "live GUI interaction",
+        "real-prod-copy migration authorization",
+        "install approval of 6904a384\u202683a1"
       ]
     }
   }

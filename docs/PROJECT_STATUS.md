@@ -9929,3 +9929,26 @@ acceptance; stored immutably. Prior candidates 44ae395 (a08ab9b5) and 5214b1d
 (69d33535) preserved. Packaged acceptance + R01 verified. Production 8e8108a
 untouched. Nothing installed. Still BLOCKED_EXTERNAL: native GUI drive, live voice
 perms, AI Studio/ActionMesh scoped credentials, real isolated prod-schema copy, install.
+
+---
+
+## Campaign 6 (2026-12-02): consolidation recovery + native acceptance unblock
+
+The checkout was consolidated into /AppData/Vantage (feat/v28 → main). Recovery:
+- Orphaned acceptance-center commit 9904c56 recovered (421f12f); app.py mount
+  conflict resolved keeping BOTH interop and acceptance routers.
+- Pre-existing harness fixes committed (scene-id → MainWindowScene f6deb68;
+  lifecycle_check .recovering case c2c59fd).
+- **Native view-layer acceptance unblocked**: the IntegrationHarness now compiles
+  and renders real SwiftUI views headlessly (Home 2360x2000, Devices 2200x1520).
+  This corrects the earlier "native = BLOCKED_EXTERNAL" — the render layer is
+  automatable; only live interaction/permissions need the owner.
+- verify_packaged_app.sh fixed to honor the frozen release manifest (bdc14f8).
+- New honest interop status API (live: lm_studio ok, ai_studio REACHABLE_AUTH_REQUIRED,
+  actionmesh 401) + Owner Acceptance Center (/acceptance/center, real per-item status).
+
+V33 candidate 3fbc12a (6904a384…83a1) remains the accepted artifact; all three
+candidates preserved immutably. Production 8e8108a untouched (411/115, ok).
+Final gates: docs/GATE_MATRIX_FINAL.md. Owner steps: docs/OWNER_ACCEPTANCE_SESSION.md.
+V33: CONDITIONAL GO (safety+migration(synthetic)+native-view+package+review accepted;
+optional live voice/AI Studio/ActionMesh auth + live GUI excluded).
