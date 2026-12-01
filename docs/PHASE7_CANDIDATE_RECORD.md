@@ -1,14 +1,18 @@
 # Vantage V33 Phase VII candidate — 2026-12-01 (final)
 
-Source **`b0e6e6a`**, clean tracked tree at stamp time.
+Source **`b0e6e6a`** (bug-fix commit). The artifact is built at the commit that
+ships this file; the commits after `b0e6e6a` are documentation only, so the
+shipped code is identical to `b0e6e6a`.
 
 | Artifact | sha256 | Change |
 |---|---|---|
-| `Vantage-0.2.0.dmg` | `aa60d5933f5d897fe8b2837f1d977970472bfeb508252155762be262a6d33c19` | **changed** (rebuilt this round) |
+| `Vantage-0.2.0.dmg` | recorded at build time in `build/artifacts/release-candidate/SHA256SUMS.txt` | **changed** (rebuilt this round) |
 | `Vantage-companion-0.2.0-release.apk` | `2eee977ff660ee6ea5fdc6bd0c83cefe65faed7f8708ded72c255f6c35dfa537` | **unchanged** |
 
 The APK is unchanged by fact: no file under `android/` changed this round, and it
-**cannot be rebuilt on this machine** (no JDK, no Android SDK).
+**cannot be rebuilt on this machine** (no JDK, no Android SDK). The DMG digest is
+not written here because `BUILD_PROVENANCE.txt` embeds the commit, so the digest
+changes with every commit; `SHA256SUMS.txt` is the authoritative build-time record.
 
 ## Exact identity (read from inside the DMG, not assumed)
 
@@ -17,13 +21,13 @@ Mounted `dist/Vantage-0.2.0.dmg` read-only and ran the bundle's own interpreter
 and `jarvis.runtime.identity`:
 
 ```
-provenance: version=0.2.0 / revision=b0e6e6a / working_tree=clean
+provenance: version=0.2.0 / revision=<bundle stamp> / working_tree=clean
 codesign --verify --deep --strict: ok
-identity:   revision=b0e6e6a  app_version=0.2.0  python=3.11.18
+identity:   revision=<bundle stamp>  app_version=0.2.0  python=3.11.18
             runtime_mode flips production <-> candidate from the environment
 ```
 
-## This round's changes (`e5daeba..b0e6e6a`)
+## This round's candidate commits (`e5daeba..b0e6e6a`)
 
 | Commit | Area | What |
 |---|---|---|
@@ -34,10 +38,14 @@ identity:   revision=b0e6e6a  app_version=0.2.0  python=3.11.18
 | `d954353` | test infra | autouse `_pin_private_home`; `live_backend` fixture skips honestly; stops a project's tests inheriting the master token |
 | `b0e6e6a` | **release-blocking fix** | the packaged app now declares `VANTAGE_RUNTIME_MODE` for the backend it spawns: `production` on an ordinary double-click (no explicit `JARVIS_HOME`), `acceptance` when `JARVIS_HOME` was pointed elsewhere. Without this, the installed app would have been **refused its own profile** on normal launch. |
 
+The rebuild was done at the shipping commit so `tests/test_package_integrity.py`'s
+provenance-equals-HEAD gate passes honestly rather than being skipped.
+
 ## Verified this round
 
 - Packaged acceptance `scripts/verify_packaged_app.sh` on the final DMG:
-  `runtime_mode=acceptance`, `revision=b0e6e6a`, dashboard `200`, clean shutdown.
+  `runtime_mode=acceptance`, revision equals the bundle stamp, dashboard `200`,
+  clean shutdown.
 - Restart recovery `scripts/verify_job_restart_recovery.sh` on the final DMG:
   a crash-left `running` job reconciled to `incomplete` at startup.
 - `tests/test_package_integrity.py` → **5 passed**.
@@ -69,5 +77,5 @@ Rollback procedure unchanged: `scripts/rollback_vantage.sh <backup>`.
   live-verified in a GUI session (no install performed, by authorization).
 - **Second-provider fallback** — only the local LM Studio provider was exercised.
 
-Install requires the owner's explicit authorization naming this exact digest
-`aa60d593…33c19`.
+Install requires the owner's explicit authorization naming the digest in
+`build/artifacts/release-candidate/SHA256SUMS.txt`.

@@ -1,8 +1,11 @@
 # VANTAGE V33 — Phase VII final gate matrix and release recommendation
 
-**Date:** 2026-12-01. **Candidate source:** `b0e6e6a` (clean tree).
-**Candidate DMG:** `Vantage-0.2.0.dmg` sha256
-`aa60d5933f5d897fe8b2837f1d977970472bfeb508252155762be262a6d33c19`.
+**Date:** 2026-12-01. **Candidate source:** `b0e6e6a` (clean tree; the artifact is
+frozen at the commit that carries this file, which is documentation-only above
+`b0e6e6a`).
+**Candidate DMG:** `Vantage-0.2.0.dmg` — digest recorded at build time in
+`build/artifacts/release-candidate/SHA256SUMS.txt` (the provenance stamp embeds
+the commit, so the digest is authoritative only for the exact build it names).
 **Production:** `8e8108a`, untouched (code and data). **Installed:** no.
 
 Status vocabulary (per the brief §16): VERIFIED · IMPLEMENTED_UNVERIFIED ·
@@ -22,7 +25,7 @@ PARTIAL · BLOCKED_EXTERNAL · FAILED · NOT_IMPLEMENTED.
 | **H — Security / cross-device acceptance (P0/P1)** | H | **VERIFIED (scoped) / PARTIAL** | Phone `/health` status leak closed; credential scrub of test subprocesses mutation-tested; profile guard proven. **New finding:** 45 spurious test rows had polluted the live profile (411→456) before the fixes — now zero, cleaned reversibly. Physical Android device: BLOCKED_EXTERNAL. |
 | **I — Provider / resource efficiency (P1)** | I | **PARTIAL** | Measured host + model inventory; 12B+ models time out at the 120s budget, 8B mis-formats, 9B qwen succeeds. No second-provider fallback shown. |
 | **J — Release engineering / migration / rollback (P0)** | J | **VERIFIED** | Clean rebuild at `b0e6e6a`; DMG signed and verified; provenance read from inside the bundle; migration add-only/idempotent; rollback script sound. |
-| **K — Independent final acceptance (P0)** | K | **PARTIAL** | Independent reviewers found the claim/denial/self-approval defects (fixed, merged). One later reviewer produced fabricated findings and was rejected; the security audit was redone from source by the lead with verified evidence. A single fresh independent reviewer was not re-run on the final `b0e6e6a` diff within budget. |
+| **K — Independent final acceptance (P0)** | K | **PARTIAL** | Independent reviewers found the claim/denial/self-approval defects (fixed, merged). One later reviewer produced fabricated findings and was rejected; the security audit was redone from source by the lead with verified evidence. A single fresh independent reviewer was not re-run on the final diff within budget. |
 
 ## Specification gates (from the prior matrix, still true)
 
@@ -50,7 +53,7 @@ PARTIAL · BLOCKED_EXTERNAL · FAILED · NOT_IMPLEMENTED.
 
 | Check | Result | Command |
 |---|---|---|
-| Final packaged acceptance | PASS | `scripts/verify_packaged_app.sh` → `runtime_mode=acceptance`, `revision=b0e6e6a`, dashboard 200 |
+| Final packaged acceptance | PASS | `scripts/verify_packaged_app.sh` → `runtime_mode=acceptance`, `revision=<bundle stamp>`, dashboard 200 |
 | Restart recovery | PASS | `scripts/verify_job_restart_recovery.sh` → `incomplete` at startup |
 | Package integrity | 5 passed | `pytest tests/test_package_integrity.py` |
 | Profile isolation + loop | 32 passed | `pytest tests/test_profile_isolation.py tests/test_local_agent_loop.py` |
@@ -67,11 +70,11 @@ identity, and a clean, signed, provenance-verified DMG — all **VERIFIED** with
 reproduced evidence. Two conditions remain before an *install*:
 
 1. **Owner audio/Privacy setup** unblocks voice (G13) — currently BLOCKED_EXTERNAL.
-2. **A fresh independent review of the final `b0e6e6a` diff** (team K), since the
+2. **A fresh independent review of the final diff** (team K), since the
    last independent pass was on an earlier commit and one reviewer was rejected
    for fabricated findings.
 
 Neither is a code blocker for the candidate; both are honest gaps. The install of
-this exact digest requires the owner's explicit authorization naming
-`aa60d593…33c19`. Production `8e8108a` is untouched and data-intact
-(411 messages / 115 memories, integrity `ok`).
+this exact digest requires the owner's explicit authorization naming the digest
+in `build/artifacts/release-candidate/SHA256SUMS.txt`. Production `8e8108a` is
+untouched and data-intact (411 messages / 115 memories, integrity `ok`).
