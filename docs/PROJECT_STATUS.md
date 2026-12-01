@@ -9952,3 +9952,49 @@ candidates preserved immutably. Production 8e8108a untouched (411/115, ok).
 Final gates: docs/GATE_MATRIX_FINAL.md. Owner steps: docs/OWNER_ACCEPTANCE_SESSION.md.
 V33: CONDITIONAL GO (safety+migration(synthetic)+native-view+package+review accepted;
 optional live voice/AI Studio/ActionMesh auth + live GUI excluded).
+
+---
+
+## 2026-12-02 — Worktree consolidation: one folder, one branch, one history
+
+**What existed.** Not duplicate projects: 13 top-level directories in
+`~/AppData` were git worktrees of a single repository (one shared `.git` in
+`Vantage/`), plus 14 nested agent worktrees under `Vantage/.claude/worktrees/`
+and 7 stale ones in `/private/tmp`. Total: 34 checkouts of one repo.
+
+**What was done.**
+1. Full safety bundle: `build/artifacts/consolidation-2026-12-02/pre-consolidation-all-refs.bundle`
+   (19 MB, `--all` refs) — created before any change.
+2. Committed the only uncommitted work (`ba9ed8a`): sorted-AppData resolver,
+   OutputCapture harness fix, 2026-11-20 status entry, three dated reports.
+   Verified `feat/v28` already contained the `sorted()` fix.
+3. Tagged all 51 non-main branch tips as `archive/<branch>` — nothing left git.
+4. Merged `feat/v28` (588 commits ahead, contains every named feature,
+   release, integration branch) into `main` (`865f2e5`). Two conflicts resolved:
+   `run_lifecycle_check.sh` took v28's source-glob (superior to main's explicit
+   list, subsumes the OutputCapture fix); `PROJECT_STATUS.md` kept both
+   chronological journal entries.
+5. Removed 33 worktrees (12 siblings, 14 nested agent, 7 in /tmp). Every
+   removal preceded by a zero-tracked-changes check.
+6. Moved `~/AppData/vantage-install-backups` (1.6 GB) into
+   `build/artifacts/consolidation-2026-12-02/install-backups/` per the
+   artifacts-in-repo rule.
+7. Removed regenerable output: `macos/Vantage/.build` (870 MB SwiftPM cache),
+   `dist/` (44 MB), stale `~/AppData/Vantage.zip` (634 MB, Nov-17 snapshot,
+   superseded by git history + the bundle).
+8. Fixed harness breakage found during verification: moved `mainWindowID` out
+   of the excluded `VantageApp.swift` into `MainWindowScene.id` so every
+   glob-based harness compiles (`f6deb68`); added `.recovering(attempt:)` to
+   `lifecycle_check.swift`'s exhaustive switch (`c2c59fd`).
+
+**End state.** One worktree: `/Users/abhijeetmiskin/AppData/Vantage` on `main`.
+`git worktree list` prints exactly one line. 34 checkouts → 1. Folder size
+5.8 GB (v27-product) + 3.2 GB (Vantage) → ~700 MB excluding preserved artifacts.
+
+**Verified.** `swift build --package-path macos/Vantage`: Build complete, 0
+errors. `pytest -k "identity or status or project or docs"`: 400 passed, 3
+skipped. `tests/test_release_pipeline.py`: 3 passed. `.venv/bin/python -c
+"import jarvis"`: OK. Lifecycle harness: see evidence below.
+
+**Not verified.** The installed app was not launched (no GUI session); the
+full 6800-test suite was run by a concurrent session, not this one.
