@@ -1048,6 +1048,11 @@ app.include_router(_build_generative_router(require_auth))
 from .context_routes import build_router as _build_context_router  # noqa: E402
 app.include_router(_build_context_router(require_auth))
 
+# Interop status/test: the Settings/Devices door for the optional AI Studio and
+# ActionMesh integrations. Status only -- this router never sends a credential.
+from .interop_routes import build_router as _build_interop_router  # noqa: E402
+app.include_router(_build_interop_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
