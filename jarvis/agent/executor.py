@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..core.models import new_id, utcnow
+from ..execenv import scrubbed_child_env
 from ..security.policy import PermissionEngine
 
 
@@ -418,15 +419,18 @@ class ShellExecutor:
         try:
             # Set working directory
             cwd = Path(working_dir) if working_dir else Path.cwd()
-            
-            # Run command
+
+            # Run command with a SCRUBBED environment. This is shell=True with a
+            # command that can carry model/user text, so it must not inherit the
+            # backend's provider keys or expose $JARVIS_HOME/api_token to the shell.
             result = subprocess.run(
                 command,
                 shell=True,
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=timeout
+                timeout=timeout,
+                env=scrubbed_child_env(cwd),
             )
             
             return {

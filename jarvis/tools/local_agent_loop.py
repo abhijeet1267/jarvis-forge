@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .local_coder import LocalCoder
+from ..execenv import scrubbed_child_env
 
 #: Cap a single test run so one slow/hung suite cannot eat the whole budget.
 MAX_TEST_SECONDS = 60.0
@@ -111,21 +112,12 @@ def _scrubbed_env(workdir: Path) -> dict:
     claim a true sandbox -- a determined test can still read absolute paths on
     the same filesystem -- it closes the inherited-credential door, which is the
     one that was open.
+
+    The policy itself lives in :func:`jarvis.execenv.scrubbed_child_env` so every
+    other subprocess surface (the shared ``run_command``, the workflow shell
+    step, the coding agent) scrubs identically from one definition.
     """
-    scrubbed = dict(os.environ)
-    for key in list(scrubbed):
-        upper = key.upper()
-        if upper.startswith(("JARVIS_LLM", "OPENAI_", "ANTHROPIC_", "GEMINI_",
-                             "GOOGLE_API", "AWS_", "AZURE_", "HF_", "HUGGINGFACE_")):
-            scrubbed.pop(key, None)
-        elif upper in ("API_TOKEN", "MASTER_TOKEN", "ACCESS_TOKEN"):
-            scrubbed.pop(key, None)
-    # A throwaway profile: nothing named api_token is where a real one lives.
-    scrubbed["JARVIS_HOME"] = str(Path(workdir) / ".vantage-test-home")
-    # The backend token can also arrive as an env var of its own.
-    for leaky in ("JARVIS_API_TOKEN", "JARVIS_MASTER_TOKEN"):
-        scrubbed.pop(leaky, None)
-    return scrubbed
+    return scrubbed_child_env(workdir)
 
 
 def _run_tests_default(cmd: Sequence[str], workdir: Path, timeout: float) -> Tuple[int, str]:

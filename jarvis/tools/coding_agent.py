@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core.models import RiskLevel, ToolSpec
+from ..execenv import scrubbed_child_env
 from ..logging_setup import get_logger
 from .base import ToolContext, fail, ok, run_command, unverified
 
@@ -81,7 +82,8 @@ def _run_sync(argv: Sequence[str], *, timeout: float) -> Tuple[int, str, str]:
     import subprocess
 
     try:
-        proc = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(list(argv), capture_output=True, text=True,
+                              timeout=timeout, env=scrubbed_child_env(Path.cwd()))
     except FileNotFoundError as exc:
         return 127, "", str(exc)
     except subprocess.TimeoutExpired:

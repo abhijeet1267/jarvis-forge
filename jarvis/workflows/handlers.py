@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Callable
 
+from ..execenv import scrubbed_child_env
+
 
 @dataclass
 class AppControlResult:
@@ -481,12 +483,15 @@ class ShellExecutor:
         try:
             # Set working directory
             cwd = Path(working_dir) if working_dir else Path.cwd()
-            
-            child_env = None
+
+            # A SCRUBBED base environment: this is shell=True with workflow args
+            # that can carry model text, so it must not inherit provider keys or a
+            # real $JARVIS_HOME/api_token. The caller's small overlay (e.g. putting
+            # the venv first on PATH) is applied on top of the scrub.
+            child_env = scrubbed_child_env(cwd)
             if env:
                 import os
 
-                child_env = dict(os.environ)
                 for key, value in env.items():
                     child_env[key] = str(value).replace("${" + key + "}",
                                                         str(os.environ.get(key, "")))

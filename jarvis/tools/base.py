@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config import Settings, get_settings
 from ..core.models import ActionResult, Verification
 from ..db.database import get_db
+from ..execenv import scrubbed_child_env
 from ..logging_setup import get_logger
 from ..memory.graph import ProjectGraph
 from ..memory.store import MemoryStore
@@ -63,6 +65,7 @@ async def run_command(
     timeout: float = 20.0,
     cwd: Optional[str] = None,
     detach: bool = False,
+    env: Optional[dict] = None,
 ) -> tuple[int, str, str]:
     """Run an argv list directly (no shell) and capture output.
 
@@ -70,12 +73,21 @@ async def run_command(
     interpolation entirely -- this is the core of "do not give the model
     unrestricted shell access".
 
+    The child is given a **scrubbed** environment by default
+    (:func:`jarvis.execenv.scrubbed_child_env`): no provider keys, no backend
+    token, and a throwaway ``JARVIS_HOME``. Many callers here run model-reachable
+    binaries (the coding agent, ``run_allowlisted_command``), so inheriting the
+    backend's own credentials would leak the master token to code that was told
+    to run. A caller that truly needs the real home (the companion gateway, the
+    persistence service) builds its env explicitly and passes it as ``env``.
+
     ``detach`` is for launching applications. A GUI app keeps the pipe it inherited
     open for as long as it runs, so a capturing caller waits for the app to *quit*
     and reports a timeout on a launch that worked. The caller is then expected to
     observe the real effect (that the editor opened the folder) rather than read an
     exit code as proof.
     """
+    child_env = dict(env) if env is not None else scrubbed_child_env(cwd or Path.cwd())
     log.info("exec", extra_fields={"argv": args, "detach": detach})
     if detach:
         try:
@@ -85,6 +97,7 @@ async def run_command(
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 cwd=cwd,
+                env=child_env,
                 start_new_session=True,
             )
         except FileNotFoundError:
@@ -99,6 +112,7 @@ async def run_command(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
+            env=child_env,
         )
     except FileNotFoundError as exc:
         # Two different causes raise the same error here: the binary is absent, or
