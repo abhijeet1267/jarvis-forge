@@ -133,7 +133,9 @@ class DesignAssetStore:
         filename = safe_filename(title, ext)
         final = self.directory / filename
         # A unique temp beside the final file (same filesystem → atomic replace).
-        tmp = self.directory / f".{filename}.tmp-{new_id('TMP')}"
+        # Keep the real extension: writers/validators key off it (openpyxl refuses
+        # a .tmp name), and os.replace only cares that it is the same directory.
+        tmp = self.directory / f".{filename}.tmp-{new_id('TMP')}.{ext}"
         try:
             writer(tmp)
             if validate is not None:
