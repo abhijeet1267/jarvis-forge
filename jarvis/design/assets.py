@@ -12,6 +12,7 @@ came from an external tool when it was generated locally.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -101,7 +102,58 @@ class DesignAssetStore:
         path = self.directory / filename
 
         path.write_text(content, encoding="utf-8")
+        return self._record(title, kind, format, filename, created_by=created_by,
+                            project_id=project_id, mission_id=mission_id, summary=summary)
 
+    def save_bytes(
+        self,
+        title: str,
+        kind: str,
+        writer,
+        *,
+        format: str,
+        extension: Optional[str] = None,
+        validate=None,
+        created_by: str = "local",
+        project_id: Optional[str] = None,
+        mission_id: str = "",
+        summary: str = "",
+    ) -> DesignAsset:
+        """Atomically persist a BINARY artifact via ``writer(tmp_path)``.
+
+        The prior spreadsheet path wrote a TEXT placeholder with ``save()`` and
+        then overwrote it with binary xlsx — so a crash in between left a text
+        file presented as a valid spreadsheet. This writes to a temp file in the
+        design dir, runs ``writer(temp)``, optionally ``validate(temp)`` (must
+        raise on bad output), then ``os.replace`` (atomic on the same filesystem)
+        onto the final name before recording the row. A failure removes the temp
+        file and records nothing, so no placeholder is ever presented as real.
+        """
+        ext = (extension or format or "bin").lstrip(".")
+        filename = safe_filename(title, ext)
+        final = self.directory / filename
+        # A unique temp beside the final file (same filesystem → atomic replace).
+        tmp = self.directory / f".{filename}.tmp-{new_id('TMP')}"
+        try:
+            writer(tmp)
+            if validate is not None:
+                validate(tmp)
+            if not tmp.is_file() or tmp.stat().st_size == 0:
+                raise RuntimeError("writer produced no bytes")
+            os.replace(tmp, final)
+        except Exception:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            finally:
+                raise
+        return self._record(title, kind, format, filename, created_by=created_by,
+                            project_id=project_id, mission_id=mission_id, summary=summary)
+
+    def _record(self, title: str, kind: str, format: str, filename: str, *,
+                created_by: str = "local", project_id: Optional[str] = None,
+                mission_id: str = "", summary: str = "") -> DesignAsset:
+        """Insert the design_assets row for an already-written file."""
         asset = DesignAsset(
             asset_id=new_id("ASSET"),
             title=title.strip() or "Untitled",

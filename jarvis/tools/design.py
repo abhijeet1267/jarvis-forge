@@ -230,24 +230,31 @@ async def create_spreadsheet(
     from ..design.sheets import write_spreadsheet
 
     store = _store(ctx.settings)
-    # write_spreadsheet produces BINARY xlsx; store.save() writes text. Record
-    # the asset first (it reserves the filename under the design dir), then let
-    # write_spreadsheet write the real bytes to that exact path so the recorded
-    # asset points at the actual workbook.
-    asset = store.save(
-        title, "spreadsheet", "xlsx", format="xlsx", extension="xlsx",
-        summary=f"Workbook: {len(cols)} column(s), {len(data)} row(s)",
-    )
-    out = store.directory / asset.filename
-    written = write_spreadsheet(
-        title, [{"name": "Sheet1", "headers": cols, "rows": data, "summary": True}], path=out)
-    if not written.get("ok"):
-        return fail("create_spreadsheet",
-                    "; ".join(written.get("problems") or ["the workbook could not be written"]),
+
+    def _write(tmp: "Path") -> None:
+        res = write_spreadsheet(
+            title, [{"name": "Sheet1", "headers": cols, "rows": data, "summary": True}],
+            path=tmp)
+        if not res.get("ok"):
+            raise RuntimeError("; ".join(res.get("problems") or ["workbook write failed"]))
+
+    def _validate(tmp: "Path") -> None:
+        # Prove the bytes are a real workbook before it is presented as one.
+        import openpyxl
+        wb = openpyxl.load_workbook(tmp)
+        wb.close()
+
+    try:
+        asset = store.save_bytes(
+            title, "spreadsheet", _write, format="xlsx", extension="xlsx",
+            validate=_validate,
+            summary=f"Workbook: {len(cols)} column(s), {len(data)} row(s)")
+    except Exception as exc:
+        return fail("create_spreadsheet", f"could not write the workbook: {exc}",
                     device=ctx.device_id)
+    out = store.directory / asset.filename
     return _finish(ctx, store, asset,
-                   {"sheets": written.get("sheets"), "columns": cols, "rows": len(data),
-                    "xlsx": str(out)})
+                   {"sheets": None, "columns": cols, "rows": len(data), "xlsx": str(out)})
 
 
 async def create_presentation(
