@@ -140,3 +140,33 @@ def test_local_agent_loop_uses_the_shared_helper():
     assert "scrubbed_child_env" in src
     env = local_agent_loop._scrubbed_env(Path("/tmp"))
     assert env["JARVIS_HOME"] == "/tmp/.vantage-test-home"
+
+
+def test_suffix_matched_secrets_do_not_reach_a_child(monkeypatch):
+    """Independent review F1: non-vendor secrets must be dropped too.
+
+    The original scrub dropped a fixed prefix/name allowlist, so GITHUB_TOKEN,
+    SLACK_BOT_TOKEN, DB_PASSWORD, SECRET_KEY and MY_API_TOKEN survived into a
+    child because their vendor was not on the list. The rule is now
+    suffix-based (``_TOKEN``/``_SECRET``/``_PASSWORD``/``_API_KEY``/...), so a
+    child running untrusted code inherits none of them. A tiny reviewed
+    exempt-set keeps non-secrets like PYTEST_CURRENT_TEST.
+    """
+    from jarvis import execenv
+
+    leaks = {
+        "GITHUB_TOKEN": "ghp_x", "SLACK_BOT_TOKEN": "xoxb-x",
+        "DB_PASSWORD": "hunter2", "SECRET_KEY": "s3cr3t",
+        "MY_API_TOKEN": "tok", "CLAUDE_CODE_MESSAGING_TOKEN": "m",
+        "STRIPE_SECRET": "sk", "SSH_PRIVATE_KEY": "key",
+    }
+    for k, v in leaks.items():
+        monkeypatch.setenv(k, v)
+    # A non-secret that matches a suffix must be exempt and survive.
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_x (call)")
+
+    child = execenv.scrubbed_child_env("/tmp/work")
+    for k in leaks:
+        assert k not in child, f"credential variable {k} leaked into the child env"
+    assert child.get("PYTEST_CURRENT_TEST") == "test_x (call)", \
+        "a non-secret exempt variable was wrongly dropped"

@@ -42,6 +42,34 @@ _SECRET_NAMES = frozenset({
     "JARVIS_API_TOKEN", "JARVIS_MASTER_TOKEN",
 })
 
+#: Suffixes that mark a variable as credential-bearing regardless of vendor.
+#: Independent review (F1, 2026-12-01) showed GITHUB_TOKEN / SLACK_BOT_TOKEN /
+#: DB_PASSWORD / SECRET_KEY / anything *_API_TOKEN survived the prefix/name
+#: allowlist because it only knew specific vendors. A child running untrusted
+#: code should not inherit ANY variable whose name marks it as a secret, so the
+#: rule is suffix-based and vendor-agnostic. Kept SEPARATE from the sanitised
+#: allowlist below so a legitimate non-secret can be re-admitted explicitly.
+#: ``_KEY`` covers _API_KEY/_ACCESS_KEY/_PRIVATE_KEY/SECRET_KEY in one rule;
+#: no _KEY-suffixed variable in a normal shell is a non-secret (verified).
+_SECRET_SUFFIXES = ("_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_KEY",
+                    "_CREDENTIAL", "_CREDENTIALS")
+
+#: Explicit non-secret carve-outs: names that match a suffix but are safe to
+#: inherit (kept tiny and reviewed). e.g. PYTEST_CURRENT_TEST is not a secret.
+_SECRET_SUFFIX_EXEMPT = frozenset({
+    "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
+})
+
+def _is_secret_var(key: str) -> bool:
+    """Whether ``key`` names or carries a credential and must not reach a child."""
+    upper = key.upper()
+    if upper in _SECRET_NAMES or upper.startswith(_SECRET_PREFIXES):
+        return True
+    if upper in _SECRET_SUFFIX_EXEMPT:
+        return False
+    return upper.endswith(_SECRET_SUFFIXES)
+
+
 def scrubbed_child_env(workdir: Optional[os.PathLike] = None) -> dict:
     """Return a copy of ``os.environ`` safe to hand a child that may run untrusted code.
 
@@ -50,8 +78,7 @@ def scrubbed_child_env(workdir: Optional[os.PathLike] = None) -> dict:
     """
     env = dict(os.environ)
     for key in list(env):
-        upper = key.upper()
-        if upper in _SECRET_NAMES or upper.startswith(_SECRET_PREFIXES):
+        if _is_secret_var(key):
             env.pop(key, None)
     base = Path(workdir) if workdir is not None else Path.cwd()
     env["JARVIS_HOME"] = str(base / ".vantage-test-home")
