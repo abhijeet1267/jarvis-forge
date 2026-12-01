@@ -170,3 +170,36 @@ pass. Still BLOCKED_EXTERNAL / PARTIAL (unchanged or new): native GUI journeys
 interactive Canvas component expansion. V33 candidate: **CONDITIONAL GO**
 (all safety gates pass; R19 migration + R13/R14 GUI journeys PARTIAL). V34–V38
 advance from PARTIAL toward usable; none is a complete released product.
+
+---
+
+# Campaign 3 — focused completion + corrections (2026-12-01)
+
+Base `9ea2253`; HEAD `5112777` (pre-status). 5 real workers + lead fixes.
+
+## Brief-flagged corrections (lead)
+- **Immutable release storage** `releases/v33/<sha>/<digest>/` + guard. Historical
+  `4d165f4`/`1783bd81` DMG recorded UNAVAILABLE (overwritten pre-storage; source in git).
+- **Atomic binary artifact write** `DesignAssetStore.save_bytes()` (temp→validate→
+  os.replace→record). Fixed the text-placeholder-then-overwrite defect.
+- **Candidate runtime acceptance**: the shipped `5214b1d` bundle really produces a
+  valid xlsx (bundled interpreter), so the cumulative release scope is functional,
+  not just repo-tested.
+
+## Worker results (all integrated, 137 campaign tests pass)
+| Track | Verified capability | Commit |
+|---|---|---|
+| V33 | Approval claim is SQLite-arbitrated across OS processes (10 rounds 10W/10L; mutation → 2 winners); RLock is in-process only | f9f535b |
+| V34 | `plan_from_goal`: NL goal → validated task graph; rejects cycle/missing-dep/ownership; model can't grant perms | d2d5fa6 |
+| V37 | Typed CSV/XLSX import + **real formula-injection hole closed** (`=cmd|` was writing a live formula) | 228fcb8 |
+| V38 | Server on :1234 is **LM Studio** (proven), not AI Studio; measured model-capability registry `choose_model` (cooldown/success/explicit) | 4057b95 |
+| V36 | `POST /context/transform` authenticated backend endpoint (Swift panel still has NO backend call — native wiring TODO) | 53be21e |
+
+## Honest status
+V33 candidate `5214b1d` (dmg `69d33535…c87a76`) — **CONDITIONAL GO**: safety +
+runtime scope verified; R19 migration + live GUI journeys PARTIAL; not installed.
+V34 gains real NL planning (still needs native Studio + full NL→run acceptance).
+V35 unchanged (live mic BLOCKED_EXTERNAL). V36 gains the backend endpoint (native
+wiring pending). V37 gains import + injection fix. V38 correctly identified as
+LM Studio (AI Studio itself not present; ActionMesh live-auth BLOCKED_EXTERNAL).
+Remaining: `docs/REMAINING_WORK_LEDGER.md`.
