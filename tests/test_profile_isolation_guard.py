@@ -153,10 +153,17 @@ def test_ensure_dirs_refuses_the_real_home_under_control(controlled):
     one call every writer goes through, so it is where the check belongs.
     """
     from jarvis.config import Settings
+    from jarvis.runtime.profiles import ProfileSafetyError
 
     settings = Settings()
     settings.home = Path.home() / ".jarvis-forge"
-    with pytest.raises(ProfileIsolationError):
+    # Two independent guards refuse this now: the profile-kind guard
+    # (ProfileSafetyError — a non-production process may not open the live
+    # profile) runs first in ensure_dirs, then the control guard
+    # (ProfileIsolationError). Either refusal satisfies the invariant — the
+    # writer must not touch the real profile — so accept both rather than pin
+    # the order, which is an implementation detail.
+    with pytest.raises((ProfileIsolationError, ProfileSafetyError)):
         settings.ensure_dirs()
 
 

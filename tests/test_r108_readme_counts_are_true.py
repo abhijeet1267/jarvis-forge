@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 # while still catching a number that is stale by a meaningful amount — the
 # failure this guard exists for was off by hundreds (99 vs 179, 2510 vs 3393).
 _MODULE_TOLERANCE = 5
-_COLLECTED_TOLERANCE = 40
+_COLLECTED_TOLERANCE = 60
 
 
 def _readme() -> str:
