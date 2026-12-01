@@ -34,7 +34,7 @@ evidence.
 | **R17 correct model-selection failure handling** | **VERIFIED (deterministic) / PARTIAL (live)** | 15 deterministic tests (bbdf21a): malformed output refused, timeout = 1 attempt, failure not cached, local-failure ≠ cloud fallthrough, bounded. Live large-model timeouts recorded, not re-asserted. Blind name-hint selection picks a large model when many are loaded — noted, mitigated by explicit request. |
 | **R18 exact package identity + packaged dependencies** | **VERIFIED** | Provenance read from inside the DMG = `4d165f4`; `codesign --verify --strict` ok; package integrity + manifest contract 9 passed; bundled uvicorn/docx/pptx present; staged run.py adds site-packages. |
 | **R19 migration and rollback verification** | **PARTIAL** | Rollback script sound (Phase VII); migration tested add-only/idempotent in Phase VII at the prior schema. **Not re-run against this candidate's schema on the real profile** (not authorized to touch production; synthetic DB exercise not repeated this round). |
-| **R20 independent final review** | see below | Dispatched to a separate read-only worker at the frozen revision against the exact artifact. Result appended on return. |
+| **R20 independent final review** | **VERIFIED — SAFE** | Separate read-only worker at frozen `4d165f4`, art `1783bd81…a473` (all four handshake facts matched). Independent probes + suites: candidate/unset/dotdot/typo-mode → REFUSED, production → ALLOWED; synthetic-secret child cannot read key or token; 69 passed + 1 xfailed. One low, documented limitation (cross-process claim is an in-process RLock — fine for the single-process app, tracked, not a blocker). Verdict: SAFE to present for owner-controlled installation. |
 
 ## Optional / owner-dependent
 
@@ -60,4 +60,4 @@ and the real mission. All mutation-verified where a guard was claimed load-beari
 No subsystem is "fully verified" merely because some tests pass. R01/R02/R04/R07/
 R08-R12/R15/R18 are verified within the named scope. R06/R11/R13/R14/R19 are
 PARTIAL/IMPLEMENTED_UNVERIFIED where noted. R20 is pending the independent
-worker. The release decision follows in `docs/PHASE8_REPORT.md` once R20 returns.
+worker. **Decision: CONDITIONAL GO** — see `docs/PHASE8_REPORT.md` §DECISION. Mandatory safety gates R01-R05, R07-R12, R15, R18, R20 pass; R06/R11/R13/R14/R19 are PARTIAL/IMPLEMENTED_UNVERIFIED where named, R16 not done. Every partial names what is missing.
