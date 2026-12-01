@@ -53,6 +53,7 @@ func describe(_ s: BackendManager.State) -> String {
     case .running: return "running"
     case .starting: return "starting"
     case .stopped(let r): return "stopped(\(r))"
+    case .recovering(let attempt): return "recovering(\(attempt))"
     case .error(let m): return "error(\(m))"
     }
 }
