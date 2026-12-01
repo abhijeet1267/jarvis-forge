@@ -33,7 +33,13 @@ from .wakeword import TextWakeWordDetector, WakeMatch, describe_wake
 log = get_logger("voice.session")
 
 # Affirmations/negations accepted as a follow-up to a pending confirmation.
-AFFIRMATIVE = {"yes", "yeah", "yep", "yup", "confirm", "approve", "do it", "go ahead", "sure", "ok", "okay"}
+# "ok"/"okay" are deliberately absent: in speech they are acknowledgements
+# ("okay, so where were we"), not consent, and an approval here *executes* a
+# consequential action. The rest of the voice suite states the same contract:
+# "Never interprets silence or 'okay' as approval". Anything not listed falls
+# through to the planner as an ordinary command; the parked request stays
+# parked rather than firing on a stray word.
+AFFIRMATIVE = {"yes", "yeah", "yep", "yup", "confirm", "approve", "do it", "go ahead", "sure"}
 NEGATIVE = {"no", "nope", "cancel", "deny", "stop", "don't", "dont", "never mind", "nevermind"}
 
 
