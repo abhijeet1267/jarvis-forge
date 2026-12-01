@@ -704,6 +704,25 @@ def get_settings() -> Settings:
     a shell variable is the one the person meant, and a UI selection must not silently
     outrank it.
     """
+    # Profile isolation must decide the data home *before* anything under it is
+    # read or created. This call sits here -- not only in the FastAPI lifespan or
+    # ``Database.__init__`` -- because ``get_settings()`` is what every launch
+    # path runs first: ``jarvis.api.app`` calls it at import, and it then does
+    # two things that are not the database's business. ``apply_llm_file`` reads
+    # ``<home>/llm.env`` (a credential) into ``os.environ``; ``Settings()`` reads
+    # the LAN switch; and ``settings.ensure_dirs()`` creates the home and its log.
+    # Measured 2026-12-01: a candidate process with no ``JARVIS_HOME`` fell back
+    # to ``~/.jarvis-forge`` and ``get_settings()`` happily read the operator's
+    # ``llm.env`` key and wrote ``jarvis.log`` there -- *before* the lifespan
+    # guard could refuse it. The home is ``data_home()`` -- the same one
+    # ``llm_file_path()`` writes to -- so refusing on it here stops the whole
+    # chain: nothing below runs for a non-production process aimed at the live
+    # profile. ``resolve_profile`` reads build provenance + an explicit
+    # ``VANTAGE_RUNTIME_MODE``, never "is JARVIS_HOME set", so a candidate cannot
+    # escape by forgetting a variable. A production process is a no-op here.
+    from .runtime.profiles import assert_profile_safe, resolve_profile
+
+    assert_profile_safe(data_home(), resolve_profile())
     for warning in apply_llm_file():
         _warn(warning)
     settings = Settings()

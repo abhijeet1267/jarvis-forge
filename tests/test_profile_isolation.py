@@ -280,3 +280,118 @@ def test_identity_runtime_mode_is_unknown_rather_than_failing_on_a_bad_declarati
 
     monkeypatch.setenv(RUNTIME_MODE_ENV, "bogus")
     assert identity.identity()["runtime_mode"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# get_settings: refused before it reads llm.env or writes the log
+#
+# The Database and lifespan guards both fire *after* ``get_settings()`` has run,
+# and ``jarvis.api.app`` calls ``get_settings()`` at import (line 80) -- before
+# the lifespan guard at line 107 is ever reached. So a candidate build that fell
+# back to ``~/.jarvis-forge`` (no ``JARVIS_HOME``) had ``get_settings()`` read the
+# operator's ``llm.env`` credential into ``os.environ`` (``apply_llm_file``),
+# inherit the profile's ``lan_mode`` switch, and create ``jarvis.log`` in the
+# live profile -- none of which the database guard could see. The guard now sits
+# in ``get_settings`` itself, on ``data_home()`` (the same home ``llm_file_path``
+# reads), so nothing below runs for a non-production process.
+#
+# Run in a subprocess with a fake HOME so the real ``~/.jarvis-forge`` is never
+# the thing being read or written. The test fails unless the refusal stops both
+# the credential read and the file writes.
+# ---------------------------------------------------------------------------
+
+_SETTINGS_PROBE = r"""
+import os, sys
+sys.path.insert(0, {repo!r})
+from jarvis.config import get_settings
+from jarvis.runtime.profiles import resolve_profile
+
+assert resolve_profile() == "candidate", resolve_profile()
+try:
+    get_settings()
+    outcome = "started"
+except Exception as exc:
+    outcome = "refused:" + type(exc).__name__
+print("OUTCOME=" + outcome)
+print("CRED_READ=" + ("yes" if os.environ.get("JARVIS_LLM_API_KEY") else "no"))
+"""
+
+
+def _run_settings_probe(tmp_path, repo_root):
+    """Spawn a candidate process whose HOME holds a fake production profile.
+
+    Returns ``(combined_output, live)``. The fake live profile carries an
+    ``llm.env`` sentinel and a ``lan_mode`` switch; the process has no
+    ``JARVIS_HOME`` so ``data_home`` falls back to ``<HOME>/.jarvis-forge``.
+    """
+    import os
+    import subprocess
+    import sys
+
+    real_home = tmp_path / "operator-home"
+    real_home.mkdir()
+    live = real_home / ".jarvis-forge"
+    live.mkdir()
+    sentinel = "SENTINEL-LLM-KEY-MUST-NOT-BE-READ"
+    (live / "llm.env").write_text(f"LLM_API_KEY={sentinel}\n", encoding="utf-8")
+    (live / "lan_mode").write_text("true\n", encoding="utf-8")
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("JARVIS_HOME", "JARVIS_LLM_API_KEY", "JARVIS_TEST_CONTROL")}
+    env["HOME"] = str(real_home)
+    env[RUNTIME_MODE_ENV] = CANDIDATE
+
+    code = _SETTINGS_PROBE.format(repo=str(repo_root))
+    proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, cwd=str(repo_root), env=env)
+    return proc.stdout + proc.stderr, live
+
+
+def test_get_settings_refuses_a_candidate_before_reading_llm_env(tmp_path):
+    """A candidate at production is refused before the credential or any write.
+
+    Mutation: delete the ``assert_profile_safe`` call from ``get_settings`` and
+    this fails -- ``OUTCOME`` becomes ``started``, ``CRED_READ`` becomes ``yes``,
+    and ``jarvis.log`` appears under the live profile.
+    """
+    repo_root = Path(__file__).resolve().parents[1]
+    combined, live = _run_settings_probe(tmp_path, repo_root)
+
+    assert "OUTCOME=refused:ProfileSafetyError" in combined, (
+        "get_settings did not refuse a candidate aimed at the live profile; "
+        f"output was: {combined[:600]}")
+    assert "CRED_READ=no" in combined, (
+        "the production llm.env credential was read before the refusal; "
+        f"output was: {combined[:600]}")
+    assert not (live / "jarvis.log").exists(), (
+        "get_settings wrote jarvis.log into the live profile before refusing")
+    # The sentinel must not have been echoed back into the child's captured output.
+    assert "SENTINEL-LLM-KEY-MUST-NOT-BE-READ" not in combined, (
+        "the production credential value surfaced in the probe output")
+
+
+def test_get_settings_still_works_for_a_temporary_home(tmp_path):
+    """A development process with its own JARVIS_HOME must not regress.
+
+    The 2700-test suite and every ad-hoc script run exactly this path.
+    """
+    import os
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    home = tmp_path / "scratch-home"
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("JARVIS_TEST_CONTROL",)}
+    env["JARVIS_HOME"] = str(home)
+    env.pop(RUNTIME_MODE_ENV, None)  # a plain checkout resolves to development
+
+    code = ("import sys; sys.path.insert(0, %r);"
+            "from jarvis.config import get_settings; s = get_settings();"
+            "print('HOME_OK=' + str(s.home == __import__('pathlib').Path(%r)))"
+            % (str(repo_root), str(home)))
+    proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, cwd=str(repo_root), env=env)
+    assert proc.returncode == 0, proc.stderr[:600]
+    assert "HOME_OK=True" in proc.stdout, (proc.stdout + proc.stderr)[:600]
+    assert home.is_dir(), "a development process could not create its own home"
