@@ -803,8 +803,15 @@ final class BackendManager: ObservableObject {
         let home = NSHomeDirectory()
         var roots = [home, home + "/AppData", home + "/code", home + "/dev",
                      home + "/Documents", home + "/Projects", home + "/src"]
+        // Sorted, because the order of `contentsOfDirectory` is undefined: it is
+        // whatever the filesystem returns. Measured on this machine with twelve
+        // matching checkouts, the raw order named `Vantage-voice-operator` while
+        // the sorted order named `Vantage` -- the checkout whose backend was
+        // actually running. An unstable resolver made "which backend does this
+        // app expect" change between launches, so the same healthy backend was
+        // called "a different folder" on one start and accepted on the next.
         if let names = try? FileManager.default.contentsOfDirectory(atPath: home + "/AppData") {
-            roots.append(contentsOf: names.map { home + "/AppData/" + $0 })
+            roots.append(contentsOf: names.sorted().map { home + "/AppData/" + $0 })
         }
 
         for root in roots {

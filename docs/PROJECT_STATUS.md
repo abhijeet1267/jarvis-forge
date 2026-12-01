@@ -5229,3 +5229,57 @@ keeps the sentence on the calendar.
 
 Tests: `tests/test_text_category_drives_chat.py` **29 passed** (12 new calendar
 cases); planner/calendar/schedule/routing/command sweep **546 passed, 1 skipped**.
+
+---
+
+## Update 2026-11-20 — the app reported "Down" beside live data
+
+**Reported symptom.** The macOS app rendered live backend data ("200 tools ·
+Provider: 9router", 5 devices) and simultaneously showed a red **Down** pill and
+a footer reading *"Connected to a Vantage backend from a different folder"*.
+
+**Cause — measured, not inferred.** `BackendManager.findProjectDir()` searched
+`~/AppData/*` in `contentsOfDirectory` order, which is whatever the filesystem
+returns. Twelve directories on this machine satisfy the predicate (`run.py` +
+`jarvis/`). Measured:
+
+```
+raw order  -> first candidate: Vantage-voice-operator
+sorted     -> first candidate: Vantage
+```
+
+The live backend at the time reported
+`source_root=/Users/abhijeetmiskin/AppData/Vantage`. Because the resolver named a
+different checkout, `checkIdentity()` took its deliberate `.error` branch. The
+app had already attached and read that backend's data, so "Down" contradicted
+what it was displaying.
+
+**Fix (1 line + comment)** — `macos/Vantage/Sources/Services/BackendManager.swift`:
+`names.sorted()`. The identity check itself is unchanged; a backend from another
+checkout is still an error and `connect()` still starts nothing there.
+
+**Also fixed (pre-existing on main)** — `macos/Vantage/IntegrationHarness/run_lifecycle_check.sh`
+omitted `Sources/Services/OutputCapture.swift` from both `swiftc` invocations, so
+the harness could not compile. Evidence: `EXIT=0`, **52 PASS, 0 FAIL**,
+`ALL CHECKS PASSED` + `PARSER CHECKS PASSED` — including the foreign-folder and
+other-checkout cases, so the sorting change weakens no safety invariant.
+
+**Damage I caused and repaired.** Launching the rebuilt *dev* bundle
+(`macos/Vantage/Vantage.app`, which carries its own staged backend in
+`Contents/Resources`) started a second backend that took :8765 and displaced the
+user's original process. Recovered by quitting that bundle (its `stopBackend()`
+signals only its own child) and restarting the backend from the real checkout.
+Current: backend PID 8809, `source_root=/Users/abhijeetmiskin/AppData/Vantage`;
+installed app attaches to it with no environment override.
+
+**Not verified:** the status pill was read from a screenshot taken *before* the
+sorting fix, and no post-fix screenshot of the window was obtained (full-screen
+captures kept catching other applications' windows, and window-id capture was
+unavailable). The fix's effect on the pill is therefore inferred from the
+resolver's measured output, not observed on screen.
+
+**Still open:** the single attention item is genuine — `JOB-8d5bbe422537`, a
+2026-11-14 job whose step failed with "Claude Code is not installed on this
+laptop". All five `coding_agent.CLI_LOCATIONS` were checked; `claude` is absent
+from every one, so the message is accurate. It is *stale*, not wrong, and there
+is no dismiss path for a resolved attention item.
