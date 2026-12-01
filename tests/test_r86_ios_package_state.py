@@ -33,7 +33,6 @@ macOS app and the phone companion.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import urllib.request
@@ -41,14 +40,16 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest_live import BACKEND_BASE, raw_production_token
+
 REPO = Path(__file__).resolve().parent.parent
 IOS = REPO / "ios" / "VantageAI"
 MODELS = IOS / "Sources/VantageCompanionCore/Models/APIModels.swift"
-BASE = "http://127.0.0.1:8765"
+BASE = BACKEND_BASE
 
 
 def _token() -> str:
-    return (Path(os.path.expanduser("~/.jarvis-forge")) / "api_token").read_text().strip()
+    return raw_production_token()
 
 
 def _get(path: str):
@@ -142,7 +143,7 @@ def test_the_recorded_compile_failures_are_the_ones_that_occur():
 # ---------------------------------------------------------------------------
 # The decode state
 # ---------------------------------------------------------------------------
-def test_the_ios_health_model_would_not_decode_the_real_health():
+def test_the_ios_health_model_would_not_decode_the_real_health(live_backend):
     """`security` and `privacy` are mixed-type maps.
 
     The iOS model declares both as `[String: String]?`, so the health
@@ -168,7 +169,7 @@ def test_the_ios_health_model_would_not_decode_the_real_health():
             "the iOS models have been fixed, update this file.")
 
 
-def test_the_ios_peripherals_field_is_declared_as_a_string():
+def test_the_ios_peripherals_field_is_declared_as_a_string(live_backend):
     """The server sends a map; the iOS model declares a string.
 
     Recorded as it is, not as it ought to be — iOS is paused.
@@ -182,7 +183,7 @@ def test_the_ios_peripherals_field_is_declared_as_a_string():
         "sends a map. If the iOS models have been fixed, update this file.")
 
 
-def test_the_ios_confirmation_and_device_models_require_an_id_the_server_sends():
+def test_the_ios_confirmation_and_device_models_require_an_id_the_server_sends(live_backend):
     """Both declare a non-optional `id` the server never sends.
 
     A non-optional field the server omits aborts the whole decode, so both

@@ -25,6 +25,15 @@ _TMP_HOME = getattr(sys, "_vantage_test_home", None)
 if _TMP_HOME is None:
     _TMP_HOME = tempfile.mkdtemp(prefix="jarvis-test-")
     sys._vantage_test_home = _TMP_HOME
+
+#: The environment this suite pins before any ``jarvis`` import. ``JARVIS_HOME``
+#: and ``JARVIS_API_TOKEN`` name *this* hermetic run, and a live-backend test
+#: reads them to prove it is not quietly pointed at the developer's profile.
+#: Captured here (before jarvis import) so the guard can detect a test that
+#: mutated the env and left it mutated.
+_PRIVATE_HOME = _TMP_HOME
+_PRIVATE_TOKEN = "test-token-do-not-use-in-production"
+
 os.environ["JARVIS_HOME"] = _TMP_HOME
 # Declare this process a controlled run, so jarvis.db.isolation refuses the real
 # profile even if some future code path ignores JARVIS_HOME. Setting this here
@@ -34,7 +43,7 @@ os.environ["JARVIS_TEST_CONTROL"] = "pytest"
 os.environ["JARVIS_LOG_LEVEL"] = "WARNING"
 os.environ.setdefault("JARVIS_TRASH_ON_DELETE", "true")
 # A fixed token keeps API tests deterministic; auth itself is tested explicitly.
-TEST_TOKEN = "test-token-do-not-use-in-production"
+TEST_TOKEN = _PRIVATE_TOKEN
 os.environ["JARVIS_API_TOKEN"] = TEST_TOKEN
 
 
@@ -179,6 +188,16 @@ def _fresh_ai_selection():
     """
     from jarvis.gateway.selection import selection_path
 
+    # Repair a JARVIS_HOME a previous test leaked *before* reading it below: a
+    # test that assigned `os.environ["JARVIS_HOME"]` and did not restore it would
+    # otherwise make `session_home` (and so the process-wide settings object this
+    # fixture re-points) the leaked directory, not this session's. `_pin_private_home`
+    # also restores it, but fixture setup is alphabetical, so this autouse fixture
+    # (name begins "_fresh") runs *first* -- the repair must live here to precede
+    # the read. See `_pin_private_home` for why settings.home alone cannot catch it.
+    if os.environ.get("JARVIS_HOME") != _PRIVATE_HOME:
+        os.environ["JARVIS_HOME"] = _PRIVATE_HOME
+
     def _clear():
         path = selection_path()
         try:
@@ -302,6 +321,58 @@ def _fresh_ai_selection():
     _clear()
     yield
     _clear()
+
+
+@pytest.fixture(autouse=True)
+def _pin_private_home():
+    """Restore ``JARVIS_HOME``/``JARVIS_API_TOKEN`` after a test that leaked them.
+
+    Two tests assign ``os.environ["JARVIS_HOME"]`` to a *fresh* temp dir and do
+    not restore it (``test_r82_offline_fallback_honesty.py``'s no-provider test,
+    and ``test_file_operations_acceptance.py``'s standalone fallback). The second
+    assignment is what makes this visible: ``_fresh_ai_selection`` resets
+    ``settings.home`` to ``os.environ["JARVIS_HOME"]`` before *every* test -- the
+    one advertised as session isolation -- so after the leak it resets the
+    process-wide settings object to the *leaked* home, not this session's, and
+    every later test that builds a new singleton (a fresh ``JarvisCore``, a new
+    ``DeviceRegistry``) reads a different database. ``settings.home`` cannot catch
+    this because it is itself re-pointed by the leak.
+
+    Pinning the env back to ``_PRIVATE_HOME`` before each test is the root-cause
+    reset: it makes the later ``settings.home`` reparations deterministic again.
+    The read itself happens in ``_fresh_ai_selection`` (which runs first and does
+    the same repair before it reads ``os.environ["JARVIS_HOME"]``); this fixture
+    repeats it so the env is also correct for any test that reads it directly,
+    and resets ``JARVIS_API_TOKEN`` for ``run.py serve`` and the live tests.
+    Deliberately repair *before* the yield rather than a tear-down, so a test that
+    legitimately needs a different home for its duration still can -- this only
+    undoes the leak for the *next* test, it does not fight the current one.
+    """
+    if os.environ.get("JARVIS_HOME") != _PRIVATE_HOME:
+        os.environ["JARVIS_HOME"] = _PRIVATE_HOME
+    if os.environ.get("JARVIS_API_TOKEN") != _PRIVATE_TOKEN:
+        os.environ["JARVIS_API_TOKEN"] = _PRIVATE_TOKEN
+    yield
+
+
+@pytest.fixture()
+def live_backend() -> str:
+    """Gate a test on a real backend on ``:8765`` and hand back the base URL.
+
+    The four live-backend modules compare a shipped model (Swift/Kotlin) against
+    the bytes a *running* server sends -- a real contract check a unit test
+    cannot do, but one that needs a server and the owner's profile. Requesting
+    this fixture makes such a test SKIP (not fail with ``ConnectionRefusedError``
+    or a 401) when there is no backend, or when a backend is up on a scratch
+    home that rejects the owner's real token, and run unchanged otherwise. The
+    probe and the skip reasons live in :mod:`tests.conftest_live`; this fixture
+    only exposes them in the always-loaded conftest, because a plain module's
+    fixtures are not discovered by pytest.
+    """
+    from tests.conftest_live import require_owner_backend, BACKEND_BASE
+
+    require_owner_backend()
+    return BACKEND_BASE
 
 
 @pytest.fixture(scope="session")

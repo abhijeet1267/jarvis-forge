@@ -57,9 +57,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest_live import BACKEND_BASE, raw_production_token
+
 REPO = Path(__file__).resolve().parent.parent
 MACOS = REPO / "macos" / "Vantage"
-BASE = "http://127.0.0.1:8765"
+BASE = BACKEND_BASE
 
 
 def _swift(*parts: str) -> str:
@@ -68,9 +70,7 @@ def _swift(*parts: str) -> str:
 
 def _health_response() -> dict:
     """The backend's real `/health` payload."""
-    import os
-
-    token = (Path(os.path.expanduser("~/.jarvis-forge")) / "api_token").read_text().strip()
+    token = raw_production_token()
     request = urllib.request.Request(
         f"{BASE}/health", headers={"X-JARVIS-Token": token})
     with urllib.request.urlopen(request, timeout=10) as response:
@@ -98,7 +98,7 @@ def _declared_fields(struct: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # The types, against the real payload
 # ---------------------------------------------------------------------------
-def test_the_health_response_declares_the_types_the_server_sends():
+def test_the_health_response_declares_the_types_the_server_sends(live_backend):
     """Every declared type must match the payload.
 
     Checked against a **real** `/health` response, not a hand-written one:
@@ -127,7 +127,7 @@ def test_the_health_response_declares_the_types_the_server_sends():
             f"{declared.get('integrations')!r}")
 
 
-def test_integrations_are_declared_as_strings_not_booleans():
+def test_integrations_are_declared_as_strings_not_booleans(live_backend):
     """`integrations` reports the adapter in use.
 
     "email": "local_maildir", "calendar": "local_calendar" -- strings. It was
@@ -147,7 +147,7 @@ def test_integrations_are_declared_as_strings_not_booleans():
         f"booleans; the app declares {declared.get('integrations')!r}")
 
 
-def test_the_scalar_fields_match():
+def test_the_scalar_fields_match(live_backend):
     """The plain fields must be the right type."""
     payload = _health_response()
     declared = _declared_fields("HealthResponse")
@@ -161,7 +161,7 @@ def test_the_scalar_fields_match():
     assert declared.get("status") == "String"
 
 
-def test_the_device_health_shape_matches():
+def test_the_device_health_shape_matches(live_backend):
     """`devices` holds a nested map and a count."""
     payload = _health_response()
     devices = payload.get("devices") or {}
@@ -174,7 +174,7 @@ def test_the_device_health_shape_matches():
     assert "AnyCodable" in declared.get("pairing", "")
 
 
-def test_every_declared_field_exists_in_the_payload():
+def test_every_declared_field_exists_in_the_payload(live_backend):
     """A field the app declares that the server does not send is dead.
 
     It is harmless on its own, but it is a sign the model has drifted from

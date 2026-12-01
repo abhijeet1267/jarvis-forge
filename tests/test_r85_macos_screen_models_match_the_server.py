@@ -32,16 +32,17 @@ declaration is read out of the source.
 from __future__ import annotations
 
 import json
-import os
 import re
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+from tests.conftest_live import BACKEND_BASE, raw_production_token
+
 REPO = Path(__file__).resolve().parent.parent
 MACOS = REPO / "macos" / "Vantage"
-BASE = "http://127.0.0.1:8765"
+BASE = BACKEND_BASE
 
 #: The endpoints each screen fetches, and the model it decodes them into.
 SCREENS = [
@@ -61,7 +62,7 @@ def _swift(*parts: str) -> str:
 
 
 def _token() -> str:
-    return (Path(os.path.expanduser("~/.jarvis-forge")) / "api_token").read_text().strip()
+    return raw_production_token()
 
 
 def _get(path: str):
@@ -157,7 +158,7 @@ def _swifts_decode_ok(fields: dict[str, str], payload: dict) -> list[str]:
 # Every screen's model, against the response it actually fetches
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("path,struct", SCREENS)
-def test_each_screen_model_decodes_the_response_it_fetches(path, struct):
+def test_each_screen_model_decodes_the_response_it_fetches(live_backend, path, struct):
     """The decode must succeed, or the screen shows nothing.
 
     This is the check that would have caught the empty audit list.
@@ -172,7 +173,7 @@ def test_each_screen_model_decodes_the_response_it_fetches(path, struct):
 
 
 @pytest.mark.parametrize("path,struct", SCREENS)
-def test_the_model_reads_the_fields_the_server_sends(path, struct):
+def test_the_model_reads_the_fields_the_server_sends(live_backend, path, struct):
     """The field the screen *shows* must be one the server sends.
 
     A model can decode perfectly and still show nothing: `Device` declared
@@ -225,7 +226,7 @@ def test_the_model_reads_the_fields_the_server_sends(path, struct):
             f"it in the {path} payload; the payload has: {sorted(payload)}")
 
 
-def test_the_task_steps_are_fetched_from_the_route_that_has_them():
+def test_the_task_steps_are_fetched_from_the_route_that_has_them(live_backend):
     """``GET /tasks`` has no steps; ``GET /tasks/{job_id}`` does.
 
     The detail sheet used to render the *list* row and offer a "Steps"
@@ -259,7 +260,7 @@ def test_the_task_steps_are_fetched_from_the_route_that_has_them():
         "the task detail sheet does not render the steps it fetched")
 
 
-def test_the_audit_detail_is_not_declared_as_a_string():
+def test_the_audit_detail_is_not_declared_as_a_string(live_backend):
     """The detail is an object, and one type mismatch emptied the screen.
 
     `detail` was `String?` while the server sends
@@ -277,7 +278,7 @@ def test_the_audit_detail_is_not_declared_as_a_string():
         "object; a string-typed field aborts the decode of the whole array")
 
 
-def test_the_audit_row_knows_the_servers_result_vocabulary():
+def test_the_audit_row_knows_the_servers_result_vocabulary(live_backend):
     """The server's outcomes, and the app's icon for each.
 
     The app knew `allowed` / `denied` / `error`; the server writes
@@ -315,7 +316,7 @@ def test_the_audit_row_knows_the_servers_result_vocabulary():
             f"server's vocabulary is {sorted(server_results)}")
 
 
-def test_the_audit_row_knows_the_outcomes_that_occurred():
+def test_the_audit_row_knows_the_outcomes_that_occurred(live_backend):
     """And the ones that actually happened, in the live log.
 
     The source check above is the real guard; this one confirms the live
@@ -353,7 +354,7 @@ def test_the_session_revoke_sends_a_real_reference():
         "the revoke button does not send the session's own reference")
 
 
-def test_the_device_type_is_the_field_the_server_sends():
+def test_the_device_type_is_the_field_the_server_sends(live_backend):
     """The server sends ``type``, not ``device_type``."""
     payload = _get("/devices")[0]
     assert "type" in payload, "the server no longer sends a device type"
@@ -367,7 +368,7 @@ def test_the_device_type_is_the_field_the_server_sends():
         "the Devices view does not read the device's type")
 
 
-def test_every_device_type_the_server_sends_has_an_icon():
+def test_every_device_type_the_server_sends_has_an_icon(live_backend):
     """The icon switch must know the server's own names for a device.
 
     It knew `phone` / `watch` / `car` / `home`. The server reports

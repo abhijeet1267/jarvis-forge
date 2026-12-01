@@ -28,15 +28,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest_live import BACKEND_BASE, raw_production_token
+
 REPO = Path(__file__).resolve().parent.parent
 ANDROID = REPO / "android"
 MODELS = ANDROID / "app/src/main/kotlin/com/vantage/companion/data/api/ApiModels.kt"
 CLIENT = ANDROID / "app/src/main/kotlin/com/vantage/companion/data/api/VantageApiClient.kt"
-BASE = "http://127.0.0.1:8765"
+BASE = BACKEND_BASE
 
 
 def _token() -> str:
-    return (Path(os.path.expanduser("~/.jarvis-forge")) / "api_token").read_text().strip()
+    return raw_production_token()
 
 
 def _get(path: str):
@@ -116,7 +118,7 @@ def _kotlin_fields(struct: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # The models, against the real responses
 # ---------------------------------------------------------------------------
-def test_the_android_health_model_decodes_the_real_health():
+def test_the_android_health_model_decodes_the_real_health(live_backend):
     """The mixed-type maps must be `JsonObject`, not a typed map.
 
     `security` and `privacy` hold booleans, strings, numbers and lists side
@@ -141,7 +143,7 @@ def test_the_android_health_model_decodes_the_real_health():
         "sends a map")
 
 
-def test_the_android_confirmation_model_reads_the_fields_the_server_sends():
+def test_the_android_confirmation_model_reads_the_fields_the_server_sends(live_backend):
     """`confirmation_id` and `tool`, not `id` and `action`."""
     confirmations = _get("/confirmations")
     if not confirmations:
@@ -163,7 +165,7 @@ def test_the_android_confirmation_model_reads_the_fields_the_server_sends():
                 "the server does not send it, so the decode would throw")
 
 
-def test_the_android_device_model_reads_the_fields_the_server_sends():
+def test_the_android_device_model_reads_the_fields_the_server_sends(live_backend):
     """`device_id` and `type`, and no invented required `id`."""
     devices = _get("/devices")
     if not devices:
