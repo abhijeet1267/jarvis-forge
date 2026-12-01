@@ -26,11 +26,11 @@ What is proven here (all measured, see the probe this was distilled from):
 5. A body that tries to substitute parameters on the confirm call cannot swap
    them: the handler receives the stored parameters, not the attacker's.
 
-The one thing it does NOT do, and must not pretend to: the approval records the
-outcome as an ``ActionResult`` on the ``/confirm`` reply and in the audit log,
-but it creates **no ``core.tasks`` job row** -- the tracked-job surface that
-``/coding/tasks`` writes when it runs un-gated is absent from the approval path.
-See ``test_the_loop_dead_ends_at_a_tracked_job`` below, marked ``xfail``.
+The approval path also records the work as a ``core.tasks`` job: it opens the
+row before executing and settles it afterwards, so the tracked-job surface that
+``/coding/tasks`` populates un-gated agrees with the approval half. This was a
+real gap (the job row was absent); ``test_the_loop_dead_ends_at_a_tracked_job``
+pins it and now passes.
 """
 
 from __future__ import annotations
@@ -139,8 +139,8 @@ def test_parking_creates_no_job_runs_no_agent_and_touches_nothing(
 
 # ---------------------------------------------------------------------------
 # 3-4: the run half. Approving DOES resume the task -- once, with the exact
-# parameters that were parked. (The result is not a tracked job; see the xfail
-# at the bottom.)
+# parameters that were parked. (The result is also a tracked job; see the pin at
+# the bottom.)
 # ---------------------------------------------------------------------------
 
 def test_approving_resumes_the_coding_task_once_with_the_parked_parameters(
@@ -255,14 +255,15 @@ def test_approval_parameters_cannot_be_substituted_at_confirm_time(
 
 
 # ---------------------------------------------------------------------------
-# FINDING (marked, not papered over): the loop resumes the work but does not
-# record it as a tracked job the way the un-gated run does.
+# The loop resumes the work AND records it as a tracked job the way the un-gated
+# run does. Plain passing test -- it was the correct expectation all along.
 # ---------------------------------------------------------------------------
 
-# FIXED 2026-11-30: the approval path now opens a tracked job for a coding
-# action before executing it, so both halves of the lifecycle agree that the
-# work exists. The assertion below is unchanged -- it was always the correct
-# expectation, and it now passes.
+# FIXED 2026-11-30: the approval path opens a tracked job for a coding action
+# before executing it, settles the step afterwards (keyed on verification) and
+# links it to the confirmation, so both halves of the lifecycle agree that the
+# work exists. The assertion below is unchanged -- removing the tracking call
+# makes it fail (measured).
 def test_the_loop_dead_ends_at_a_tracked_job(live_app, spy_coding_agent, tmp_path):
     _, core, client, headers = live_app
     goal = "do a tracked coding task"

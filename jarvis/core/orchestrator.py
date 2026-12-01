@@ -2820,6 +2820,11 @@ class JarvisCore:
                         steps=[f"Approved: {action.tool}"],
                     ).job_id
                     ctx.approved_job_id = approved_job
+                    # Link the row to the approval that opened it, so the job is
+                    # findable from the confirmation (``step_for_confirmation``)
+                    # the same way the un-gated pipeline links its steps. Without
+                    # this the row carried no provenance back to the approval.
+                    self.tasks.attach_confirmation(approved_job, 0, confirmation_id)
                 except Exception as exc:  # noqa: BLE001 - bookkeeping must not block an approval
                     log.warning("could not open a tracked job for an approved action",
                                 extra_fields={"tool": action.tool, "error": str(exc)[:120]})
@@ -2828,11 +2833,17 @@ class JarvisCore:
 
             if approved_job:
                 try:
+                    # Keyed on verification, not ``.ok`` -- the same mapping the
+                    # un-gated path uses. This previously read ``ActionStatus
+                    # .COMPLETED``, an attribute the enum does not have, so the
+                    # update raised and was swallowed: the step stayed ``pending``
+                    # and the job ``running`` forever, exactly the "work that ran
+                    # but is not visible" gap the row above was opened to close.
                     self.tasks.update_step(approved_job, f"Approved: {action.tool}",
-                                           ActionStatus.COMPLETED if result.ok
-                                           else ActionStatus.FAILED,
+                                           self._action_status(result),
                                            detail=str(getattr(result, "message", "") or "")[:200],
                                            seq=0)
+                    self.tasks.refresh_status(approved_job)
                 except Exception:  # noqa: BLE001
                     pass
 
