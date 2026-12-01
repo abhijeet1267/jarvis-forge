@@ -1326,6 +1326,71 @@ enum APIModels {
     }
     struct PublishingBoundary: Codable { let supported: Bool?; let reason: String? }
 
+    // MARK: - Selection transform (POST /context/transform)
+
+    /// The body of `POST /context/transform`, exactly as
+    /// `jarvis/api/context_routes.py` reads it: `text` (the explicitly-selected
+    /// passage), `action`, and an optional `target_language` that only the
+    /// translate action consumes.
+    ///
+    /// The selection travels in the body because that is the route's privacy
+    /// boundary: it never reads the clipboard, the focused window or the
+    /// accessibility tree. The caller supplies the passage.
+    struct ContextTransformRequest: Codable {
+        let text: String
+        let action: String
+        let target_language: String?
+
+        init(text: String, action: String, targetLanguage: String? = nil) {
+            self.text = text
+            self.action = action
+            self.target_language = targetLanguage
+        }
+    }
+
+    /// What `/context/transform` answers.
+    ///
+    /// Success (`jarvis/context/selected.py` `_json_result`): `{"ok": true,
+    /// "action", "output", "untrusted", "truncated", "characters"}`. A `200`
+    /// with `ok: false` is the backend saying no model answered — the reason
+    /// is in `error` and there is no `output`; showing it as an empty answer
+    /// would present a refused transform as a silent one. Refusals the route
+    /// raises as 4xx (empty selection, unknown action, oversized passage)
+    /// never reach this decoder: `APIError.httpError` carries the server's
+    /// `detail` sentence.
+    struct ContextTransformResponse: Codable {
+        let ok: Bool
+        let action: String
+        let output: String?
+        let error: String?
+        /// Always `true` from this route: the selection is fenced as untrusted
+        /// data. Kept so the interface can say so rather than assume.
+        let untrusted: Bool?
+        /// True when the passage exceeded the backend's 20,000-character limit
+        /// and only the leading part was transformed.
+        let truncated: Bool?
+        let characters: Int?
+    }
+
+    /// The five transforms the backend implements (`ACTIONS` in
+    /// `jarvis/context/selected.py`). Raw values are the wire strings; an
+    /// unknown action is refused by the route with a 422.
+    enum ContextAction: String, CaseIterable, Identifiable {
+        case explain, summarize, rewrite, translate, extract
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .explain: return "Explain"
+            case .summarize: return "Summarize"
+            case .rewrite: return "Rewrite"
+            case .translate: return "Translate"
+            case .extract: return "Extract facts"
+            }
+        }
+    }
+
 }
 
 /// A type-erased Codable value for flexible JSON fields.

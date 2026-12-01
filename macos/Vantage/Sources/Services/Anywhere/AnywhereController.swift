@@ -21,7 +21,28 @@ final class AnywhereController: ObservableObject {
     /// something that needs the screen's context.
     @Published var pendingPrefill: String?
 
+    /// The last selection transform the panel ran, and how it stands.
+    ///
+    /// The palette shows `message` as its status line and, on success, the
+    /// transformed text in a result card. It starts `.idle` so a freshly opened
+    /// panel never shows a stale transform from the previous invocation.
+    @Published private(set) var transform: TransformState = .idle
+
     let hotKey = GlobalHotKey()
+
+    /// The panel's state for one selection transform.
+    enum TransformState: Equatable {
+        case idle
+        /// A call is in flight for this action; the panel shows the label.
+        case working(String)
+        /// The backend transformed the selection. `truncated` is the backend's
+        /// own flag: it transformed only the leading part of an oversized passage.
+        case done(action: String, output: String, truncated: Bool)
+        /// Nothing to transform, or the backend refused. The sentence is meant
+        /// to be shown as-is — it is the server's `detail`, or this client's
+        /// own explanation of a local refusal.
+        case failed(String)
+    }
 
     private var panel: AnywherePanel?
 
@@ -153,6 +174,72 @@ final class AnywhereController: ObservableObject {
         recent.insert(trimmed, at: 0)
         if recent.count > 8 { recent.removeLast(recent.count - 8) }
         UserDefaults.standard.set(recent, forKey: recentKey)
+    }
+
+    // MARK: - Selection transform
+
+    /// Transform an explicitly-selected passage through the backend.
+    ///
+    /// `text` is the passage the person selected. It is passed in — this method
+    /// never reads the clipboard, the focused window or the accessibility tree,
+    /// which is the same privacy boundary `POST /context/transform` keeps on its
+    /// side. An empty (or whitespace-only) selection is refused here, without a
+    /// round trip, because the backend would answer it with a 422 that reads
+    /// worse than a plain sentence.
+    ///
+    /// The call rides the shared authed client (`APIClient.shared.post`), so the
+    /// token and `Origin` are attached by the one request path every other call
+    /// uses. A model call can take longer than the client's 8s default, so the
+    /// turn gets the same 60s ceiling a conversation turn does.
+    func transformSelection(_ text: String, action: APIModels.ContextAction,
+                            targetLanguage: String? = nil) async {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            transform = .failed("Nothing is selected, so there is nothing to \(action.rawValue).")
+            return
+        }
+        transform = .working("\(action.displayName)…")
+        let request = APIModels.ContextTransformRequest(
+            text: text, action: action.rawValue, targetLanguage: targetLanguage)
+        do {
+            let reply: APIModels.ContextTransformResponse =
+                try await APIClient.shared.post("/context/transform", body: request,
+                                                timeout: 60,
+                                                as: APIModels.ContextTransformResponse.self)
+            // A 200 with `ok: false` means no model answered. Show the server's
+            // own sentence rather than an empty result that reads as success.
+            guard reply.ok else {
+                transform = .failed(reply.error ?? "The selection was not transformed.")
+                return
+            }
+            let output = (reply.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !output.isEmpty else {
+                transform = .failed("The backend returned no transformed text.")
+                return
+            }
+            transform = .done(action: action.rawValue, output: output,
+                              truncated: reply.truncated ?? false)
+        } catch {
+            transform = .failed(Self.describe(error))
+        }
+    }
+
+    /// One sentence for a failed transform, safe to show.
+    ///
+    /// A 422 is the backend's own refusal (empty selection, unknown action) and
+    /// its `detail` is the better message; `APIError.httpError` already carries
+    /// it. A 401 borrows the client's token-file hint, which names the actual
+    /// file in use — "not authorized" alone sends a person to the wrong path.
+    private static func describe(_ error: Error) -> String {
+        guard let apiError = error as? APIError else {
+            return error.localizedDescription
+        }
+        switch apiError {
+        case .httpError(_, let detail) where !detail.isEmpty:
+            return detail
+        default:
+            return apiError.localizedDescription
+        }
     }
 }
 
