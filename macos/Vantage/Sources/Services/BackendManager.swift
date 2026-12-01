@@ -1071,9 +1071,19 @@ final class BackendManager: ObservableObject {
                 // Measured during isolated recovery testing: the spawned
                 // backend bound its port, /health said ok, and this branch
                 // replaced a profile refusal with `.running`.
+                //
+                // But returning `false` here deadlocked every later check: the
+                // refusal is cleared only inside `checkIdentity()`, and
+                // `refresh()` calls that only when this returns true. A refused
+                // backend that was then replaced by the right one (same port,
+                // new process) stayed refused forever — the state machine had
+                // no path back to `.running`, so identity was never re-read.
+                // Return true so identity can be re-verified, but do NOT set
+                // `.running` from this branch: the refusal stands until
+                // `checkIdentity()` confirms or clears it on evidence.
                 if identityRefused {
-                    trace("HEALTH_OK_BUT_IDENTITY_REFUSED", "keeping the refusal")
-                    return false
+                    trace("HEALTH_OK_BUT_IDENTITY_REFUSED", "re-verifying identity")
+                    return true
                 }
                 // A recovery that finally answers ends that episode. Cleared here
                 // as well as in the recovery task: the task may already have
