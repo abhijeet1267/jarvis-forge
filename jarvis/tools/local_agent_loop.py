@@ -92,6 +92,42 @@ def _truncate(text: str, limit: int = MAX_TEST_OUTPUT) -> str:
     return text[:half] + "\n...[truncated]...\n" + text[-half:]
 
 
+def _scrubbed_env(workdir: Path) -> dict:
+    """The environment a test subprocess may have: no credentials, no real home.
+
+    A project's tests are code the model was asked to run, and in this loop they
+    run on the developer's own machine. Measured 2026-12-01: a child spawned
+    with the inherited ``os.environ`` could read ``$JARVIS_HOME/api_token`` --
+    the master backend token -- because ``JARVIS_HOME`` pointed at the real
+    profile. A model-authored test is untrusted code, so the two ways it could
+    reach that secret are closed here:
+
+    * ``JARVIS_HOME`` is repointed at a throwaway directory, so even a test that
+      looks for ``$JARVIS_HOME/api_token`` finds nothing.
+    * Every variable that names or carries a credential or provider key is
+      dropped, so ``$JARVIS_LLM_API_KEY`` and the like cannot be exfiltrated.
+
+    ``PATH``/``HOME``/locale survive so ordinary tests still run. This does not
+    claim a true sandbox -- a determined test can still read absolute paths on
+    the same filesystem -- it closes the inherited-credential door, which is the
+    one that was open.
+    """
+    scrubbed = dict(os.environ)
+    for key in list(scrubbed):
+        upper = key.upper()
+        if upper.startswith(("JARVIS_LLM", "OPENAI_", "ANTHROPIC_", "GEMINI_",
+                             "GOOGLE_API", "AWS_", "AZURE_", "HF_", "HUGGINGFACE_")):
+            scrubbed.pop(key, None)
+        elif upper in ("API_TOKEN", "MASTER_TOKEN", "ACCESS_TOKEN"):
+            scrubbed.pop(key, None)
+    # A throwaway profile: nothing named api_token is where a real one lives.
+    scrubbed["JARVIS_HOME"] = str(Path(workdir) / ".vantage-test-home")
+    # The backend token can also arrive as an env var of its own.
+    for leaky in ("JARVIS_API_TOKEN", "JARVIS_MASTER_TOKEN"):
+        scrubbed.pop(leaky, None)
+    return scrubbed
+
+
 def _run_tests_default(cmd: Sequence[str], workdir: Path, timeout: float) -> Tuple[int, str]:
     """Run ``cmd`` as an argv list with ``shell=False``, bounded by ``timeout``.
 
@@ -106,6 +142,7 @@ def _run_tests_default(cmd: Sequence[str], workdir: Path, timeout: float) -> Tup
             text=True,
             timeout=max(0.1, timeout),
             shell=False,  # argv list, never a shell string: model output is data
+            env=_scrubbed_env(workdir),
         )
     except FileNotFoundError as exc:
         return 127, f"test command not found: {exc}"

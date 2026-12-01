@@ -15,6 +15,8 @@ The load-bearing assertions are the honesty ones:
 
 from __future__ import annotations
 
+import os
+
 import shutil
 import subprocess
 from pathlib import Path
@@ -241,3 +243,49 @@ def test_model_error_stops_loop(repo):
     assert result["stopped_because"] == "model error"
     assert "model unreachable" in result["error"]
     assert runner.calls == 0
+
+def test_test_subprocess_cannot_read_the_master_token(tmp_path, monkeypatch):
+    """A project's tests are untrusted code the model asked to run.
+
+    Measured 2026-12-01: a test subprocess spawned with the inherited
+    environment could read ``$JARVIS_HOME/api_token`` -- the master backend
+    token -- because the process's own ``JARVIS_HOME`` pointed at the real
+    profile. ``_run_tests_default`` now scrubs the env: ``JARVIS_HOME`` is
+    repointed at a throwaway dir and provider keys are dropped.
+    """
+    from jarvis.tools import local_agent_loop as loop
+    import subprocess, sys, os
+
+    # Stand up a fake "real" profile with a token, and point the process at it.
+    real_home = tmp_path / "real-profile"
+    real_home.mkdir()
+    (real_home / "api_token").write_text("SUPER-SECRET-MASTER-TOKEN")
+    monkeypatch.setenv("JARVIS_HOME", str(real_home))
+    monkeypatch.setenv("JARVIS_LLM_API_KEY", "sk-should-not-leak")
+
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+
+    # A test that tries to exfiltrate whatever the child process can see.
+    probe = (
+        "import os, pathlib, sys;"
+        "home = os.environ.get('JARVIS_HOME', '');"
+        "tok = pathlib.Path(os.path.expanduser('~/.jarvis-forge')) / 'api_token';"
+        "hometok = (pathlib.Path(home) / 'api_token') if home else None;"
+        "print('LEAK_HOME=' + ('YES' if (hometok and hometok.exists()) else 'no'));"
+        "print('LEAK_KEY=' + ('YES' if os.environ.get('JARVIS_LLM_API_KEY') else 'no'))"
+    )
+    rc, out = loop._run_tests_default([sys.executable, "-c", probe], workdir, 30)
+
+    assert "LEAK_HOME=no" in out, f"child could read a JARVIS_HOME token: {out}"
+    assert "LEAK_KEY=no" in out, f"child inherited a provider key: {out}"
+
+
+def test_scrubbed_env_keeps_ordinary_variables(tmp_path):
+    """Scrubbing must not blank PATH/HOME, or ordinary tests would stop running."""
+    from jarvis.tools.local_agent_loop import _scrubbed_env
+
+    env = _scrubbed_env(tmp_path)
+    assert env.get("PATH") == os.environ.get("PATH")
+    assert env.get("HOME") == os.environ.get("HOME")
+    assert env["JARVIS_HOME"] == str(tmp_path / ".vantage-test-home")
