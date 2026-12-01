@@ -48,8 +48,8 @@ already done and evidenced. This document lists only what genuinely needs you.
 
 ### 5. (Only if you want to install) Candidate approval
 - Candidate: `dist/Vantage-0.2.0.dmg`
-- Digest: `0027d9e0ba8711ea9ab91eb1bb16d32662354d5e3b52ce4e4f85525265daef31`
-  (source `3907f47`, preserved at `releases/v33/3907f47/0027d9e0…/`)
+- Digest: `3513a4d5b9d09b1819b0d274d8e237b4b0d75b4ee3ce4dd9c66bf6b65532b54e`
+  (source `10bb8ab`, preserved at `releases/v33/3907f47/0027d9e0…/`)
 - Installing replaces production `8e8108a`; requires you to **name this exact digest**.
 - Procedure: `docs/PHASE8_INSTALL_PROCEDURE.md` (backup-then-swap, `install_app.sh`; rollback via `rollback_vantage.sh`).
 - Not done automatically.
@@ -60,7 +60,7 @@ already done and evidenced. This document lists only what genuinely needs you.
 
 ## Release decision for this candidate
 
-**CONDITIONAL GO** — V33 `3fbc12a` (digest `0027d9e0…ef31`):
+**CONDITIONAL GO** — V33 `3fbc12a` (digest `3513a4d5…b54e`):
 release-critical safety, migration (synthetic), native view-rendering, package
 identity and independent security review are accepted. Remaining gaps are the
 explicitly-optional live integrations and live interaction above. **GO does not
