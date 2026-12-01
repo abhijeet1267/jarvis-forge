@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -170,8 +171,45 @@ class UrllibTransport(Transport):
         started = time.monotonic()
         request = urllib.request.Request(url, data=body, headers=dict(headers),
                                           method=method)
+        # A TOTAL deadline, not a per-socket-read one. ``urlopen``'s ``timeout``
+        # is a socket *inactivity* timeout: a server that trickles one byte
+        # every ``timeout`` seconds can hold the read open indefinitely. So the
+        # blocking exchange runs in a daemon thread and we join it for at most
+        # ``budget`` seconds — the same "one sentence, one deadline" rule
+        # jarvis.net.http_read enforces (see tests/test_phase34...). On expiry
+        # the request was (probably) sent but never answered: ambiguous, never a
+        # silent success.
+        box: dict = {}
+
+        def run_it() -> None:
+            try:
+                box["result"] = self._exchange_blocking(request, budget, started)
+            except BaseException as exc:  # noqa: BLE001 - surfaced below
+                box["error"] = exc
+
+        worker = threading.Thread(target=run_it, daemon=True)
+        worker.start()
+        worker.join(max(0.0, float(budget)))
+        if worker.is_alive():
+            duration = int((time.monotonic() - started) * 1000)
+            return TransportResult(sent=True, duration_ms=duration,
+                                   error=f"total deadline ({budget:.1f}s) exceeded")
+        if "error" in box:
+            raise box["error"]
+        return box["result"]  # type: ignore[return-value]
+
+    def _exchange_blocking(self, request: urllib.request.Request, budget: float,
+                           started: float) -> TransportResult:
+        # The per-request cap is this exchange's budget, but a sentence-level
+        # network budget (jarvis.net.remaining_budget) is the ceiling: whichever
+        # is smaller wins, so this read cannot outrun the caller's whole-request
+        # deadline. This is the same "one sentence, one deadline" rule the
+        # phase-34 ratchet enforces (see remaining_budget below).
+        from ..net import remaining_budget
+
+        socket_timeout = min(float(budget), remaining_budget())
         try:
-            with urllib.request.urlopen(request, timeout=budget) as response:
+            with urllib.request.urlopen(request, timeout=socket_timeout) as response:
                 raw = response.read(MAX_BODY_BYTES + 1)
                 duration = int((time.monotonic() - started) * 1000)
                 if len(raw) > MAX_BODY_BYTES:
