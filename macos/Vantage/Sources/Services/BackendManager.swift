@@ -1527,6 +1527,22 @@ final class BackendManager: ObservableObject {
         //    always lands in the same home the app itself reads.
         env.removeValue(forKey: "JARVIS_GUARDIAN_PID")
         env["JARVIS_HOME"] = Self.resolvedHome()
+        // 3. The runtime mode. `jarvis.runtime.profiles` refuses to open the live
+        //    profile unless the process declares itself production: a packaged
+        //    bundle that declares nothing is treated as a CANDIDATE, so that a
+        //    built-but-not-installed app can never reach the operator's real data.
+        //    This app IS the installed product once it is double-clicked, so it
+        //    must declare production -- but ONLY when it was not pointable at a
+        //    throwaway profile. When `JARVIS_HOME` was set to something other than
+        //    the default (an acceptance run, a test harness), the app is not the
+        //    production instance and must say so, or it would be refused the
+        //    scratch profile it was deliberately given. Leaving the value the
+        //    caller already set (if any) is the last guard: an explicit mode in the
+        //    environment wins over this default.
+        if env["VANTAGE_RUNTIME_MODE"]?.isEmpty ?? true {
+            env["VANTAGE_RUNTIME_MODE"] = Self.requestedProfileIsExplicit()
+                ? "acceptance" : "production"
+        }
         proc.environment = env
 
         // Drain the child's output. A Pipe that nobody reads fills its buffer and
