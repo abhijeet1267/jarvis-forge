@@ -77,11 +77,22 @@ Probe = Callable[[int, str], Optional[ProbeResult]]
 
 
 def _urllib_probe(timeout: float) -> Probe:
+    # A loopback probe must never be redirected off the machine: a service that
+    # answers 302 -> http://elsewhere would otherwise make this probe fetch a
+    # remote target (independent review, 2026-12-01, INFO). Refuse redirects by
+    # installing a handler whose redirect_request returns None, so urlopen
+    # surfaces the 3xx as an HTTPError instead of following it.
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect())
+
     def probe(port: int, path: str) -> Optional[ProbeResult]:
         url = f"http://127.0.0.1:{port}{path}"
         request = urllib.request.Request(url, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 headers = {k.lower(): v for k, v in response.headers.items()}
                 return ProbeResult(
                     status=response.status,
