@@ -113,3 +113,25 @@ capability registry), v33-xproc (real two-process claim race), v36-anywhere
 | V33-10 Fresh candidate with C3+C4 fixes | **VERIFIED** | 44ae395 dmg a08ab9b5…; 5214b1d preserved immutably. |
 
 Still BLOCKED_EXTERNAL: native GUI drive (owner session), AI Studio auth, ActionMesh auth, live voice (perms), production-schema migration.
+
+## Campaign 5 — executable remaining work (2026-12-01, from stale-directive resume)
+
+Actual state at resume: HEAD `0b92b72` (directive's `4444cbe`/`5214b1d` baseline
+was already superseded by Campaign 4's `44ae395`).
+
+| Task | State | Evidence |
+|---|---|---|
+| V33-7a Migration acceptance (synthetic) | **VERIFIED** | old-schema DB → real Database() migrates; canonical content hash identical; idempotent; rollback copy re-migrates; 5 passed (3b146f9). Production untouched. |
+| V33-3b F1 suffix gap closed | **VERIFIED** | PGPASSWORD/MYSQL_PWD/REDISCLI_AUTH/DATABASE_URL/DOCKER_AUTH_CONFIG... now dropped; 11 credential-boundary tests (2d0a755) |
+| V38 F2 redirect follow | **VERIFIED (latent)** | probe refuses redirects; live discovery unchanged (14 passed, e93ee43) |
+| V33-10 Independent security review (rev-sec2) | **VERIFIED** | SAFE on reviewed axes; 81 passed + 1 xfailed; 2 findings (both now fixed) |
+| Branch discipline | **FIXED** | release/v33-stable pinned at accepted source 44ae395; integration/v33-v38 + develop/* at dev trunk e93ee43; not all-same-HEAD |
+
+Still BLOCKED_EXTERNAL / WAITING_APPROVAL (unchanged, genuinely owner/hardware/credential):
+native GUI drive, live voice (perms), AI Studio auth, ActionMesh auth, production-schema
+migration against a real isolated prod copy, installation (owner digest approval).
+
+## Note: candidate freshness
+F1/F2 fixes + migration test landed AFTER the 44ae395 build. A fresh candidate
+should be cut when the stable-release scope next advances; 44ae395 remains the
+last immutable accepted artifact containing the Campaign 3+4 fixes.
