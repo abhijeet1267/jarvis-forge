@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
+from ..data.importers import sanitize_cell
+
 #: A sheet is a mapping with:
 #:   ``name``    -- worksheet title (str; default ``Sheet N``)
 #:   ``headers`` -- list of column header strings
@@ -166,14 +168,17 @@ def write_spreadsheet(
         sheet_names.append(ws.title)
 
         for col, header in enumerate(headers, start=1):
-            cell = ws.cell(row=1, column=col, value=header)
+            # Header text is user-supplied too: a leading '=' must not become a
+            # formula. The exporter is the enforcement point for formula
+            # injection (see jarvis.data.importers.sanitize_cell).
+            cell = ws.cell(row=1, column=col, value=sanitize_cell(header))
             cell.font = Font(bold=True)
 
         raw_rows = list(spec.get("rows") or [])
         for row_index, raw in enumerate(raw_rows, start=2):
             values = _row_values(raw, headers)
             for col, value in enumerate(values, start=1):
-                ws.cell(row=row_index, column=col, value=value)
+                ws.cell(row=row_index, column=col, value=sanitize_cell(value))
 
         # Column widths from the header and the widest rendered cell.
         for col, header in enumerate(headers, start=1):
@@ -200,7 +205,7 @@ def write_spreadsheet(
 
             if columns and raw_rows:
                 summary_row = len(raw_rows) + 2
-                ws.cell(row=summary_row, column=1, value=label).font = Font(bold=True)
+                ws.cell(row=summary_row, column=1, value=sanitize_cell(label)).font = Font(bold=True)
                 for col in columns:
                     numbers = [
                         ws.cell(row=r, column=col + 1).value
