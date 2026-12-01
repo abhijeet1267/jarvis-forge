@@ -67,6 +67,13 @@ def safe_filename(stem: str, extension: str) -> str:
     return f"{cleaned}-{new_id('').split('-')[-1][:8]}.{suffix}"
 
 
+#: The name shape ``save_bytes`` gives its in-progress temp file:
+#: ``.{final_filename}.tmp-{id}.{ext}``. ``reconcile`` uses the same pattern to
+#: identify temp files unambiguously, so the two cannot drift apart. Anything
+#: that does not match is treated as a possible user file and never removed.
+_TEMP_NAME_RE = re.compile(r"^\..+\.tmp-[^.]+(\.[^.]+)?$")
+
+
 class DesignAssetStore:
     """Persist generated artifacts."""
 
@@ -135,6 +142,8 @@ class DesignAssetStore:
         # A unique temp beside the final file (same filesystem → atomic replace).
         # Keep the real extension: writers/validators key off it (openpyxl refuses
         # a .tmp name), and os.replace only cares that it is the same directory.
+        # The leading dot + `.tmp-` marker is what ``reconcile`` recognises as
+        # ours; keep this shape in step with ``_TEMP_NAME_RE``.
         tmp = self.directory / f".{filename}.tmp-{new_id('TMP')}.{ext}"
         try:
             writer(tmp)
@@ -292,3 +301,78 @@ class DesignAssetStore:
         rows = self.db.query("SELECT kind, COUNT(*) AS n FROM design_assets GROUP BY kind")
         by_kind = {r["kind"]: r["n"] for r in rows}
         return {"assets": sum(by_kind.values()), "by_kind": by_kind, "directory": str(self.directory)}
+
+    def reconcile(self) -> Dict[str, Any]:
+        """Sweep crash residue without ever destroying a possible user file.
+
+        A crash can leave three kinds of residue around ``save_bytes``:
+
+        * an **orphaned temp** — a ``.{name}.tmp-{id}.{ext}`` file left because
+          the process died before ``os.replace`` or the cleanup ``unlink``. The
+          name is unambiguously this store's own, so it is safe to remove.
+        * a **published file with no row** — the file reached its final name but
+          the process died before ``_record`` inserted the DB row. This *could*
+          be a file the user placed here by hand, so it is reported, never
+          deleted.
+        * a **row with a missing file** — the row was recorded but the file is
+          gone (or moved). Reported, never fabricated.
+
+        Safe to run repeatedly: a second pass finds no temps to remove (the
+        unrecorded files and missing rows persist until fixed), so it is
+        idempotent in the sense that it never makes a further change. Scans only
+        the design directory and never deletes a non-temp file.
+        """
+        directory = self.directory
+
+        # Every regular file directly in the design dir (non-recursive; assets
+        # are flat and we must not wander into subdirectories the user owns).
+        present = {p.name: p for p in directory.iterdir() if p.is_file()}
+
+        # 1. Orphaned temps: name matches our pattern → remove. Anything else,
+        #    dotfile or not, is left untouched.
+        removed_temps: List[str] = []
+        for name, path in list(present.items()):
+            if _TEMP_NAME_RE.match(name):
+                try:
+                    path.unlink()
+                except OSError:
+                    log.warning("reconcile could not remove temp",
+                                extra_fields={"name": name})
+                    continue
+                removed_temps.append(name)
+                del present[name]
+
+        # 2. Rows and the files they claim.
+        rows = self.db.query("SELECT asset_id, filename FROM design_assets")
+        recorded = {r["filename"] for r in rows}
+
+        missing_files: List[Dict[str, str]] = [
+            {"asset_id": r["asset_id"], "filename": r["filename"]}
+            for r in rows if r["filename"] not in present
+        ]
+
+        # 3. Files with no row. Exclude anything matching the temp pattern — an
+        #    in-flight write that appeared between listing and recording is not
+        #    an unrecorded published file. Reported, never removed.
+        unrecorded_files = sorted(
+            name for name in present
+            if name not in recorded and not _TEMP_NAME_RE.match(name)
+        )
+
+        log.info(
+            "design reconcile",
+            extra_fields={
+                "removed_temps": len(removed_temps),
+                "unrecorded": len(unrecorded_files),
+                "missing": len(missing_files),
+            },
+        )
+        return {
+            "removed_temps": removed_temps,
+            "unrecorded_files": unrecorded_files,
+            "missing_files": missing_files,
+            "removed_temp_count": len(removed_temps),
+            "unrecorded_count": len(unrecorded_files),
+            "missing_count": len(missing_files),
+            "directory": str(directory),
+        }
