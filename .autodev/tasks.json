@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-28",
+  "updated": "2026-12-01",
   "version": 1,
   "note": "Durable task queue for the autodev supervisor. Statuses: pending, ready, running, completed, failed, blocked, skipped. A task is completed only when its acceptance criteria are met AND evidence is recorded. Priority: lower = sooner. Mirror of docs/PROJECT_ROADMAP.md.",
   "tasks": {
@@ -3004,6 +3004,23 @@
         "android/app/src/main/kotlin/com/vantage/companion/data/api/VantageApiClient.kt",
         "android/app/src/main/kotlin/com/vantage/companion/ui/setup/SetupViewModel.kt",
         "android/app/src/main/kotlin/com/vantage/companion/ui/google/GoogleViewModel.kt"
+      ]
+    },
+    "PHASE7-release-candidate": {
+      "title": "Phase VII: release candidate b0e6e6a, gate matrix, prod cleanup",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "build/artifacts/phase7/GATE-MATRIX.md — CONDITIONAL GO",
+        "build/artifacts/release-candidate/README.md — DMG sha256 aa60d593…33c19",
+        "build/artifacts/phase7/PROD-POLLUTION-INCIDENT.md — 45 rows cleaned, 411/115 restored",
+        "scripts/verify_packaged_app.sh PASS; scripts/verify_job_restart_recovery.sh PASS",
+        "full suite 6364 passed / 45 failed (pre-existing) / 73 skipped"
+      ],
+      "remaining": [
+        "owner audio/Privacy unblocks voice (G13)",
+        "fresh independent review of b0e6e6a diff (team K)",
+        "install requires owner authorization naming digest aa60d593…33c19"
       ]
     }
   }

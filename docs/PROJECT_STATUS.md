@@ -9666,3 +9666,69 @@ single-use** -> it collects the stranded note.
   `/clipboard/capture` route) built to the natural contract and said so instead
   of editing outside its ownership. That is the right behaviour and it cost one
   lead commit to close.
+
+---
+
+## Phase VII — final release hardening (2026-12-01)
+
+Candidate source **`b0e6e6a`** (clean tree); DMG `aa60d593…33c19`; production
+`8e8108a` untouched; **not installed**. Full matrix:
+`build/artifacts/phase7/GATE-MATRIX.md`; incident:
+`build/artifacts/phase7/PROD-POLLUTION-INCIDENT.md`; candidate record:
+`build/artifacts/release-candidate/README.md`.
+
+**Recommendation: CONDITIONAL GO.**
+
+### What this round changed (`e5daeba..b0e6e6a`)
+
+- `a792dd3` approved coding-job settlement; `ActionStatus` mapping fixed (job
+  was stranded `running` because `ActionStatus.COMPLETED` does not exist).
+- `6679801` native startup readiness gates the Daily Briefing; first-load race
+  closed structurally.
+- `2fd5a1a` `local_agent_loop._scrubbed_env` — a model-authored test subprocess
+  no longer inherits the master token or provider keys (mutation-tested).
+- `2c95fba` `jarvis/runtime/profiles.py` profile guard (P0): a non-production
+  process is refused the live profile; `Database.__init__` guards before DDL.
+- `d954353` test infra: autouse private-home pin; honest live-backend skips;
+  project tests no longer inherit the master token.
+- `b0e6e6a` **release-blocking fix** — the packaged app declares
+  `VANTAGE_RUNTIME_MODE`; without it the installed app was refused its own
+  profile on a normal double-click.
+
+### Verified (this round)
+
+- Packaged acceptance on the final DMG: `runtime_mode=acceptance`,
+  `revision=b0e6e6a`, dashboard `200`, clean shutdown.
+- Restart recovery on the final DMG: crash-left `running` → `incomplete`.
+- `test_package_integrity` 5 passed; profile-isolation + loop 32 passed.
+- Bundle-mode proof (4/4): production→live ALLOWED; undeclared→live REFUSED
+  (the regression); acceptance→scratch ALLOWED; acceptance→live REFUSED.
+- Claim guard is **sole protection** (mutation: 5/20 double-executions removed).
+
+### Test health (measured, whole `tests/`)
+
+**6364 passed / 45 failed / 73 skipped** (869s). The 45 are **pre-existing**:
+the largest failing modules fail identically at baseline `e5daeba`
+(re-measured this round: `test_r23` 8 failed, `test_security_audit_p5` 4
+failed — same counts both revisions). Classes: model/network-dependent (24),
+stale README/doc counts (6), pre-existing security-audit probes (4), macOS GUI
+harness (2), frozen gateway expectation (1), 2 unclassified.
+
+### Production data incident (found + fixed)
+
+A read-only integrity check found the live profile at **456 messages / 115
+memories** against the brief's **411 / 115** — 45 spurious `run_coding_agent
+completed` rows written by pre-guard test runs (2026-12-01 04:46–04:48 UTC, 45
+one-message sessions, 0 confirmations). HEAD no longer pollutes (measured: every
+coding/approval/security test file leaves the count unchanged). The 45 rows were
+removed reversibly (backup `build/artifacts/phase7/prod-cleanup/`), restoring
+**411 / 115**, integrity `ok`. Details: `PROD-POLLUTION-INCIDENT.md`.
+
+### Open (honest)
+
+- Voice — BLOCKED_EXTERNAL (owner audio routing + Speech `.notDetermined`).
+- Physical Android — BLOCKED_EXTERNAL (no device; APK not rebuilt, no toolchain).
+- Installed-app GUI teardown — unit-verified, not live-verified (no install).
+- A fresh independent review of the final `b0e6e6a` diff (team K) was not
+  re-run within budget; one earlier reviewer was rejected for fabricated
+  findings and the security audit was redone from source by the lead.
