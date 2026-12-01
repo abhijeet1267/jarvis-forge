@@ -25,6 +25,7 @@ from pydantic import BaseModel, field_validator
 
 from .. import __version__
 from ..config import get_settings, llm_source
+from ..runtime.profiles import assert_profile_safe, resolve_profile
 from ..gateway.providers import (PROVIDERS, ProviderUnknown, provider_capabilities,
                                  select_provider)
 from ..core.models import CommandRequest, CommandResponse, PlannedAction, PolicyDecision
@@ -92,6 +93,19 @@ async def lifespan(_app: FastAPI):
     yet. Generating it here breaks that deadlock and lets the user read it from disk.
     """
     settings = get_settings()
+
+    # Profile isolation must be decided before *anything* under the data home is
+    # read or created. The database guard in ``Database.__init__`` is real but it
+    # fires late: this lifespan materialises ``$JARVIS_HOME/api_token`` a few
+    # lines below, and a candidate build pointed at the live profile would read
+    # -- or generate -- the *production* token before the database is ever
+    # opened. Measured need: an uninstalled bundle that resolves to ``candidate``
+    # and lands on ``~/.jarvis-forge`` must be refused here, not after it has
+    # already touched the operator's credential. ``resolve_profile`` reads build
+    # provenance + an explicit ``VANTAGE_RUNTIME_MODE``, never "is JARVIS_HOME
+    # set", so a candidate cannot escape by forgetting an environment variable.
+    assert_profile_safe(settings.home, resolve_profile())
+
     problems = lan_startup_problems(settings)
     if problems:
         for problem in problems:
