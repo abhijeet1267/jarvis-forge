@@ -103,6 +103,27 @@ Each isolated test backend now gets its own ephemeral companion-gateway port, so
 a leaked gateway on :8766 can no longer block the next test and concurrent test
 backends never collide.
 
+### Packaged-DMG acceptance, re-run in isolation (C8-36)
+The Campaign-7 reviewer failed on a DMG-mount collision. Re-run here from the
+actual `dist/Vantage-0.2.0.dmg` (digest `5a174f3f…ba31`, hash re-checked) under a
+private mountpoint, a disposable `JARVIS_HOME`, and port 8799:
+- Bundle provenance reads `revision=3d89d5f working_tree=clean`; `codesign
+  --verify --deep --strict` rc=0. Payload contains `credential_store.py` and
+  `data_studio_routes.py`.
+- The bundle's **own** binary and **own** interpreter served
+  `/health/identity` → `revision 3d89d5f`, `runtime_mode acceptance`, the
+  disposable profile — not the checkout's venv.
+- `/dashboard/` → 200 from the bundle's packaged `dashboard/`.
+- `/acceptance/center` (real, authenticated): 7 ok / 1 blocked_external
+  (ActionMesh not running) / 1 unknown (no frozen manifest inside the app) —
+  every status honest, none shown as success.
+- `/data-studio/import` → 4 rows; `/data-studio/analyze` → count 4, mean 115.0,
+  sum 460, min 90, max 150 — computed by the shipped binary.
+- **Teardown verified live for the first time**: after killing the backend pid
+  the app's supervisor restarted it (correct); a SIGTERM to the app then exited
+  cleanly with **no** backend or companion-gateway children left. Zero tracebacks
+  in stderr across the whole run.
+
 ## 3. Targets and verification
 - Swift app builds with both new views (`swift build` complete).
 - Harness renders **15 views** headlessly (14 prior + data-studio + owner-acceptance;
@@ -123,3 +144,32 @@ backends never collide.
 ## 5. Production was NOT modified
 `8e8108a` and its data were not touched. No system permission changed. No
 external service received project data or secrets.
+
+## 6. Release decision
+
+**V33: GO** — conditional only on the owner installing it. Every release gate
+that can be closed without the owner's seat is closed and measured:
+
+| Gate | Evidence |
+|---|---|
+| Full regression | 6671 passed, 82 skipped, 1 xfailed, **0 failed** (24:17) |
+| Candidate integrity | `3d89d5f` / `5a174f3f…ba31`, manifest+digest+provenance agree |
+| Immutable vault + durable mirror | 34 package/manifest/candidate tests pass; mirror verified |
+| Native views | 15 views render headlessly, non-blank |
+| Packaged DMG | launches its own binary/interpreter, serves dashboard, acceptance center, data-studio |
+| Process teardown | SIGTERM → clean exit, no orphaned children |
+| Secure credentials | Keychain round-trip + service/endpoint binding + canary-never-on-disk |
+
+**V38: CONDITIONAL GO** — the software is complete; what remains is genuinely
+owner-held:
+1. Scoped AI Studio / ActionMesh credentials (the store and bound delivery exist;
+   ActionMesh is simply not running on this machine).
+2. Live microphone / Speech permission grant — measured `ok` for the packaged
+   bundle in this run, but an interactive voice session is not exercised here.
+3. Real production-schema migration — requires authorization on an isolated copy.
+4. Packaged interactive acceptance by a person at the machine.
+
+None of these is a missing implementation; each is an owner action or a
+prerequisite the environment cannot supply. Nothing was installed, pushed, or
+sent anywhere.
+
