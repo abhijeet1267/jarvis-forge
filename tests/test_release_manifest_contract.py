@@ -34,7 +34,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-APP = REPO / "Vantage.app"
+from jarvis.release_bundle import resolve_bundle  # noqa: E402
+APP = resolve_bundle(REPO) or (REPO / "Vantage.app")
 RESOURCES = APP / "Contents" / "Resources"
 MANIFEST = REPO / "build" / "artifacts" / "release-candidate" / "RELEASE_MANIFEST.json"
 

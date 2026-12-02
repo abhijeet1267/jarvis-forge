@@ -11,16 +11,14 @@ from pathlib import Path
 # dist/Vantage.app, com.jarvisforge.app) was retired, so these checks now verify the
 # current reproducible build rather than the removed one.
 #
-# `assemble_app.sh` writes the bundle to the REPO ROOT (Vantage.app), not to
-# macos/Vantage/. The old path pointed at a directory that is never created, so
-# these checks failed with "run make app" even on a machine where `make app` had
-# just succeeded. Accept an explicit bundle via VANTAGE_FROZEN_BUNDLE so a
-# packaged run can point this at the exact frozen candidate.
+# The bundle is resolved by the one contract shared with the other package tests
+# and the release scripts (``jarvis.release_bundle.resolve_bundle``):
+# VANTAGE_FROZEN_BUNDLE, then macos/Vantage/Vantage.app (what assemble_app.sh
+# writes and build_dmg.sh packs), then the historical repo-root Vantage.app. No
+# test picks an older bundle by accident.
 REPO = Path(__file__).resolve().parents[1]
-APP_PATH = Path(os.environ.get(
-    "VANTAGE_FROZEN_BUNDLE",
-    str(REPO / "Vantage.app"),
-))
+from jarvis.release_bundle import resolve_bundle  # noqa: E402
+APP_PATH = resolve_bundle(REPO) or (REPO / "Vantage.app")
 
 
 class TestCleanBuildVerification:

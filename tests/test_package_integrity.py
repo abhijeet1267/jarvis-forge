@@ -6,8 +6,11 @@ commit, ship without the libraries it imports, run a launcher that cannot find
 them, or — the failure that motivated this file — contain a source snapshot that
 predates a security fix the checkout already has.
 
-The whole module is gated on a built bundle existing at the repo root
-(``<repo>/Vantage.app``). In a checkout that was never packaged (CI, most
+The whole module is gated on a built bundle existing. The bundle is resolved by
+``jarvis.release_bundle.resolve_bundle`` (the one contract: ``VANTAGE_FROZEN_BUNDLE``,
+then ``macos/Vantage/Vantage.app``, then ``<repo>/Vantage.app``), so a frozen
+candidate selected for acceptance is the bundle verified here, and no test
+silently picks an older copy. In a checkout that was never packaged (CI, most
 developer sessions) every test **skips with a stated reason** rather than
 failing: there is nothing to verify, and a red suite for a missing artifact
 trains people to ignore the suite. The lead owns the actual build; this file is
@@ -26,7 +29,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-APP = REPO / "Vantage.app"
+from jarvis.release_bundle import resolve_bundle, FROZEN_ENV  # noqa: E402
+APP = resolve_bundle(REPO) or (REPO / "Vantage.app")
 RESOURCES = APP / "Contents" / "Resources"
 
 #: Why we cannot verify anything when the bundle is absent. Named once so every

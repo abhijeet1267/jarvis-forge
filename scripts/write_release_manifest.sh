@@ -14,7 +14,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="Vantage.app"
+# Resolve the bundle through the same contract the tests use, so the manifest
+# records the exact artifact the packaged tests verify. VANTAGE_FROZEN_BUNDLE
+# wins; otherwise the build output macos/Vantage/Vantage.app, then root.
+PYTHON_FOR_RESOLVE="${PYTHON:-.venv/bin/python}"
+APP="${VANTAGE_FROZEN_BUNDLE:-}"
+if [ -z "$APP" ]; then
+    APP="$("$PYTHON_FOR_RESOLVE" -c 'from jarvis.release_bundle import resolve_bundle; import sys; p=resolve_bundle(); print(p if p else "")' 2>/dev/null || true)"
+fi
+[ -n "$APP" ] || APP="Vantage.app"
 DMG="dist/Vantage-0.2.0.dmg"
 while [ "$#" -gt 0 ]; do
     case "$1" in
