@@ -196,7 +196,30 @@ Not done, stated plainly: no pixel-level press of the SwiftUI controls (no GUI
 grant); what is verified is the data path and every invariant the controls
 present. Recorded in `.autodev/tasks.json` R9.1.
 
-## 8. Release decision
+## 8. Pairing copy control: verified, and a real defect fixed (R8.14)
+
+The Copy control existed but had never been pressed. Verifying its wording
+surfaced a real defect: the clipboard block and the on-screen instruction
+hardcoded `127.0.0.1:<port>`. That is correct only with LAN mode off — with LAN
+mode on, `127.0.0.1` on the phone is the *phone's own* loopback, so the copied
+address cannot reach the Mac, and the panel told the user to start pairing with
+an address that cannot work.
+
+**Fixed**: the wording is now a pure `PairingDetails` helper keyed on
+`CompanionStatus.lan_mode`. LAN mode states the rule (use this Mac's IPv4
+address) instead of naming a wrong host; loopback still names
+`127.0.0.1:<port>`. Setup Guide step 2 now carries a concrete address line
+instead of describing three fields with no address.
+
+**Verified** (`IntegrationHarness/pairing_copy_check.swift`, PASS exit 0): both
+branches produce the right address, the port is always present, the LAN block
+does not present `127.0.0.1` as the address, and a real `NSPasteboard` write +
+readback is byte-exact. `swift build`: Build complete.
+
+Not done: no pixel-level press of the Copy button (no GUI grant); the button's
+only effect is the verified pasteboard write.
+
+## 9. Release decision
 **V33: GO** — conditional only on the owner installing it. Every release gate
 that can be closed without the owner's seat is closed and measured:
 

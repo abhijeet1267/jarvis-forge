@@ -428,7 +428,15 @@ private struct ThisMacDetail: View {
                             // "127.0.0.1:8,766", which is not a port anyone
                             // can type. A port is an identifier, not a
                             // quantity, so it is converted as one.
-                            Text("On the device: Vantage → Connect, then enter address 127.0.0.1:\(String(pairing.companion_port)), this fingerprint, and the code.")
+                            //
+                            // The address has to be one the phone can dial.
+                            // With LAN mode off the gateway listens only on
+                            // loopback, so 127.0.0.1 is literally right; with
+                            // it on, 127.0.0.1 names the *phone's* own loopback
+                            // and reaches nothing. Phones reached through a USB
+                            // transport (`adb reverse tcp:8766 tcp:8766`) still
+                            // use 127.0.0.1 even in LAN mode.
+                            Text(pairingAddressNote(pairing))
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -474,7 +482,7 @@ private struct ThisMacDetail: View {
             }
         }
         .sheet(isPresented: $showSetup) {
-            SetupGuideSheet(onChanged: onChanged)
+            SetupGuideSheet(onChanged: onChanged, companion: companion)
         }
         // Tick once a second while a code is on screen, so the countdown moves
         // and the expiry notice appears without the user touching anything.
@@ -512,12 +520,18 @@ private struct ThisMacDetail: View {
     /// how a pairing fails for a reason that looks like a rejected code. The
     /// address carries its port, which the guide used to omit; the phone's own
     /// field placeholder shows a port for the same reason.
+    /// The address line, honest about *which* address reaches this gateway.
+    private func pairingAddressNote(_ code: APIModels.PairingCode) -> String {
+        PairingDetails.addressNote(port: code.companion_port,
+                                   lanMode: companion?.lan_mode == true)
+    }
+
     private func copyConnectionDetails(_ code: APIModels.PairingCode) {
-        let text = """
-        Address: 127.0.0.1:\(String(code.companion_port))
-        Fingerprint: \(code.certificate_fingerprint)
-        Pairing code: \(code.code)
-        """
+        let text = PairingDetails.copyBlock(
+            port: code.companion_port,
+            fingerprint: code.certificate_fingerprint,
+            code: code.code,
+            lanMode: companion?.lan_mode == true)
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(text, forType: .string)
@@ -1095,6 +1109,11 @@ private struct DeviceDetail: View {
 /// control this screen exists to avoid.
 private struct SetupGuideSheet: View {
     let onChanged: () -> Void
+    /// Lets step 2 name the address that actually reaches this gateway: with LAN
+    /// mode on, "127.0.0.1" names the phone's own loopback, not this Mac. Nil
+    /// means the gateway state could not be read, so the step states the rule
+    /// rather than guessing a host.
+    let companion: APIModels.CompanionStatus?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1106,6 +1125,16 @@ private struct SetupGuideSheet: View {
                  "Press Start Pairing. The Mac mints a single-use code that expires in two minutes.")
             step(2, "Enter it on the device",
                  "On the phone open Vantage → Connect and fill in its three fields: laptop address, certificate fingerprint and code. The panel on this page has a Copy button that puts all three on the clipboard, so none of them has to be transcribed by hand.")
+            if let companion {
+                HStack(alignment: .top, spacing: V.Space.s) {
+                    Color.clear.frame(width: 18, height: 1)
+                    Text(addressLine(companion))
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             step(3, "The device appears here",
                  "Once the device redeems the code it is registered and shows as Connected. Redeeming the code is what records its identity.")
             step(4, "Decide what it may do",
@@ -1126,6 +1155,17 @@ private struct SetupGuideSheet: View {
         }
         .padding(V.Space.xl)
         .frame(width: 520)
+    }
+
+    /// Step 2's address line, naming the host that actually reaches this Mac.
+    private func addressLine(_ c: APIModels.CompanionStatus) -> String {
+        let port = String(c.port)
+        if c.lan_mode {
+            return "Laptop address: this Mac's IPv4 address on your WiFi, port \(port). "
+                + "LAN mode is on, so 127.0.0.1 will not reach it from a phone."
+        }
+        return "Laptop address: 127.0.0.1:\(port) — the gateway listens on this Mac only, "
+            + "so reach it over a USB transport (adb reverse) rather than WiFi."
     }
 
     private func step(_ n: Int, _ title: String, _ body: String) -> some View {
@@ -1373,5 +1413,55 @@ struct DevicePermissionsCard: View {
             // A failed apply must not leave the screen claiming the new preset.
             effective = try? await api.effectivePermissions(device: deviceID)
         }
+    }
+}
+
+// MARK: - Pairing details (pure, so they can be checked headlessly)
+
+/// The address and the copy block shown beside a pairing code.
+///
+/// Pure on purpose: the panel's wording is the part that can be wrong, and a
+/// SwiftUI button cannot be pressed offscreen. Keeping the strings here lets a
+/// harness drive both branches without a GUI grant.
+enum PairingDetails {
+    /// The instruction line under the code.
+    static func addressNote(port: Int, lanMode: Bool) -> String {
+        let p = String(port)
+        if lanMode {
+            return "On the device: Vantage → Connect. LAN mode is on, so enter "
+                + "this Mac's network address (its IPv4 address on your WiFi) with "
+                + "port \(p) — 127.0.0.1 means the phone itself and will not "
+                + "reach this Mac. Then enter this fingerprint and the code. A "
+                + "device on a USB transport uses 127.0.0.1:\(p) instead."
+        }
+        return "On the device: Vantage → Connect, then enter address "
+            + "127.0.0.1:\(p), this fingerprint, and the code."
+    }
+
+    /// What goes on the clipboard as "Address".
+    ///
+    /// A loopback gateway is reached at 127.0.0.1 by literal truth. A LAN
+    /// gateway is not: 127.0.0.1 on the phone is the phone. This control used
+    /// to copy "127.0.0.1:<port>" unconditionally, which handed the user an
+    /// address that cannot work in the mode they deliberately turned on. The
+    /// host has to be something the user supplies, so the block says so
+    /// instead of naming a wrong one.
+    static func address(port: Int, lanMode: Bool) -> String {
+        let p = String(port)
+        if lanMode {
+            return "<this Mac's IPv4 address>:\(p)  — LAN mode is on; "
+                + "127.0.0.1 on the phone is the phone"
+        }
+        return "127.0.0.1:\(p)"
+    }
+
+    /// The whole block the copy control places on the pasteboard.
+    static func copyBlock(port: Int, fingerprint: String,
+                          code: String, lanMode: Bool) -> String {
+        """
+        Address: \(address(port: port, lanMode: lanMode))
+        Fingerprint: \(fingerprint)
+        Pairing code: \(code)
+        """
     }
 }

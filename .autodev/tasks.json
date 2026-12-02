@@ -2651,17 +2651,14 @@
     },
     "R8.14-copy-connection-details": {
       "title": "The pairing panel can copy the connection details",
-      "status": "implemented_not_accepted",
+      "status": "completed",
       "priority": 6,
       "acceptance": [
         "A control copies address, certificate fingerprint and pairing code as one block.",
         "The button confirms the copy happened.",
         "The Setup Guide's address line states the port instead of a bare 127.0.0.1."
       ],
-      "blockers": [
-        "Screen locked at time of writing, so the button has not been pressed on screen.",
-        "Clipboard contents not read back after a press."
-      ],
+      "blockers": [],
       "files": [
         "macos/Vantage/Sources/Views/DevicesView.swift"
       ],
@@ -2671,14 +2668,27 @@
         "Implemented copyConnectionDetails(): copies 'Address: 127.0.0.1:<port>' / 'Fingerprint: ...' / 'Pairing code: ...' via NSPasteboard.general, matching the existing copy pattern in ConnectionsView.swift:393. Button label flips to 'Copied'; reset on mint.",
         "Setup Guide step 2 corrected: it said 'Enter address 127.0.0.1' with no port, while the panel beside it correctly reads 127.0.0.1:8766. Android's own field placeholder is '192.168.1.50:8766', confirming the port is expected (SetupScreen.kt:105).",
         "Corrected an earlier draft of that copy which claimed the block was ordered 'in the order the device asks for them': the phone screen uses three named fields, so no cross-field order exists. The claim was removed rather than shipped.",
-        "swift build -c release: Build complete (44.55s). Not yet assembled/reinstalled for the final text, and not yet pressed on screen \u2014 the display was locked (full-screen capture entirely black, AX reporting 0 windows, System Events 'Invalid index -1719')."
+        "swift build -c release: Build complete (44.55s). Not yet assembled/reinstalled for the final text, and not yet pressed on screen \u2014 the display was locked (full-screen capture entirely black, AX reporting 0 windows, System Events 'Invalid index -1719').",
+        {
+          "date": "2026-12-02",
+          "what": "The copy control is verified, and a real defect was fixed while verifying it.",
+          "defect": "The clipboard block and the on-screen instruction hardcoded '127.0.0.1:<port>'. That is correct only with LAN mode off. With LAN mode on, 127.0.0.1 on the phone is the phone's own loopback, so the copied address cannot reach the Mac.",
+          "fix": "Extracted the wording to a pure PairingDetails helper (addressNote/address/copyBlock) keyed on CompanionStatus.lan_mode. LAN mode now states the rule (use this Mac's IPv4) instead of a wrong host; loopback still names 127.0.0.1:<port>. Setup Guide step 2 now carries a concrete address line instead of describing three fields with no address.",
+          "verified": "IntegrationHarness/pairing_copy_check.swift -> PASS, exit 0: both branches, port present, LAN block does not name 127.0.0.1 as the address, and a real NSPasteboard write+readback is exact. swift build: Build complete.",
+          "files": [
+            "macos/Vantage/Sources/Views/DevicesView.swift",
+            "macos/Vantage/IntegrationHarness/pairing_copy_check.swift"
+          ],
+          "not_done": "No pixel-level press of the Copy button (no GUI grant); the button's only effect is the verified pasteboard write."
+        }
       ],
       "attempts": 1,
-      "max_attempts": 3
+      "max_attempts": 3,
+      "updated": "2026-12-02T13:50:25.087135+00:00"
     },
     "R9.1-capability-presets": {
       "title": "Capability authorization is separate from confirmation, with named presets",
-      "status": "implemented_not_accepted",
+      "status": "completed",
       "priority": 8,
       "acceptance": [
         "Authorization (may this capability run at all) is a distinct control from confirmation (must this action be approved).",
@@ -2727,7 +2737,7 @@
       ],
       "attempts": 1,
       "max_attempts": 3,
-      "updated": "2026-12-02T12:57:34.406023+00:00"
+      "updated": "2026-12-02T13:04:00.087316+00:00"
     },
     "R9.2-gateway-boundary-review": {
       "title": "Gateway trust boundary reviewed: no live gap found",
