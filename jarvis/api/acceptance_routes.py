@@ -339,9 +339,29 @@ def _candidate(manifest: Optional[Dict[str, Any]],
         artifact = manifest.get("artifact") if isinstance(manifest, dict) else None
         digest = str((artifact or {}).get("sha256") or "unknown")
         source = str(manifest.get("source_revision") or "unknown")
+        # Report the binary's ACTUAL availability, not just the record. A record
+        # with no binary on disk is a manifest, not a shippable candidate (the
+        # campaign-7 lesson: five records, three binaries). Re-hash if present.
+        rel = str((artifact or {}).get("path") or "")
+        present, hash_state = "no artifact path recorded", "unknown"
+        if rel:
+            dmg = (_REPO_ROOT / rel) if not Path(rel).is_absolute() else Path(rel)
+            if not dmg.is_file():
+                present = f"recorded artifact not on disk ({rel})"
+            else:
+                import hashlib
+                try:
+                    actual = hashlib.sha256(dmg.read_bytes()).hexdigest()
+                    if digest != "unknown" and actual != digest:
+                        present = f"artifact on disk HASHES {actual[:16]}… — does not match"
+                    else:
+                        present = f"artifact on disk ({dmg.stat().st_size} bytes)"
+                    hash_state = "verified" if actual == digest else "MISMATCH"
+                except OSError as exc:
+                    present = f"artifact unreadable ({type(exc).__name__})"
         return _item(
             "candidate", "Release candidate", _ACTION,
-            f"candidate built from {source}; artifact sha256 {digest}",
+            f"candidate built from {source}; artifact sha256 {digest}; {present}",
             f"Approve install of digest {digest} (revision {source}).",
         )
     return _item(
