@@ -50,6 +50,20 @@ PROTECTED_SUBPATHS = [
     ".pypirc",
     "Library/Keychains",
     "Library/Cookies",
+    # --- Vantage's own secrets and state -----------------------------------
+    # The master API token lives here. Without these entries the backend's own
+    # read_file is a path a paired phone could walk to the token that authorises
+    # it -- the Swift guard listed them, the Python one (which backend tools
+    # actually obey) did not. See tests/test_vantage_state_is_protected_p9.py.
+    ".jarvis-forge",
+    ".vantage",
+    "Library/Application Support/Vantage",
+    # --- Vantage's own secrets and state -----------------------------------
+    # The master API token lives here. Without this entry the backend's own
+    # read_file is a path a paired phone could walk straight to the token that
+    # authorises it -- the Swift guard (MacPathGuard.swift) already listed
+    # these, so the two guards had drifted and the Python one, which is the one
+    # backend tools obey, was the weaker.
     # --- persistence: code that runs without the user present ---------------
     ".zshrc",
     ".zprofile",
