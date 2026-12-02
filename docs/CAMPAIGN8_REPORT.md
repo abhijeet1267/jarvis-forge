@@ -1,0 +1,121 @@
+# Campaign 8 — final consolidated report (V33–V38)
+
+Date: 2026-12-02. Continues Campaign 7 from `5bb244d`; completes the concrete
+missing implementation it left. Every claim is backed by a committed change or a
+measured command.
+
+## 1. State
+- **Resumed HEAD:** `5bb244d`.
+- **Campaign-8 HEAD:** see `git rev-parse HEAD`; 12 commits `5bb244d..HEAD`.
+- **Installed production:** `8e8108a` — untouched. Nothing installed. Nothing pushed.
+- **Candidate:** a fresh one is cut from the final campaign-8 HEAD (below); the
+  prior `5f63515`/`0099fab9…b842` is preserved in both the vault and the durable
+  mirror.
+
+## 2. Actual gaps closed this campaign
+
+### Secure credential architecture (C8-13..17)
+`jarvis/security/credential_store.py` — the store that did not exist, which was
+the real reason `interop_routes` refused all credentials:
+- macOS Keychain via the `security` CLI; no new dependency. The secret never
+  enters `jarvis.db`, settings JSON, manifests, logs, or model context.
+- `use_credential(connection_id, expected_service, expected_endpoint)` releases
+  the secret **only** for the exact service+endpoint the non-secret record names;
+  a wrong host or a redirect target raises `ConnectionMismatch` and nothing is sent.
+- Revocation/delete idempotent; a separate test keychain prefix keeps tests out
+  of production entries; an unavailable keychain reports `CredentialUnavailable`.
+- `ServiceClient` gained an optional `connection_id`+`credential_store`; an
+  explicit credential still wins; no connection sends no Authorization.
+- **Verified**: 8 store tests + 3 binding tests (real Keychain round-trips).
+- **Honest limit**: protects a secret at rest and binds its delivery; it cannot
+  shield against arbitrary same-user code that holds the keychain item.
+
+### Native Data Studio (C8-18, C8-19)
+`DataStudioView.swift` — there was no native view. Import CSV/XLSX (multipart),
+typed preview + diagnostics, numeric-column picker, deterministic analyze →
+results, via the existing `data_studio_routes.py` (importers/analysis). No new
+data code; no imported formula is executed. **Verified L4**: rendered headlessly,
+and a real import→analyze round-trip (4 rows in; sales count=4 mean=115.0
+min=90 max=150, matching (100+150+90+120)/4).
+
+### Native Owner Acceptance Center (C8-20, C8-21)
+`OwnerAcceptanceCenterView.swift` — there was no native view. Fetches
+`/acceptance/center` and renders the real per-item status grouped into identity /
+native / voice / interoperability / migration. Every status is shown verbatim
+(READY / ACTION / BLOCKED / UNKNOWN); an unknown or blocked item is never shown
+as success. **Verified**: swift build + headless render showing 6 READY / 1
+ACTION / 1 BLOCKED / 1 UNKNOWN with the real candidate digest and on-disk
+availability.
+
+### Transport resource bounds (C8-01/02/03)
+Measured before: 30 timeouts against a live trickler left 30 abandoned worker
+threads (active 2→62); a late worker completed ok=True 0.35 s after the caller
+gave up. A process-wide 8-slot cap now bounds outstanding exchanges; beyond it a
+call returns a typed **saturated** refusal (UNREACHABLE, provably not sent)
+rather than spawning another abandoned worker. Late results are proven discarded
+by the join timeout. A new ratchet also covers `opener.open()` sites the old
+`urlopen()` grep could not see. **Residual (honest)**: a Python thread cannot be
+killed; the cap bounds how many abandoned workers exist, not how long one lives.
+
+### Deterministic test failures (C8-07, C8-08)
+The 22 "model" failures were **not** environmental:
+- `phase39b` (7): a non-git scratch folder fell through to `create_worktree` and
+  failed with WorktreeError — `isolated=''` meant both "not a repo" and "not yet
+  tried". An explicit `is_repo` flag now skips worktree creation for a non-repo.
+- `phase42` (7): the orchestrator calls the goal interpreter's `complete_json`
+  before the conversation call; phase42's stub lacked it, and mission_goals
+  didn't catch a provider timeout on that path (would 500). Both fixed.
+- `r23` (8): the same third-question path reached the real network in a
+  "deterministic" test. The stub now answers the goal-interpreter question as
+  "unsupported" without consuming a queued answer.
+- All 22 now pass (r23 25, phase42 11, phase39b 16, +local_coder/escalation 51,
+  capability registry 49).
+
+### Model structured-output reliability (C8-10/11)
+`local_coder._parse_file_blocks` tolerates benign delimiter variants a local
+model emits (`--- END FILE ---`) while still refusing structurally broken replies
+(missing closer, new opener before close, stray closer, mismatched name); it
+applies nothing partially. `_choose_model` prefers a model with recent
+structured-output success for coding and records each outcome, instead of ranking
+by size/name.
+
+### Durable release retention (C8-32)
+`scripts/mirror_release_vault.sh` copies each AVAILABLE binary to a
+digest-addressed dir **outside any checkout** (`~/AppData/Vantage-releases`),
+verifies every copy, is idempotent, and refuses to overwrite a different artifact
+under an existing digest. **Populated**: 3 binaries (5f63515, 10bb8ab, 3907f47),
+~333 MB, all digests verified; the location is not a git repo. Guard:
+`test_release_mirror_p9` (3 passed).
+
+### One authoritative bundle contract (C8-31)
+`jarvis/release_bundle.resolve_bundle` — one order every consumer uses
+(`VANTAGE_FROZEN_BUNDLE` → `macos/Vantage/Vantage.app` → root). The package tests,
+manifest test, phase89 and `write_release_manifest.sh` resolve through it; a
+stale frozen path falls through. Ends the Campaign-7 "copy to satisfy a hardcoded
+path" workaround. 16 tests.
+
+### Process isolation (C8-04)
+Each isolated test backend now gets its own ephemeral companion-gateway port, so
+a leaked gateway on :8766 can no longer block the next test and concurrent test
+backends never collide.
+
+## 3. Targets and verification
+- Swift app builds with both new views (`swift build` complete).
+- Harness renders **15 views** headlessly (14 prior + data-studio + owner-acceptance;
+  conversations re-rendered), all non-blank.
+- Campaign-touched suites: 146 passed.
+- Final comprehensive regression: see §5.
+
+## 4. Remaining BLOCKED_EXTERNAL (honest, and why they are genuinely external)
+- **Live authenticated AI Studio / ActionMesh inference**: the software is now
+  complete (secure store + bound delivery + connection UI in the views), but the
+  owner's scoped credentials for those two services are required to actually
+  authenticate. This is no longer an architecture gap.
+- **Live microphone / Speech**: owner must grant the macOS permissions.
+- **Real production-schema migration**: needs owner authorization for an isolated
+  copy; production is never read.
+- **Packaged interactive / owner-device acceptance**: needs a seat at the machine.
+
+## 5. Production was NOT modified
+`8e8108a` and its data were not touched. No system permission changed. No
+external service received project data or secrets.
