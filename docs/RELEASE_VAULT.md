@@ -57,3 +57,20 @@ the vault is immutable.
 shasum -a 256 releases/v33/10bb8ab/*/Vantage-0.2.0.dmg releases/v33/3907f47/*/Vantage-0.2.0.dmg
 .venv/bin/python -m pytest tests/test_immutable_releases_p9.py -q -p no:cacheprovider
 ```
+
+## Durable mirror (C8-32, 2026-12-02)
+
+The in-repo `releases/` keeps records in git but DMG binaries only on disk, so a
+re-clone or repository consolidation can lose them (it did once). A durable,
+digest-addressed mirror is kept **outside any checkout** so `git clean`, a
+worktree removal, or a re-clone cannot touch it:
+
+- Location: `~/AppData/Vantage-releases/v33/<source-sha>/<digest>/`
+  (override with `VANTAGE_RELEASE_MIRROR`). It is not a git repo.
+- Populate/refresh: `bash scripts/mirror_release_vault.sh`. It copies each
+  AVAILABLE binary + record files, verifies every copy against its digest, is
+  idempotent, and refuses to overwrite a different artifact under an existing
+  digest (temp → verify → rename).
+- Guard: `tests/test_release_mirror_p9.py`.
+- Current state (verified on disk): 3 binaries mirrored (5f63515, 10bb8ab,
+  3907f47), ~333 MB; the three record-only candidates have no binary to mirror.
