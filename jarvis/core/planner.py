@@ -3882,6 +3882,15 @@ class RulePlanner:
         if not (diagram or flow or ui or docs or deck or sheets or assets):
             return None
 
+        # A task-add is not a design request even when the task's *subject* names
+        # an artifact: "add a task to finish the AMR report" is `add_task`, not
+        # "write a report" (measured 2026-12-02 — the word "report" routed it to
+        # create_documentation, so the task was never added and a stray markdown
+        # file was written instead). The `_planner` task rule owns these.
+        if re.match(r"^\s*(?:please\s+)?(?:add|create|new|remember)\b[^,]*\btask\b",
+                    raw, re.I):
+            return None
+
         def _title(source: Optional[str] = None) -> str:
             """The request's subject, used as the artifact title.
 
