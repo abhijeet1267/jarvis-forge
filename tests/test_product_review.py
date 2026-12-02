@@ -197,9 +197,10 @@ def test_p6_navbar_groups_and_case_count():
         f"the sidebar lists {total_in_groups} items but NavItem only has {cases} "
         "cases: the app would not compile")
     # The overload finding: assert the current real number, so a change is
-    # deliberate rather than accidental.
-    assert cases == 56, f"NavItem case count changed from 56 to {cases}"
-    assert total_in_groups == 56, "every NavItem case should appear in exactly one group"
+    # deliberate rather than accidental. 58 (campaign 8): +dataStudio (Productivity)
+    # and +ownerAcceptance (Diagnostics) — the two missing native views.
+    assert cases == 58, f"NavItem case count changed from 58 to {cases}"
+    assert total_in_groups == 58, "every NavItem case should appear in exactly one group"
 
 
 if __name__ == "__main__":

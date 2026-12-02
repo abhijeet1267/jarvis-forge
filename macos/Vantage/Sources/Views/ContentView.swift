@@ -404,15 +404,16 @@ private struct VantageSidebar: View {
                     group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
                                            .smartfiles, .parallelworld, .tower,
                                            .safety, .autonomy])
-                    group("Productivity", [.createStudio, .clipboard, .work, .people, .activity, .automation,
-                                           .flows, .studio, .skills, .goals])
+                    group("Productivity", [.createStudio, .dataStudio, .clipboard, .work, .people, .activity,
+                                           .automation, .flows, .studio, .skills, .goals])
                     group("System", [.providers, .capabilities, .devices, .connections,
                                      .google, .mcp, .preferences, .settings])
 
                     // Not part of the daily workflow: internals a person opens
                     // when something is wrong or when they want to audit.
                     group("Diagnostics", [.vantageDoctor, .assurance, .undo, .egress, .recovery,
-                                          .evolution, .passports, .shadow, .operator_])
+                                          .evolution, .passports, .shadow, .operator_,
+                                          .ownerAcceptance])
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
