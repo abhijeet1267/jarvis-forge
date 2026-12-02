@@ -42,6 +42,7 @@ case "research":         root = AnyView(ResearchView())
 case "devices":          root = AnyView(DevicesView())
 case "connections":      root = AnyView(ConnectionsView())
 case "settings":         root = AnyView(SettingsView())
+case "owner-acceptance": root = AnyView(OwnerAcceptanceCenterView())
 default:
     FileHandle.standardError.write("unknown view \(which)\n".data(using: .utf8)!)
     exit(2)

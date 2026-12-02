@@ -339,6 +339,7 @@ struct ContentView: View {
             case .devices:      DevicesView()
             case .approvals:    ApprovalsView()
             case .attentionCenter: AttentionCenterView()
+            case .ownerAcceptance: OwnerAcceptanceCenterView()
             case .activity:     ActivityView()
             case .memory:       MemoryView()
             case .settings:     SettingsView()
@@ -728,7 +729,7 @@ private struct StatusFooter: View {
 enum NavItem: String, Identifiable, CaseIterable {
     case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, developerTeam, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
-         activity, memory, settings, attentionCenter
+         activity, memory, settings, attentionCenter, ownerAcceptance
     // Phase 3
     case briefing, capture, documents, preferences
 
@@ -811,6 +812,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .devices: return "Devices"
         case .approvals: return "Approvals"
         case .attentionCenter: return "Attention Center"
+        case .ownerAcceptance: return "Owner Acceptance"
         case .activity: return "Activity"
         case .memory: return "Memory"
         case .settings: return "Settings"
@@ -872,6 +874,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .devices: return "macbook.and.iphone"
         case .approvals: return "checkmark.shield.fill"
         case .attentionCenter: return "bell.badge.fill"
+        case .ownerAcceptance: return "checklist"
         case .activity: return "clock.arrow.circlepath"
         case .memory: return "brain.head.profile"
         case .settings: return "gearshape.fill"
