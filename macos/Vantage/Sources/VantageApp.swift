@@ -198,8 +198,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // calls this twice cannot double-register anything.
         AnywhereController.shared.start()
         installMenuBarItem()
+        installServicesProvider()
         installTerminationSignals()
         installWakeObserver()
+    }
+
+    /// Register the Services menu provider so a passage selected in any app can
+    /// be handed to Vantage for a transform.
+    ///
+    /// This is the explicit capture path V36 requires — the user chooses the
+    /// menu item on a selection, so nothing is read until they do. The messages
+    /// and menu titles are declared in the bundle's `NSServices`; this is the
+    /// object that answers them.
+    private func installServicesProvider() {
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+    }
+
+    /// The Services menu sends one of these per action. `NSPasteboard` holds the
+    /// selected text the menu action carried; an empty pasteboard means the app
+    /// sent nothing, which the controller reports rather than transforming "".
+    @objc func transformSelection(_ pboard: NSPasteboard, userData: String,
+                                  error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let text = pboard.string(forType: .string) ?? ""
+        let action = AnywhereController.serviceAction(from: userData)
+        AnywhereController.shared.transformCaptured(text, action: action)
     }
 
     /// Re-check the backend when the Mac wakes.

@@ -224,6 +224,36 @@ final class AnywhereController: ObservableObject {
         }
     }
 
+    /// Transform a passage the OS handed us (a Services-menu selection), showing
+    /// the result in the palette.
+    ///
+    /// This is the capture path that was missing: the transform call existed but
+    /// nothing fed it a selection. The Services menu is the explicit, user-driven
+    /// way to hand selected text to another app — no polling, no silent
+    /// monitoring, no Accessibility grant beyond what the menu itself requires.
+    /// The panel shows the same `TransformState` the rest of the app uses.
+    func transformCaptured(_ text: String, action: APIModels.ContextAction) {
+        // A fresh selection starts clean: never show a previous transform while
+        // the new one is in flight.
+        transform = .idle
+        show()
+        Task { await transformSelection(text, action: action) }
+    }
+
+    /// The action a Services `NSUserData` names, defaulting to explain.
+    ///
+    /// A pure mapping so the delegate's `@objc` handler and a test share the
+    /// exact same decode rather than two copies that could drift.
+    nonisolated static func serviceAction(from userData: String) -> APIModels.ContextAction {
+        switch userData {
+        case "summarize": return .summarize
+        case "rewrite":   return .rewrite
+        case "translate": return .translate
+        case "extract":   return .extract
+        default:          return .explain
+        }
+    }
+
     /// One sentence for a failed transform, safe to show.
     ///
     /// A 422 is the backend's own refusal (empty selection, unknown action) and

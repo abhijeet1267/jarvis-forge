@@ -11,6 +11,45 @@
 	<string>Vantage uses speech recognition to turn your voice into text commands.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Vantage uses the microphone so you can speak voice commands.</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Explain with Vantage</string></dict>
+			<key>NSMessage</key><string>transformSelection</string>
+			<key>NSPortName</key><string>Vantage</string>
+			<key>NSUserData</key><string>explain</string>
+			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
+			<key>NSReturnTypes</key><array/>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Summarize with Vantage</string></dict>
+			<key>NSMessage</key><string>transformSelection</string>
+			<key>NSPortName</key><string>Vantage</string>
+			<key>NSUserData</key><string>summarize</string>
+			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
+			<key>NSReturnTypes</key><array/>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Rewrite with Vantage</string></dict>
+			<key>NSMessage</key><string>transformSelection</string>
+			<key>NSPortName</key><string>Vantage</string>
+			<key>NSUserData</key><string>rewrite</string>
+			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
+			<key>NSReturnTypes</key><array/>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Translate with Vantage</string></dict>
+			<key>NSMessage</key><string>transformSelection</string>
+			<key>NSPortName</key><string>Vantage</string>
+			<key>NSUserData</key><string>translate</string>
+			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
+			<key>NSReturnTypes</key><array/>
+		</dict>
+	</array>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Vantage sends commands to other apps on this Mac, such as opening a page or a file for you.</string>
 	<key>NSLocalNetworkUsageDescription</key>
