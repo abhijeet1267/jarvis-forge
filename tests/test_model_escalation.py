@@ -131,7 +131,11 @@ class TestEscalationIsBoundedAndNotABypass:
         plan = _run(planner, primary, escalate=escalate)
 
         assert not plan.actions, "an unusable escalated answer must not produce an action"
-        assert plan.reply_kind == "not_understood"
+        # The reply names the gap truthfully: `_BAD` proposes a tool this build
+        # does not have, so the terminal kind is `capability_missing` (naming
+        # `no_such_tool_xyz`), not the vaguer `not_understood`. The escalation
+        # contract this test protects is the *bounding* below, not the wording.
+        assert plan.reply_kind == "capability_missing"
         assert len(escalate.reasons) == 1, "escalation must not loop"
         # Primary tried twice (ask + correction), escalated once; nothing else.
         assert len(stronger.calls) == 1
@@ -175,8 +179,8 @@ class TestNoEscalationAvailableIsUnchangedBehaviour:
 
         assert len(escalate.reasons) == 1
         assert not plan.actions
-        assert plan.reply_kind == "not_understood"
-        assert plan.direct_reply == "there is no tool called 'no_such_tool_xyz' in this build"
+        assert plan.reply_kind == "capability_missing"
+        assert "no_such_tool_xyz" in plan.direct_reply
 
     def test_no_escalate_parameter_behaves_as_before(self, planner):
         primary = _ScriptedModel(_BAD, _BAD)
@@ -184,7 +188,7 @@ class TestNoEscalationAvailableIsUnchangedBehaviour:
         plan = _run(planner, primary)  # escalate defaults to None
 
         assert not plan.actions
-        assert plan.reply_kind == "not_understood"
+        assert plan.reply_kind == "capability_missing"
         assert len(primary.calls) == 2, "the correction still happens"
 
     def test_a_good_first_answer_never_escalates(self, planner):

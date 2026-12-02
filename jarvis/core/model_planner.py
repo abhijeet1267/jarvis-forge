@@ -275,12 +275,12 @@ class ModelPlanner:
                 log.info("model proposal rejected", extra_fields={"reason": problem})
                 return await self._escalate_or(
                     text, escalate, problem, prompt, timeout,
-                    fallback=self._no_action(problem, reply_kind="not_understood"),
+                    fallback=self._unusable_plan(payload, problem),
                 )
 
         if problem is not None:
             log.info("model proposal rejected", extra_fields={"reason": problem})
-            return self._no_action(problem, reply_kind="not_understood")
+            return self._unusable_plan(payload, problem)
 
         return self._plan_from_payload(text, payload)
 
@@ -321,8 +321,33 @@ class ModelPlanner:
         if problem is not None:
             log.info("escalated model also unusable",
                      extra_fields={"reason": problem})
-            return self._no_action(problem, reply_kind="not_understood")
+            return self._unusable_plan(payload, problem)
         return self._plan_from_payload(text, payload)
+
+    def _unusable_plan(self, payload: Dict[str, Any], problem: str) -> Plan:
+        """Turn an answer `_usable` rejected into the truthful terminal plan.
+
+        Why this is not simply ``not_understood``: ``_usable`` rejects a
+        *well-formed* action proposal naming a tool this build does not have,
+        and that is a capability gap, not a sentence nobody understood. The
+        model was understood perfectly -- it asked for a tool that is not here
+        -- and saying "I did not understand" hid which tool was missing. The
+        distinction already exists in :meth:`_action_plan`; routing the payload
+        through it reaches the same ``capability_missing`` reply the rule
+        planner gives an unregistered tool, without giving the model any
+        authority a usable proposal would not have (the plan carries no
+        action, so nothing can reach the permission gate from here).
+
+        Anything that is not a well-formed ``action`` payload stays
+        ``not_understood``: malformed JSON, an unsupported kind, or an action
+        naming no tool. For those, ``problem`` is the best account of what
+        happened.
+        """
+        kind = str(payload.get("kind") or "").strip().lower()
+        tool = str(payload.get("tool") or "").strip()
+        if kind == "action" and tool and self.tools.get(tool) is None:
+            return self._action_plan("", payload)
+        return self._no_action(problem, reply_kind="not_understood")
 
     def _plan_from_payload(self, text: str, payload: Dict[str, Any]) -> Plan:
         """Turn a validated payload into one of the three plan shapes."""
@@ -465,9 +490,12 @@ class ModelPlanner:
     def _usable(self, raw: Any) -> tuple:
         """Read the answer and say whether it is a proposal this build can use.
 
-        Returns ``(payload, None)`` when usable, else ``({}, reason)``. Two
-        shapes of unusable answer are treated the same, because to the person
-        they are the same failure:
+        Returns ``(payload, None)`` when usable, else ``(payload, reason)``: the
+        payload is returned with the reason whenever it could be *read*, even
+        when it was rejected, so the caller can classify the failure rather
+        than flatten every unusable answer into "I did not understand". The
+        payload is ``{}`` only when no object could be read at all. Rejection
+        reasons are:
 
         * JSON that could not be read at all;
         * a well-formed object that names no tool this build has, or an
@@ -488,11 +516,11 @@ class ModelPlanner:
         if kind == "action":
             tool = str(payload.get("tool") or "").strip()
             if not tool:
-                return {}, "the proposal did not name a tool"
+                return payload, "the proposal did not name a tool"
             if self.tools.get(tool) is None:
-                return {}, f"there is no tool called {tool!r} in this build"
+                return payload, f"there is no tool called {tool!r} in this build"
         elif kind not in ("answer", "clarify", "action"):
-            return {}, f"the kind {kind!r} is not one I understand"
+            return payload, f"the kind {kind!r} is not one I understand"
         return payload, None
 
     @staticmethod
