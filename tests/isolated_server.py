@@ -73,6 +73,13 @@ def _server_env(home: Path, port: int) -> Dict[str, str]:
     env["JARVIS_LOG_LEVEL"] = "WARNING"
     # A fixed token so the test does not depend on a keychain read.
     env["JARVIS_API_TOKEN"] = "isolated-browser-test-token"
+    # Give each test backend its own companion-gateway port. The backend's
+    # lifespan starts the companion gateway, which binds this port; if every
+    # test inherited the default 8766, a leaked gateway from a half-killed run
+    # would make the next test's companion fail to bind (and two concurrent
+    # test backends would always collide). A free ephemeral port per server
+    # keeps the browser/test process tree self-contained.
+    env["JARVIS_COMPANION_PORT"] = str(_free_port())
     # The provider selection in the developer's home must not leak in.
     env.pop("JARVIS_AI_PROVIDER", None)
     # Google must not leak in either.
