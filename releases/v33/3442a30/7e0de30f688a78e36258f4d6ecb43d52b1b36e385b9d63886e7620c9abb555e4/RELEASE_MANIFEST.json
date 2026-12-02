@@ -1,0 +1,14 @@
+{
+  "schema": "vantage-release-manifest/1",
+  "created_utc": "2026-12-02T16:39:20Z",
+  "source_revision": "3442a30",
+  "working_tree_at_build": "clean",
+  "app_version": "0.2.0",
+  "head_at_manifest_write": "3442a30",
+  "artifact": {
+    "path": "dist/Vantage-0.2.0.dmg",
+    "sha256": "7e0de30f688a78e36258f4d6ecb43d52b1b36e385b9d63886e7620c9abb555e4",
+    "bytes": 119111659,
+    "format": "dmg"
+  }
+}
