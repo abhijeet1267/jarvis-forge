@@ -341,6 +341,7 @@ struct ContentView: View {
             case .attentionCenter: AttentionCenterView()
             case .ownerAcceptance: OwnerAcceptanceCenterView()
             case .dataStudio: DataStudioView()
+            case .interop: InteropConnectionsView()
             case .activity:     ActivityView()
             case .memory:       MemoryView()
             case .settings:     SettingsView()
@@ -407,7 +408,7 @@ private struct VantageSidebar: View {
                     group("Productivity", [.createStudio, .dataStudio, .clipboard, .work, .people, .activity,
                                            .automation, .flows, .studio, .skills, .goals])
                     group("System", [.providers, .capabilities, .devices, .connections,
-                                     .google, .mcp, .preferences, .settings])
+                                     .google, .mcp, .interop, .preferences, .settings])
 
                     // Not part of the daily workflow: internals a person opens
                     // when something is wrong or when they want to audit.
@@ -731,7 +732,7 @@ private struct StatusFooter: View {
 enum NavItem: String, Identifiable, CaseIterable {
     case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, developerTeam, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
          google, mcp, automation, command, providers, capabilities, devices, approvals,
-         activity, memory, settings, attentionCenter, ownerAcceptance, dataStudio
+         activity, memory, settings, attentionCenter, ownerAcceptance, dataStudio, interop
     // Phase 3
     case briefing, capture, documents, preferences
 
@@ -816,6 +817,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .attentionCenter: return "Attention Center"
         case .ownerAcceptance: return "Owner Acceptance"
         case .dataStudio: return "Data Studio"
+        case .interop: return "Interop"
         case .activity: return "Activity"
         case .memory: return "Memory"
         case .settings: return "Settings"
@@ -879,6 +881,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .attentionCenter: return "bell.badge.fill"
         case .ownerAcceptance: return "checklist"
         case .dataStudio: return "tablecells"
+        case .interop: return "point.3.connected.trianglepath.dotted"
         case .activity: return "clock.arrow.circlepath"
         case .memory: return "brain.head.profile"
         case .settings: return "gearshape.fill"

@@ -3279,6 +3279,11 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
             approved_plan["tasks"],
             max_concurrent=parallel,
             timeout=float(body.get("timeout") or 180),
+            # The route path cleans up after itself: once a task's work is
+            # integrated, its worktree is removed (unmerged branches are kept).
+            # A test or debug caller still keeps its worktrees because it does
+            # not go through this route.
+            cleanup=True,
         )
         report["approved_plan"] = {"goal": approved_plan["goal"], "order": approved_plan["order"]}
         # The workers commit to their own branches; bring their work into the

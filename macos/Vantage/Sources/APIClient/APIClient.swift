@@ -506,6 +506,28 @@ final class APIClient: ObservableObject {
         try await get("/confirmations", as: [APIModels.Confirmation].self)
     }
 
+    // MARK: - Interop connections (V38)
+
+    /// Stored service-bound credentials. The secret is never part of a record.
+    func interopConnections() async throws -> APIModels.InteropConnectionList {
+        try await get("/interop/connections", as: APIModels.InteropConnectionList.self)
+    }
+
+    /// Store one credential. The secret goes in the body, once, and is not
+    /// returned; the record that comes back names only the service and endpoint.
+    func addInteropConnection(id: String, service: String, endpoint: String,
+                              secret: String, scope: String) async throws
+        -> APIModels.InteropAddReply {
+        try await post("/interop/connections", body: APIModels.InteropConnectionRequest(
+            connection_id: id, service: service, endpoint: endpoint,
+            secret: secret, scope: scope))
+    }
+
+    /// Revoke a connection. The record is kept (revoked) as an audit trail.
+    func revokeInteropConnection(_ id: String) async throws -> APIModels.InteropRevokeReply {
+        try await delete("/interop/connections/\(id)")
+    }
+
     // MARK: - Planner (Epic 1)
 
     func plannerTasks() async throws -> [APIModels.PlannerTask] {

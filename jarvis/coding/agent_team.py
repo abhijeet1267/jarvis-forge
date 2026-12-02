@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..logging_setup import get_logger
-from .worktrees import create_worktree
+from .worktrees import create_worktree, remove_worktree
 
 log = get_logger("coding.agent_team")
 
@@ -371,6 +371,7 @@ class AgentTeam:
         worker: Optional[Worker] = None,
         max_concurrent: int = 3,
         timeout: float = 180,
+        cleanup: bool = False,
     ) -> Dict[str, Any]:
         """Run every task in its own worktree, concurrent subject to dependencies.
 
@@ -512,6 +513,8 @@ class AgentTeam:
 
         ok = all(rec.state == COMPLETED for rec in records.values())
         result = _build_result(records, state_box["peak"], ok=ok, cancelled=False)
+        if cleanup:
+            result["cleanup"] = _cleanup_worktrees(project, worktrees, branches, result)
         self.last_result = result
         log.info("agent team finished", extra_fields={
             "tasks": len(records), "ok": ok, "peak_concurrent": state_box["peak"]})
@@ -527,6 +530,30 @@ def _build_result(records: Dict[str, _TaskRecord], peak: int, *,
         "overlaps": _overlaps(records),
         "cancelled": cancelled,
     }
+
+
+def _cleanup_worktrees(project: Any, worktrees: Dict[str, Optional[str]],
+                       branches: Dict[str, str], result: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove each task's worktree once its branch is merged into the project.
+
+    Safe by construction: ``remove_worktree`` refuses the main tree, keeps the
+    branch with ``git branch -d`` if it holds commits that are not merged, and
+    never force-deletes. So a task whose work was integrated is cleaned up, and
+    a task whose branch is unmerged is left exactly where it is, with the reason
+    reported. Only called when the caller opted in (the API/route path), so a
+    test or a debugging caller keeps its worktrees.
+    """
+    removed: List[str] = []
+    kept: Dict[str, str] = {}
+    for tid, path in worktrees.items():
+        if not path:
+            continue
+        try:
+            remove_worktree(project, path)
+            removed.append(tid)
+        except Exception as exc:  # noqa: BLE001 - a kept worktree is reported, not fatal
+            kept[tid] = f"{type(exc).__name__}: {exc}"
+    return {"removed": removed, "kept": kept}
 
 
 def _overlaps(records: Dict[str, _TaskRecord]) -> List[Dict[str, Any]]:

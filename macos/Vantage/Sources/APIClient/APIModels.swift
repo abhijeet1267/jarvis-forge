@@ -1695,6 +1695,45 @@ extension APIModels {
         let callable_tools: [String]?
     }
 
+    // MARK: - Interop connections (V38)
+
+    /// One stored connection, as the server returns it: never the secret.
+    struct InteropConnection: Codable, Identifiable {
+        let connection_id: String
+        let service: String
+        let endpoint: String
+        let scope: String?
+        let verified_identity: String?
+        let created_at: Double?
+        let last_verified_at: Double?
+        let revoked: Bool?
+
+        var id: String { connection_id }
+        var isRevoked: Bool { revoked == true }
+    }
+
+    struct InteropConnectionList: Codable {
+        let connections: [InteropConnection]
+    }
+
+    struct InteropConnectionRequest: Encodable {
+        let connection_id: String
+        let service: String
+        let endpoint: String
+        let secret: String
+        let scope: String
+    }
+
+    struct InteropAddReply: Codable {
+        let ok: Bool
+        let connection: InteropConnection?
+    }
+
+    struct InteropRevokeReply: Codable {
+        let ok: Bool
+        let revoked: String?
+    }
+
     struct GoogleConnectBegin: Codable {
         let url: String
         let state: String?

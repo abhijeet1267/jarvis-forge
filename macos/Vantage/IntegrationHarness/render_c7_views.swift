@@ -44,6 +44,7 @@ case "connections":      root = AnyView(ConnectionsView())
 case "settings":         root = AnyView(SettingsView())
 case "owner-acceptance": root = AnyView(OwnerAcceptanceCenterView())
 case "data-studio":      root = AnyView(DataStudioView())
+case "interop":          root = AnyView(InteropConnectionsView())
 default:
     FileHandle.standardError.write("unknown view \(which)\n".data(using: .utf8)!)
     exit(2)

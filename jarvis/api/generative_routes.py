@@ -66,22 +66,37 @@ class _BrainRegistry:
     def __init__(self, capacity: int = MAX_BRAINS) -> None:
         self._lock = threading.Lock()
         self._brains: "Dict[str, ProjectBrain]" = {}
+        #: The index-time freshness snapshot, keyed like ``_brains``. Taken when
+        #: the index is built, NOT when a question is asked: a snapshot taken at
+        #: ask time would always report "fresh" while the index still quotes
+        #: pre-edit bytes. Kept beside the brain so a cache eviction drops both.
+        self._snapshots: "Dict[str, Dict[str, Any]]" = {}
         self._capacity = max(1, capacity)
 
-    def put(self, index_id: str, brain: ProjectBrain) -> None:
+    def put(self, index_id: str, brain: ProjectBrain,
+            snapshot: Optional[Dict[str, Any]] = None) -> None:
         with self._lock:
             self._brains[index_id] = brain
+            if snapshot is not None:
+                self._snapshots[index_id] = snapshot
             while len(self._brains) > self._capacity:
                 # Dict preserves insertion order, so the first key is the oldest.
-                self._brains.pop(next(iter(self._brains)))
+                oldest = next(iter(self._brains))
+                self._brains.pop(oldest)
+                self._snapshots.pop(oldest, None)
 
     def get(self, index_id: str) -> Optional[ProjectBrain]:
         with self._lock:
             return self._brains.get(index_id)
 
+    def snapshot(self, index_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return self._snapshots.get(index_id)
+
     def clear(self) -> None:
         with self._lock:
             self._brains.clear()
+            self._snapshots.clear()
 
 
 #: The process-wide registry of live project brains.
@@ -131,7 +146,15 @@ def build_router(require_auth, get_core=None) -> APIRouter:
         index_id = _new_index_id()
 
         summary = brain.sources()
-        _BRAINS.put(index_id, brain)
+        # Snapshot the files' hashes NOW, while the index is what we just read.
+        # Asking later can only compare against this moment; taking it at ask
+        # time would report every stale quote as fresh.
+        try:
+            from ..core import brain_freshness
+            snap = brain_freshness.snapshot(brain)
+        except Exception:  # noqa: BLE001 - freshness is best-effort evidence
+            snap = None
+        _BRAINS.put(index_id, brain, snapshot=snap)
 
         return {
             "index_id": index_id,
@@ -164,7 +187,40 @@ def build_router(require_auth, get_core=None) -> APIRouter:
         if brain is None:
             raise HTTPException(status_code=404, detail=f"no index {index_id!r}")
 
-        return brain.ask(question, limit=ANSWER_LIMIT).as_dict()
+        retrieved = brain.ask(question, limit=ANSWER_LIMIT).as_dict()
+
+        # A grounded answer, with a model only if one is actually reachable. No
+        # model -> retrieval_only with the same real chunks, never a fabricated
+        # synthesis. This is the seam the three research modules were built for
+        # and had no caller of.
+        from ..core import brain_answer, brain_freshness
+        complete = None
+        try:
+            complete = await _research_complete(_core())
+        except Exception:  # noqa: BLE001 - no model is a normal state
+            complete = None
+        grounded = await brain_answer.answer(question, brain, complete=complete)
+
+        snap = _BRAINS.snapshot(index_id)
+        freshness: Dict[str, Any] = {"ok": True, "problems": []}
+        try:
+            ok, problems = brain_freshness.citations_are_fresh(
+                grounded, snap, str(getattr(brain, "_root", None) or ""))
+            freshness = {"ok": bool(ok), "problems": list(problems or [])}
+        except Exception as exc:  # noqa: BLE001 - freshness failure is reported, not fatal
+            freshness = {"ok": False, "problems": [f"freshness check failed: {exc}"]}
+
+        # Legacy fields first (the Swift decoder and old callers read them), then
+        # the grounded shape. ``matched`` keeps meaning "the index had a term".
+        return {
+            **retrieved,
+            "mode": grounded.get("mode", "retrieval_only"),
+            "answered": grounded.get("answered", retrieved.get("matched", False)),
+            "text": grounded.get("text", ""),
+            "citations": grounded.get("citations", []),
+            "note": grounded.get("note", retrieved.get("note", "")),
+            "freshness": freshness,
+        }
 
     # --------------------------------------------------------------- canvas
 
@@ -370,6 +426,31 @@ def _new_index_id() -> str:
     import uuid
 
     return f"brain-{uuid.uuid4().hex[:12]}"
+
+
+async def _research_complete(core: Any):
+    """A model helper for a grounded answer, or ``None`` when none is reachable.
+
+    Returning ``None`` is the honest state: ``brain_answer`` then answers from
+    the retrieved chunks only (``retrieval_only``). It never invents a synthesis
+    to fill the gap. A configured-but-unreachable provider also yields ``None``,
+    because the check here is "will a call actually work", answered by the
+    router's own routing.
+    """
+    try:
+        router = getattr(core, "router", None)
+        if router is None:
+            return None
+        choice = router.route("research")
+        if str(getattr(choice, "provider", "")) in ("rules", "refused"):
+            return None
+    except Exception:  # noqa: BLE001 - a routing failure means "no model"
+        return None
+
+    async def complete(system: str, user: str):
+        return await _complete_json(core, system, user, task_type="research")
+
+    return complete
 
 
 def _calculator_node_ids(document: Any) -> List[str]:

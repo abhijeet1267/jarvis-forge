@@ -179,11 +179,13 @@ def test_brain_absent_question_is_insufficient() -> None:
         assert body["citations"] == [], body
         assert body["note"].strip(), "an insufficient answer must explain itself"
 
-        # Document the shape gap: brain_answer's mode/answered are NOT on the live
-        # route (that module is wired to nothing). If that wiring ever lands, this
-        # assertion is what fails, prompting a deliberate update -- not a silent
-        # drift between the docstring and the response.
-        assert "mode" not in body and "answered" not in body, body
+        # Document the wired shape: brain_answer's mode/answered are now on the
+        # live route (the wiring landed), plus the grounded text and freshness.
+        # The pin moved from "assert absent" to "assert present and honest".
+        assert body.get("mode") == "insufficient", body
+        assert body.get("answered") is False, body
+        assert body.get("text") == "", body
+        assert "freshness" in body and isinstance(body["freshness"], dict), body
     finally:
         import shutil
 
