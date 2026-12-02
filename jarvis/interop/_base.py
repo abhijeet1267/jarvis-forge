@@ -439,13 +439,21 @@ class ServiceClient:
 
     def __init__(self, *, base_url: str = "", credential: str = "",
                  transport: Optional[Transport] = None,
-                 budget: Optional[float] = None) -> None:
+                 budget: Optional[float] = None,
+                 connection_id: str = "", credential_store: Any = None) -> None:
         # ``base_url`` empty is a legitimate, first-class state: the service is
         # not configured. No transport is opened and no DNS is attempted.
         self._base_url = (base_url or "").rstrip("/")
         # The credential is scoped and supplied by the caller. It is never a
         # shared or master token; this class simply forwards what it is given.
         self._credential = credential or ""
+        # Optional secure-store binding: when a ``connection_id`` and a
+        # ``credential_store`` are supplied, the secret is released lazily and
+        # ONLY for this client's own service + base_url, so a store entry bound
+        # to a different endpoint cannot be used to talk to this one (and vice
+        # versa). The secret is fetched at call time, never held in settings.
+        self._connection_id = connection_id or ""
+        self._credential_store = credential_store
         self._transport = transport or UrllibTransport()
         self._budget = budget_seconds(budget)
 
@@ -463,11 +471,28 @@ class ServiceClient:
     def _endpoint(self, capability: str) -> str:
         raise NotImplementedError
 
+    def _resolved_credential(self) -> str:
+        """The secret to send: the explicit one, or one released by the store.
+
+        A store release is bound to this client's service and base_url; if the
+        bound service/endpoint does not match, the store raises and no secret is
+        sent (the caller sees the error, never a silent unauthenticated call).
+        """
+        if self._credential:
+            return self._credential
+        if self._connection_id and self._credential_store is not None:
+            scoped = self._credential_store.use_credential(
+                self._connection_id, expected_service=self.service_name,
+                expected_endpoint=self._base_url)
+            return scoped.secret
+        return ""
+
     def _headers(self) -> Dict[str, str]:
         headers = {"Accept": "application/json", "Content-Type": "application/json",
                    "X-Interop-Contract": CONTRACT_VERSION}
-        if self._credential:
-            headers["Authorization"] = f"Bearer {self._credential}"
+        credential = self._resolved_credential()
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
         return headers
 
     def _scrub(self, text: str) -> str:
