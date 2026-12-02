@@ -112,7 +112,7 @@ printf "%s" "$TOKEN" > "$TMP/home/api_token"
 #    the loop records every verdict and fails the whole run if any view failed.
 VIEWS=(home ai-workspace conversations developer-studio mission-center approvals
        voice-operator anywhere create-studio research devices connections settings
-       owner-acceptance)
+       owner-acceptance data-studio)
 FAILED=0
 for view in "${VIEWS[@]}"; do
   OUT="$OUTDIR/$view.png"
