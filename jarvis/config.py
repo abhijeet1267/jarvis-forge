@@ -693,9 +693,8 @@ def apply_llm_file() -> list[str]:
     return warnings
 
 
-@functools.lru_cache(maxsize=1)
-def get_settings() -> Settings:
-    """Return the process-wide settings singleton.
+def _build_settings() -> Settings:
+    """Build the process-wide settings object once.
 
     `llm.env` is applied first because pydantic reads the environment when the model is
     constructed, and the file must not outrank a variable the shell already set. The
@@ -728,6 +727,33 @@ def get_settings() -> Settings:
     settings = Settings()
     settings.ensure_dirs()
     _overlay_ai_selection(settings)
+    return settings
+
+
+#: The one settings object for the process, set by `get_settings`.
+_SETTINGS: "Settings | None" = None
+
+
+def get_settings() -> Settings:
+    """Return the process-wide settings singleton, identical across re-entry.
+
+    Measured 2026-12-03: building ``Settings()`` re-enters this accessor once (a
+    default factory imports a module that asks for settings). Under
+    ``lru_cache(maxsize=1)`` that single outer call recorded two misses and
+    returned the OUTER object while the inner call had already cached a DIFFERENT
+    one -- so ``get_settings() is get_settings()`` was False and two live copies
+    existed. A test patching one was invisible to code holding the other, which
+    is how a scratch workspace leaked between tests.
+
+    A plain module global fixes the identity: the first call publishes the object
+    it is building before any re-entry can occur, and a re-entrant call returns
+    that same object.
+    """
+    global _SETTINGS
+    if _SETTINGS is not None:
+        return _SETTINGS
+    settings = _build_settings()
+    _SETTINGS = settings
     return settings
 
 

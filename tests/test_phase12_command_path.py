@@ -29,6 +29,16 @@ def workspace(tmp_path, monkeypatch) -> Path:
     from jarvis.config import get_settings
 
     monkeypatch.setattr(get_settings(), "file_workspace", str(box))
+    # Close any project another test module left open: an open project outranks
+    # the global file workspace in the planner, so a stale one would make these
+    # tests resolve somewhere other than the box they just set.
+    try:
+        from jarvis.coding.workspace import get_workspace_registry
+        reg = get_workspace_registry()
+        for ws in reg.all():
+            reg.close(ws.workspace_id)
+    except Exception:  # noqa: BLE001
+        pass
     return box
 
 

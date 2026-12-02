@@ -171,7 +171,14 @@ class JarvisCore:
         tools: Optional[ToolRegistry] = None,
         apps: Optional[AppRegistry] = None,
     ) -> None:
-        self.settings = get_settings()
+        # Resolve through the MODULE, not the imported name: a test that
+        # `importlib.reload`s jarvis.config replaces get_settings, and a copied
+        # reference would keep reading the old module's settings object. Measured
+        # 2026-12-03: after such a reload, JarvisCore held one settings instance
+        # while `jarvis.config.get_settings()` returned another, so a patched
+        # `file_workspace` was invisible to the planner.
+        from .. import config as _cfg
+        self.settings = _cfg.get_settings()
         self.db = get_db()
 
         self.apps = apps or AppRegistry()

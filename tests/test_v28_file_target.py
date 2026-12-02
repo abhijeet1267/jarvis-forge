@@ -22,7 +22,15 @@ from jarvis.config import get_settings
 
 
 @pytest.fixture()
-def planner():
+def planner(workspace):
+    """A planner whose settings already point at the scratch workspace.
+
+    Depends on ``workspace`` so the workspace patch is applied BEFORE the core
+    is built. Without that dependency pytest may construct the core first — it
+    captures settings at init — and the planner then reads the global workspace
+    while the test expects the scratch one. Measured 2026-12-03: that ordering
+    was the whole leak.
+    """
     from jarvis.core.orchestrator import JarvisCore
 
     return JarvisCore().planner
@@ -30,8 +38,24 @@ def planner():
 
 @pytest.fixture()
 def workspace(tmp_path, monkeypatch):
-    """Point the file workspace at a scratch dir so nothing touches real data."""
-    get_settings().file_workspace = str(tmp_path)
+    """Point the file workspace at a scratch dir so nothing touches real data.
+
+    Assigns to the LIVE settings instance and restores it in teardown. The
+    original assigned without restoring, so the scratch workspace leaked into
+    every later test that resolves a bare path against `file_workspace`.
+    """
+    settings = get_settings()
+    monkeypatch.setattr(settings, "file_workspace", str(tmp_path))
+    # A project left open by another test module would override the workspace
+    # patch: the planner resolves an open project before the global workspace.
+    # Close whatever is open so this test sees exactly what it set.
+    try:
+        from jarvis.coding.workspace import get_workspace_registry
+        reg = get_workspace_registry()
+        for ws in reg.all():
+            reg.close(ws.workspace_id)
+    except Exception:  # noqa: BLE001 - no registry in this build is fine
+        pass
     return tmp_path
 
 

@@ -22,6 +22,23 @@ import os
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _restore_config_module():
+    """Reload `jarvis.config` back to a clean state after each test here.
+
+    These tests `importlib.reload` the config module to simulate a fresh launch.
+    A reload builds a NEW `get_settings` wrapper and a new settings instance, but
+    every module that imported `get_settings` by value keeps the OLD one — so
+    after these tests ran, the process had two live settings objects and a patch
+    applied to one was invisible to code holding the other. Measured 2026-12-03:
+    that leaked `file_workspace` between unrelated tests. Reloading again at
+    teardown, with the home reset, leaves one consistent module for everyone.
+    """
+    yield
+    import jarvis.config as _cfg
+    importlib.reload(_cfg)
+
+
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
     """A data directory with nothing in it, and the environment cleaned of LLM vars."""

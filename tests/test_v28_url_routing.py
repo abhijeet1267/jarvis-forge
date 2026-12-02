@@ -24,7 +24,10 @@ def planner(tmp_path, monkeypatch):
     from jarvis.config import get_settings
     from jarvis.core.orchestrator import JarvisCore
 
-    get_settings().file_workspace = str(tmp_path)
+    # Point the shared settings at a scratch workspace and let monkeypatch
+    # restore it. The original assigned without restoring, leaking the workspace
+    # into every later test that resolves a bare path against `file_workspace`.
+    monkeypatch.setattr(get_settings(), "file_workspace", str(tmp_path))
     return JarvisCore().planner
 
 
