@@ -113,12 +113,61 @@ the weak link, so the mission is not claimed as a full end-to-end success.
 
 ## Release decision
 
-**V33: GO** — candidate `3442a30` is built from a clean tree, the manifest
-contract passes, the packaged app is verified, and the critical token-exposure
-defect is fixed and regression-tested. Installation is the owner's separate act.
+**V33: GO** — candidate `96af92d` / `7e0de30f…` superseded by
+`96af92d` / `f198bb7f3665ee1d04659b60e923aaa21b8a3e734a2fc67cae13fbc0dc94b251`,
+built from a clean tree with the manifest contract passing, the packaged app
+verified at that revision, and the critical token-exposure defect fixed and
+regression-tested. Installation is the owner's separate act.
 
-**V38: CONDITIONAL GO** — the security architecture and interop clients are
-complete and the credentials route is live; the native config screen and live
-authenticated inference remain (the latter needs owner credentials).
+## Second pass — remaining V34–V38 gaps closed
+
+A checkpoint restore on 2026-12-03 confirmed five gaps were still live and closed
+them (all committed, all tested):
+
+- **V38 native Interop screen** (`InteropConnectionsView`): stores a
+  service-bound credential via `/interop/connections`. Service is a closed
+  picker; a stored record reads "Stored — not verified" because a reachability
+  probe says nothing about the secret; revoked records are shown separately.
+  Registered in the System sidebar group; renders headlessly (31 distinct
+  colours) against a real backend.
+- **V37 grounded research**: `/brain/ask` now answers from the index with a
+  freshness snapshot taken at **index time** — the trap is a snapshot at ask
+  time, which always reports a stale quote fresh; a test proves the fix and fails
+  if the snapshot moves. Returns `mode`/`text`/`citations`/`freshness` alongside
+  the legacy fields; `retrieval_only` when no model, never a fabricated answer.
+- **Data Studio HTTP tests** (7): import a CSV, exact statistics, filter/group,
+  404/422 paths, a real `.xlsx` export, and the auth gate. There were none.
+- **V36 selected-text capture**: a Services-menu provider (NSServices in both
+  Info.plists) hands the current selection to `/context/transform` and shows the
+  result. Verified by `services_capture_check` against a real model (a real
+  summary came back; an empty selection was refused).
+- **Worktree cleanup**: `AgentTeam` gained an opt-in `cleanup` that removes a
+  task's worktree once its branch is merged; unmerged branches are kept.
+- **Settings-singleton isolation fix**: `get_settings()` re-entered itself while
+  building `Settings()`, and under `lru_cache` that produced two live objects;
+  `JarvisCore` also imported it by value. Fixed by publishing the object in a
+  module global and resolving through the module. That surfaced the real
+  test-isolation leak — the process-global workspace registry outranked the
+  patched `file_workspace` — fixed by closing the registry in the path fixtures.
+  The `-k path` selection went from 4 failures to 0.
+
+**Candidate rebuilt** to `96af92d` / `f198bb7f…b251` because the isolation fix is
+shipped Swift code; the packaged binary was verified to answer at that revision
+and serve `/interop/connections`. 23 release-contract tests pass; targeted
+regression over every touched area: 1342 passed / 0 failed.
+
+**Release decision (updated):** V33 **GO** on `96af92d` / `f198bb7f…b251`. V38
+**CONDITIONAL GO** — the native configuration screen and the credential routes
+are now live; live authenticated AI Studio/ActionMesh inference still needs the
+owner's scoped credentials.
+
+## Still remaining (honest)
+
+- **Live AI Studio / ActionMesh inference** and **ActionMesh policy
+  enforcement** — need owner-scoped credentials and a running ActionMesh.
+- **Push-to-talk** is a toggle, not press-and-hold.
+- **The 9B local model's code quality** does not satisfy the acceptance mission;
+  the harness refuses bad output correctly, so V34's autonomous path is proven
+  but not yet reliable end to end on this machine's models.
 
 Production `8e8108a` untouched. Nothing installed or pushed.
