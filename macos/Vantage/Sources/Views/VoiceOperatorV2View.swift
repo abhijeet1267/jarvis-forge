@@ -76,6 +76,8 @@ struct VoiceOperatorV2View: View {
     /// this view asks to stop and cleared when the transcript (or a failure)
     /// arrives; it is the fact behind `.transcribing`.
     @State private var awaitingFinalTranscript = false
+    /// True while a press-and-hold recording is active, so release stops it.
+    @State private var heldToTalk = false
     /// One hands-free submission per recording, so a repeated final callback
     /// cannot run the same sentence twice.
     @State private var handsFreeSubmitted = false
@@ -471,7 +473,7 @@ struct VoiceOperatorV2View: View {
                 }
 
             HStack(spacing: 10) {
-                micButton
+                micButtonWithHold
                 handsFreeToggle
                 speakToggle
                 if voice.isSpeaking {
@@ -543,7 +545,38 @@ struct VoiceOperatorV2View: View {
         // A parked approval does not block dictation: the person may want to
         // say "no, do this instead" without pressing Deny.
         .disabled(operatorState.isBusy && !voice.isRecording)
-        .help(voice.isRecording ? "Stop listening" : "Start listening")
+        .help(voice.isRecording
+              ? "Stop listening"
+              : "Click to start/stop, or press and hold to talk")
+    }
+
+    /// Push-to-talk: press-and-hold on the microphone records while held and
+    /// stops on release, without changing the click-to-toggle behaviour the
+    /// button already has. A quick click still toggles; a press longer than the
+    /// threshold is treated as hold-to-talk and its release stops the mic.
+    private var micButtonWithHold: some View {
+        micButton
+            .onLongPressGesture(minimumDuration: 0.15, maximumDistance: 40,
+                                pressing: { pressing in
+                if pressing {
+                    guard !voice.isRecording, !operatorState.isBusy else { return }
+                    Task { await beginHold() }
+                } else {
+                    if heldToTalk { stopListening(); heldToTalk = false }
+                }
+            }, perform: {})
+    }
+
+    private func beginHold() async {
+        guard await voice.requestPermissions() else { return }
+        guard !voice.isRecording else { return }
+        heldToTalk = true
+        draftTranscript = ""
+        handsFreeSubmitted = false
+        voice.startRecording()
+        transcribeGuard?.cancel()
+        transcribeGuard = nil
+        awaitingFinalTranscript = false
     }
 
     /// Hands-free is a visible choice next to the microphone, not a hidden
