@@ -162,9 +162,9 @@ class Transport:
         raise NotImplementedError
 
 class UrllibTransport(Transport):
-    """The real transport. Redirects are disabled: an interop endpoint is local,
+    """The real transport. Redirects are refused: an interop endpoint is local,
     and following a redirect is how a loopback call is turned into a call
-    somewhere else."""
+    somewhere else — carrying the Authorization header with it."""
 
     def exchange(self, *, method: str, url: str, headers: Mapping[str, str],
                  body: Optional[bytes], budget: float) -> TransportResult:
@@ -179,11 +179,22 @@ class UrllibTransport(Transport):
         # jarvis.net.http_read enforces (see tests/test_phase34...). On expiry
         # the request was (probably) sent but never answered: ambiguous, never a
         # silent success.
+        #
+        # The sentence-level budget is captured HERE, in the calling thread:
+        # CPython does not copy contextvars into a new thread, so reading
+        # ``remaining_budget()`` inside ``run_it`` would always see ``inf`` and
+        # the caller's whole-request deadline would never cap this exchange
+        # (measured C7-R08, 2026-12-02). Passing the resolved value down keeps
+        # the "whichever is smaller wins" rule true.
+        from ..net import remaining_budget
+
+        socket_timeout = min(float(budget), remaining_budget())
         box: dict = {}
 
         def run_it() -> None:
             try:
-                box["result"] = self._exchange_blocking(request, budget, started)
+                box["result"] = self._exchange_blocking(request, socket_timeout,
+                                                        started)
             except BaseException as exc:  # noqa: BLE001 - surfaced below
                 box["error"] = exc
 
@@ -198,18 +209,32 @@ class UrllibTransport(Transport):
             raise box["error"]
         return box["result"]  # type: ignore[return-value]
 
-    def _exchange_blocking(self, request: urllib.request.Request, budget: float,
-                           started: float) -> TransportResult:
-        # The per-request cap is this exchange's budget, but a sentence-level
-        # network budget (jarvis.net.remaining_budget) is the ceiling: whichever
-        # is smaller wins, so this read cannot outrun the caller's whole-request
-        # deadline. This is the same "one sentence, one deadline" rule the
-        # phase-34 ratchet enforces (see remaining_budget below).
-        from ..net import remaining_budget
+    @staticmethod
+    def _no_redirect_opener() -> urllib.request.OpenerDirector:
+        """An opener that refuses to follow redirects.
 
-        socket_timeout = min(float(budget), remaining_budget())
+        A loopback service answering ``302 -> http://elsewhere`` must not turn
+        this call into a fetch of a remote target, and must not carry the
+        ``Authorization`` header to it. The 3xx surfaces as ``HTTPError``. This
+        mirrors the openers already installed in ``service_discovery`` and
+        ``api/interop_routes``; the transport previously used bare ``urlopen``
+        and DID follow a 302 (measured C7-R07, 2026-12-02).
+        """
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        return urllib.request.build_opener(_NoRedirect())
+
+    def _exchange_blocking(self, request: urllib.request.Request,
+                           socket_timeout: float,
+                           started: float) -> TransportResult:
+        # The socket cap is the min of this exchange's budget and the caller's
+        # remaining sentence budget, resolved by ``exchange`` before the thread
+        # was started (a contextvar does not cross into a thread).
+        opener = self._no_redirect_opener()
         try:
-            with urllib.request.urlopen(request, timeout=socket_timeout) as response:
+            with opener.open(request, timeout=socket_timeout) as response:
                 raw = response.read(MAX_BODY_BYTES + 1)
                 duration = int((time.monotonic() - started) * 1000)
                 if len(raw) > MAX_BODY_BYTES:
