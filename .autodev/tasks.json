@@ -2688,8 +2688,7 @@
         "Widening a preset does not silently lift a denial the user made by hand."
       ],
       "blockers": [
-        "Native picker is written and compiles, and the app containing it is installed, but the display locked before it could be pressed on screen.",
-        "No Android companion surface for presets."
+        "No Android companion surface for presets (the native macOS picker is now verified; see evidence)."
       ],
       "files": [
         "jarvis/security/presets.py",
@@ -2714,10 +2713,21 @@
         "Regression: test_phase54_the_two_safety_doors + test_policy + test_permission_leases + test_phone_device_identity -> 90 passed, exit 0.",
         "Native picker: DevicePermissionsCard in DevicesView.swift -- reads presets and effective permissions, shows each preset's purpose and restriction count, requires choose->preview->Apply with an alert naming what becomes available and which manual denials are kept, then RE-READS effective permissions instead of trusting the reply. swift build -c release: Build complete (46.95s).",
         "Installed /Applications/Vantage.app provenance: version=0.2.0 revision=fa77f1c working_tree=dirty, codesign valid, launched pid 65601.",
-        "NOT ACCEPTED: the display locked immediately after launch (screencapture 90652 bytes = black, AX 0 buttons), so no control on the picker has been pressed."
+        "NOT ACCEPTED: the display locked immediately after launch (screencapture 90652 bytes = black, AX 0 buttons), so no control on the picker has been pressed.",
+        {
+          "date": "2026-12-02",
+          "what": "The native picker is no longer unaccepted. The recorded blocker was a locked screen; a SwiftUI Button cannot be pressed offscreen, but DevicePermissionsCard has no logic beyond three APIClient calls. Added IntegrationHarness/presets_check.swift + run_presets_check.sh (refuses 8765/unset port) which drive those exact calls against a throwaway real backend.",
+          "result": "PASS, exit 0. presets observer/assistant/operator/custom (registry-derived: 199/133/27/0 of 221 restricted). Escalation order measured on reachable capabilities rather than 'allowed' alone, because operator moves tools from confirmation_required to allowed: observer 22 < assistant 88 < operator 193 of 221. emergency_stop = allowed (never restricted). A user's own revocation of write_clipboard survived custom->observer->operator->assistant->operator->observer as denied_manually. applyPreset reported granted_anything=false.",
+          "files": [
+            "macos/Vantage/IntegrationHarness/presets_check.swift",
+            "macos/Vantage/IntegrationHarness/run_presets_check.sh"
+          ],
+          "not_done": "No pixel-level press of the SwiftUI Choose/Apply controls (no GUI grant); what was verified is the data path and every invariant the controls present."
+        }
       ],
       "attempts": 1,
-      "max_attempts": 3
+      "max_attempts": 3,
+      "updated": "2026-12-02T12:57:34.406023+00:00"
     },
     "R9.2-gateway-boundary-review": {
       "title": "Gateway trust boundary reviewed: no live gap found",

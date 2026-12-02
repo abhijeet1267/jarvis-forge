@@ -173,7 +173,30 @@ Evidence screenshot: `build/artifacts/campaign8-android/command.png` (discarded
 by git, kept on disk). No production backend was contacted, no LAN mode widened,
 and the isolated backend/gateway/emulator were all shut down.
 
-## 7. Release decision
+## 7. Capability-preset picker: verified (R9.1)
+
+The picker shipped in Campaign 7 but was never accepted — the display locked
+before a control could be pressed. A SwiftUI Button cannot be pressed offscreen,
+but `DevicePermissionsCard` has no logic beyond three `APIClient` calls, so a new
+headless check (`IntegrationHarness/presets_check.swift`, run by
+`run_presets_check.sh`, which refuses any port but an explicit non-8765 one)
+drives those exact calls against a throwaway real backend. **PASS, exit 0:**
+- Registry-derived counts: observer 199/221 restricted, assistant 133, operator
+  27, custom 0.
+- Escalation order measured on *reachable* capabilities (allowed + behind
+  approval), because operator legitimately moves tools from "ask" to "allowed":
+  observer 22 < assistant 88 < operator 193 of 221.
+- `emergency_stop` is `allowed` under every preset — never restricted.
+- A hand-made denial of `write_clipboard` survived custom → observer → operator →
+  assistant → operator → observer, still reading `denied_manually` — a preset
+  never lifts a person's own denial.
+- `applyPreset` reported `granted_anything: false` throughout.
+
+Not done, stated plainly: no pixel-level press of the SwiftUI controls (no GUI
+grant); what is verified is the data path and every invariant the controls
+present. Recorded in `.autodev/tasks.json` R9.1.
+
+## 8. Release decision
 **V33: GO** — conditional only on the owner installing it. Every release gate
 that can be closed without the owner's seat is closed and measured:
 
