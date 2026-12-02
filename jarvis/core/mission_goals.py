@@ -293,8 +293,14 @@ async def interpret(complete_json, text: str, timeout: float = 25.0):
     """
     if complete_json is None:
         return None, "no model configured"
-    raw = await complete_json(_GOAL_SYSTEM, text, task_type="planning",
-                              timeout=timeout)
+    try:
+        raw = await complete_json(_GOAL_SYSTEM, text, task_type="planning",
+                                  timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - a provider timeout is an answer about transport
+        # A transport timeout/error must be reported as "the model could not
+        # answer", never propagated as a 500 from the request path. This mirrors
+        # `_advise_from_model`'s own except on the conversation call.
+        return None, f"the model could not be reached ({type(exc).__name__})"
     if raw is None:
         return None, "the model did not answer"
     goal = _clean_goal(raw)
@@ -302,11 +308,14 @@ async def interpret(complete_json, text: str, timeout: float = 25.0):
         # One bounded correction: say what was wrong, once. A model that
         # returns the same shape twice is not going to converge, and retrying
         # harder is how a planner becomes a source of surprise.
-        retry = await complete_json(
-            _GOAL_SYSTEM,
-            f"{text}\n\nYour previous answer was not a valid goal object. "
-            "Reply with JSON only, using exactly the declared fields.",
-            task_type="planning", timeout=timeout)
+        try:
+            retry = await complete_json(
+                _GOAL_SYSTEM,
+                f"{text}\n\nYour previous answer was not a valid goal object. "
+                "Reply with JSON only, using exactly the declared fields.",
+                task_type="planning", timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            return None, f"the model could not be reached ({type(exc).__name__})"
         goal = _clean_goal(retry) if retry is not None else None
         if goal is None:
             return None, "the model did not produce a goal this build supports"

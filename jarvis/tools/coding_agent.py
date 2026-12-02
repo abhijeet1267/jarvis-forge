@@ -399,19 +399,26 @@ async def run_coding_agent(ctx: ToolContext, prompt: str = "", path: str = "",
     # better than failing a request that used to work.
     isolated = ""
     from ..coding import worktrees as _wt
+    #: Whether this root is a git repo we can cut a worktree from. The first
+    #: probe sets it; a non-repo must skip worktree creation *entirely*, not fall
+    #: through to ``create_worktree`` (which is what used to happen: ``isolated``
+    #: started "" and "" also meant "not yet tried", so a scratch folder failed
+    #: the run with a WorktreeError instead of running in place).
+    is_repo = False
     try:
         # Does this look like a git repo at all? A non-git directory is left
         # alone: there is nothing to isolate, and refusing would break runs
         # against scratch folders that used to work.
         _wt._repo_root(root)  # noqa: SLF001 - the only way to ask "is this a repo"
+        is_repo = True
     except Exception:
-        isolated = ""          # not a repo: run in place, as before
-    if isolated == "" and _already_a_worktree(root):
+        is_repo = False        # not a repo: run in place, as before
+    if is_repo and isolated == "" and _already_a_worktree(root):
         # The caller pointed at an isolated worktree already. Nesting another
         # one inside it would be pointless and would confuse the branch the
         # person is working on, so it runs where it was told to.
         isolated = "caller-supplied worktree"
-    if isolated == "":
+    if is_repo and isolated == "":
         try:
             worked = _wt.create_worktree(root, commit="HEAD")
             root = Path(worked.path)

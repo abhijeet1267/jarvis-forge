@@ -39,6 +39,16 @@ class _Router:
         self.asked.append({"system": system, "user": user, "task_type": task_type})
         return self.answer
 
+    async def complete_json(self, system, user, *, task_type="planning",
+                            complexity="normal", timeout=None, history=None):
+        """Mirror the real router's JSON entry point (the orchestrator calls it)."""
+        self.asked.append({"system": system, "user": user, "task_type": task_type})
+        import json
+        try:
+            return json.loads(self.answer)
+        except (TypeError, ValueError):
+            return None
+
 
 @pytest.fixture()
 def armed(core, monkeypatch):
@@ -161,6 +171,9 @@ def test_a_model_that_does_not_answer_says_so(core, monkeypatch):
         async def complete(self, *a, **k):
             return None
 
+        async def complete_json(self, *a, **k):
+            return None
+
     monkeypatch.setattr(core, "settings", settings)
     monkeypatch.setattr(core, "router", _Down())
 
@@ -187,6 +200,9 @@ def test_a_model_that_times_out_is_reported_not_swallowed(core, monkeypatch):
 
     class _Timeout:
         async def complete(self, *a, **k):
+            raise TimeoutError("model did not answer within the 30s budget")
+
+        async def complete_json(self, *a, **k):
             raise TimeoutError("model did not answer within the 30s budget")
 
     monkeypatch.setattr(core, "settings", settings)
@@ -223,6 +239,13 @@ class _HistoryRouter:
                        json_mode=False, timeout=None, history=None):
         self.histories.append({"user": user, "history": list(history or [])})
         return self.answer
+
+    async def complete_json(self, system, user, *, task_type="planning",
+                            complexity="normal", timeout=None, history=None):
+        # This stub drives the *conversation* path; a goal/planning JSON call is
+        # a different entry point and must not append to `histories` (the tests
+        # count those as exactly the conversation turns).
+        return None
 
 
 def test_follow_up_sees_prior_turns_not_its_own(core, monkeypatch):
