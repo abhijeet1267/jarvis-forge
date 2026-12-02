@@ -1058,6 +1058,12 @@ app.include_router(_build_interop_router(require_auth))
 from .acceptance_routes import build_router as _build_acceptance_router  # noqa: E402
 app.include_router(_build_acceptance_router(require_auth))
 
+# Data Studio: the HTTP door for jarvis/data/importers.py, jarvis/data/analysis.py
+# and the jarvis/design/sheets.py writer. The pipeline was real and had zero routes
+# (measured 2026-12-02), so the native Data Studio screen had nothing to call.
+from .data_studio_routes import build_router as _build_data_studio_router  # noqa: E402
+app.include_router(_build_data_studio_router(require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 

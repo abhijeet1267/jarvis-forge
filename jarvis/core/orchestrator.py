@@ -467,6 +467,44 @@ class JarvisCore:
         )
 
     @staticmethod
+    def _protocol_kind(answer: Any) -> Optional[str]:
+        """The planner-protocol ``kind`` of a model answer, or ``None``.
+
+        The orchestrator asks the router two different questions: a chat prompt
+        (``complete``) whose answer is prose for the person, and a planning
+        prompt (``complete_json``) whose answer is one of ``action`` /
+        ``answer`` / ``clarify``. A model -- or a stub in a test -- answering
+        the chat prompt with the planning shape is not giving an answer, and
+        showing the object verbatim leaks protocol JSON into the reply.
+        Measured 2026-12-02: a proposal arrived on the conversational call and
+        ``{"kind": "action", "tool": ..., "params": {...}}`` became the reply.
+
+        Only an answer that *is* the protocol is withheld: the whole answer
+        (barring a Markdown fence, which a model adds habitually) must parse as
+        a JSON object carrying one of the three declared kinds. Prose that
+        happens to contain a tool name or quotes a JSON example is left alone --
+        `ModelPlanner._parse` is deliberately lenient and would otherwise treat
+        a quoted example as the answer.
+        """
+        if not isinstance(answer, str):
+            return None
+        text = answer.strip()
+        if text.startswith("```"):
+            # Drop a fenced block's markers; the body between them is the answer.
+            text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+            text = re.sub(r"\s*```$", "", text).strip()
+        if not text.startswith("{"):
+            return None
+        try:
+            payload = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        kind = str(payload.get("kind") or "").strip().lower()
+        return kind if kind in ("action", "answer", "clarify") else None
+
+    @staticmethod
     def _preserve_markdown(answer: str) -> str:
         """Keep a model's answer as Markdown instead of flattening it.
 
@@ -1003,6 +1041,24 @@ class JarvisCore:
         # particular indentation inside a line is never rewritten, because that is
         # the code a person may copy.
         text = self._preserve_markdown(str(answer))
+        # A well-formed planner-protocol object is never conversation. The
+        # conversational call and the proposal call share one router, and a
+        # model (or a stub standing in for it) may answer a chat prompt with
+        # `{"kind": "action", ...}`. Rendering that verbatim put protocol JSON
+        # on screen -- measured here as a proposal's params being shown as the
+        # assistant's whole reply. A prose answer that merely *mentions* a tool
+        # is still an answer; only an object carrying the protocol's own `kind`
+        # is withheld.
+        protocol = self._protocol_kind(answer)
+        if protocol is not None:
+            note["stage"] = "model_protocol"
+            note["protocol_kind"] = protocol
+            if conversational:
+                return (f"{rules_reply}\n\n(The model answered with a plan instead of "
+                        "an answer, so I did not show it as one.)", note)
+            return (f"{rules_reply}\n\nI also asked the model you configured ({label}), "
+                    "and it replied with a plan rather than an answer, so I have not "
+                    "shown that as one.", note)
         suggested = next((name for name in sorted(self.tools.names())
                           if re.search(rf"\b{re.escape(name)}\b", text)), "")
         note["stage"] = "model"
@@ -1832,7 +1888,13 @@ class JarvisCore:
                 # question is a question, and asking the model to plan an
                 # action for it would double the latency of every "hello" to
                 # catch a case the rules already classified.
-                if model_note.get("stage") == "model" and plan.reply_kind == "not_understood":
+                #
+                # A model that answered the chat prompt with the planning
+                # protocol ("model_protocol") did answer -- with a plan -- so
+                # the proposal is still asked for: withholding the object from
+                # the reply must not also drop the proposal that was in it.
+                if model_note.get("stage") in ("model", "model_protocol") \
+                        and plan.reply_kind == "not_understood":
                     proposal = await self._propose_action(request)
                     if proposal is not None and proposal.actions:
                         response.reply = ""

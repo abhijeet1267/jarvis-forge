@@ -280,6 +280,14 @@ def _fresh_ai_selection():
             _rh.reset_route_health()
         except Exception:
             pass
+        # Reset the measured model-capability registry. `_choose_model` consumes its
+        # structured-output evidence, so one test that made a (real or fake) clean
+        # edit would otherwise decide which model a later test's discovery picks.
+        try:
+            from jarvis.interop.capability_registry import DEFAULT_REGISTRY
+            DEFAULT_REGISTRY.reset()
+        except Exception:
+            pass
         # Reset what retrieval can see. `MemoryStore()` reads the process-wide
         # database, and `jarvis.memory.context.retrieve` searches *all* of it --
         # both the stored memories and the transcript excerpts it charges against

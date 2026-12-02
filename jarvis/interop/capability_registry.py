@@ -107,6 +107,18 @@ class ModelEvidence:
     last_failure_ts: Optional[float] = None
     #: Per-task success timestamps, e.g. ``{"coding": 1000.0}``.
     successes_by_task: Dict[str, float] = field(default_factory=dict)
+    #: Per-task timestamps of the most recent *structured* (file-block / JSON)
+    #: request that succeeded or failed to parse. Tracked separately from the
+    #: transport evidence above: a model that answers with the wrong delimiter
+    #: did successfully *infer* -- it produced output the contract refuses --
+    #: and that is a different signal from "the route is down".
+    structured_failures_by_task: Dict[str, float] = field(default_factory=dict)
+    #: Per-task timestamp of the most recent *parse success* -- kept apart from
+    #: the transport successes above so a later plain answer cannot silently
+    #: clear a structured failure it says nothing about.
+    structured_successes_by_task: Dict[str, float] = field(default_factory=dict)
+    structured_failure_count: int = 0
+    structured_failure_reason: str = ""
     #: Set when the caller decided this model must not be picked at all.
     unusable: bool = False
     unusable_reason: str = ""
@@ -175,13 +187,33 @@ class CapabilityRegistry:
                latency_ms: Optional[float] = None,
                failure_reason: str = "",
                now: Optional[float] = None) -> ModelEvidence:
-        """Record one observation. A success clears the failure cooldown."""
+        """Record one observation. A success clears the failure cooldown.
+
+        ``inference_ok`` is *transport* evidence (did the model answer at all);
+        ``structured_ok`` is *contract* evidence (did the answer parse into the
+        shape the task required). They are deliberately separate: campaign 7
+        (2026-11-30) showed mist-8b inferring correctly and then closing a file
+        block with ``--- END FILE ---``, which the strict parser refused -- the
+        route was healthy, the output contract was not.
+        """
         ts = time.time() if now is None else float(now)
         ev = self._ensure(model_id)
         if loadable is not None:
             ev.loadable = bool(loadable)
         if structured_ok is not None:
             ev.structured_ok = bool(structured_ok)
+            if structured_ok:
+                # A parse success is also a task success for selection purposes:
+                # the model showed it can emit the contract for this task. It
+                # clears only the *structured* failure record; the transport
+                # evidence below stays the record of whether the route answers.
+                ev.structured_successes_by_task[task] = ts
+                ev.successes_by_task[task] = ts
+            else:
+                ev.structured_failures_by_task[task] = ts
+                ev.structured_failure_count += 1
+                if failure_reason:
+                    ev.structured_failure_reason = failure_reason
         if inference_ok is not None:
             ev.inference_ok = bool(inference_ok)
             if inference_ok:
@@ -239,6 +271,31 @@ class CapabilityRegistry:
         ev = self._evidence.get(model_id)
         return ev.successes_by_task.get(task) if ev else None
 
+    def recent_structured_failure_for_task(self, model_id: str, task: str, *,
+                                           now: Optional[float] = None) -> bool:
+        """True when this model's latest structured answer for ``task`` failed.
+
+        The failure only counts while it is more recent than a success for the
+        same task and inside the cooldown window: one malformed answer 300
+        seconds ago should not outvote a clean run since, and evidence older
+        than the cooldown is stale by the same rule the transport cooldown uses.
+        """
+        ev = self._evidence.get(model_id)
+        if ev is None:
+            return False
+        failed = ev.structured_failures_by_task.get(task)
+        if failed is None:
+            return False
+        succeeded = ev.structured_successes_by_task.get(task)
+        if succeeded is not None and succeeded >= failed:
+            return False
+        cur = time.time() if now is None else float(now)
+        return (cur - failed) < self.cooldown_seconds
+
+    def reset(self) -> None:
+        """Forget every observation. Used by tests to isolate the shared registry."""
+        self._evidence.clear()
+
 
 #: A process-wide default registry so callers need not thread one through.
 DEFAULT_REGISTRY = CapabilityRegistry()
@@ -275,7 +332,11 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
 
     1. an explicit ``requested`` id is honoured verbatim;
     2. among *usable* (not unusable, not cooling down) models, one with recent
-       successful inference evidence for ``task`` wins — most recent first;
+       successful inference evidence for ``task`` wins — most recent first — and
+       a model whose latest *structured* answer for the task failed to parse is
+       demoted below every candidate without that failure (measured: mist-8b
+       answers, then closes blocks with the wrong delimiter; preference must
+       follow the contract, not the transport);
     3. otherwise the size-aware heuristic (smaller for coding/struct);
     4. if every model is cooling down, the best heuristic candidate is still
        returned but ``degraded`` and ``in_cooldown`` are set (so the caller can
@@ -315,7 +376,12 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
 
     # 2. Recent success for this task beats a blind size hint — but only among
     #    usable models, so we never pick a cooling/unusable one for this reason.
-    evidenced = [m for m in usable if reg.recent_success_for_task(m, task, now=cur)]
+    #    A model whose latest structured answer for this task failed to parse is
+    #    demoted below candidates without that failure: it can still answer, it
+    #    just has not shown it can answer in the required shape.
+    clean = [m for m in usable
+             if not reg.recent_structured_failure_for_task(m, task, now=cur)]
+    evidenced = [m for m in clean if reg.recent_success_for_task(m, task, now=cur)]
     if evidenced:
         def evidence_key(mid: str) -> tuple:
             recent = reg.success_ts_for_task(mid, task) or 0.0
@@ -330,13 +396,21 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
         chosen = min(evidenced, key=evidence_key)
         return ModelChoice(chosen, reason=f"recent successful {task} inference")
 
-    # 3. Heuristic among usable models.
-    if usable:
-        chosen = min(usable, key=size_key)
+    # 3. Heuristic among usable models, preferring ones whose latest structured
+    #    answer did not fail. If every candidate just failed the contract, pick
+    #    one anyway but flag it -- the caller must not read that as readiness.
+    if clean:
+        chosen = min(clean, key=size_key)
         return ModelChoice(
             chosen,
             reason=(f"no recent {task} evidence; size heuristic "
                     f"({'smaller' if prefer_smaller else 'larger'} first)"))
+    if usable:
+        chosen = min(usable, key=size_key)
+        return ModelChoice(
+            chosen, degraded=True,
+            reason=(f"every candidate's latest structured {task} answer failed "
+                    "to parse; forcing the best on size"))
 
     # 4. Only cooling-down models exist: still choose, but flag it.
     if cooling:
