@@ -79,7 +79,15 @@ def _provenance() -> dict[str, str]:
 
 
 def _is_doc_path(path: str) -> bool:
-    return path.startswith(_DOC_PREFIXES) or path.endswith(_DOC_SUFFIXES)
+    # Normalise before the prefix check so a path like
+    # ``releases/../jarvis/api/app.py`` cannot pass as release bookkeeping: the
+    # raw string starts with ``releases/`` but resolves into shipped code. git
+    # normalises its output today, but the guard must not depend on that.
+    import os
+    normalised = os.path.normpath(path)
+    if normalised.startswith(".." + os.sep) or normalised == "..":
+        return False
+    return normalised.startswith(_DOC_PREFIXES) or normalised.endswith(_DOC_SUFFIXES)
 
 
 def test_manifest_names_a_source_revision_that_exists():
