@@ -208,6 +208,15 @@ def doc_routes(settings) -> Dict[str, Any]:
     return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
 
+#: Plans awaiting the approval that authorises them, keyed by confirmation id.
+#:
+#: A team run is planned first and approved second; the plan that gets executed
+#: must be the one that was shown and approved, not a fresh one re-derived after
+#: the approver's back was turned. Small, in-memory and bounded: a handoff
+#: between two requests seconds apart, not durable state.
+_TEAM_PLANS: Dict[str, Dict[str, Any]] = {}
+
+
 app = FastAPI(
     title="Vantage Core",
     version=__version__,
@@ -3225,18 +3234,23 @@ async def coding_availability(_: None = Protected) -> Dict[str, Any]:
 async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
     """Run a goal as a TEAM of independent workers in separate worktrees.
 
-    The single-task route above hands one goal to one agent. This one splits a
-    goal into independent tasks and runs them concurrently, each in its own
-    git worktree, so two workers never touch the same files.
+    Two modes, chosen by the caller:
 
-    Gated like every other coding front door: a team run starts processes with
-    file access, so it needs the same confirmation the single task does. The
-    gate is evaluated once for the whole team because the approval a person
-    gives is for "run this goal as a team", not for each sub-task separately --
-    and every sub-task inherits that scope, which is why the tasks are derived
-    here rather than accepted from the caller.
+    * ``mode: "plan"`` (the honest default when a ``confirmation_id`` was not
+      supplied) — decompose the goal with ``plan_from_goal`` and return the
+      graph. No worker runs, nothing is written. The graph is derived from the
+      goal, so a caller cannot smuggle in its own task list.
+    * ``mode: "run"`` + a ``confirmation_id`` from a prior plan response —
+      execute the plan the backend itself produced and recorded against that
+      confirmation. This is the piece that used to make the route unusable:
+      it always answered ``needs_confirmation`` and there was no way to come
+      back, so the native Developer Team view could never start a run.
+
+    The gate is still evaluated once for the whole team, because the approval a
+    person gives is for "run this goal as a team", not per sub-task.
     """
     from ..coding.agent_team import AgentTeam
+    from ..coding.planning import plan_from_goal
     from ..core.models import PlannedAction
 
     body = body or {}
@@ -3247,10 +3261,50 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
     if not path:
         raise HTTPException(status_code=422, detail="a team run needs a project path")
     try:
-        task_count = max(1, min(int(body.get("tasks") or 2), 6))
+        task_count = max(1, min(int(body.get("tasks") or 3), 6))
         parallel = max(1, min(int(body.get("max_concurrent") or 2), 4))
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="tasks and max_concurrent must be integers")
+
+    confirmed_id = str(body.get("confirmation_id") or "").strip()
+    if confirmed_id:
+        approved_plan = _TEAM_PLANS.pop(confirmed_id, None)
+        if not approved_plan:
+            raise HTTPException(
+                status_code=410,
+                detail="That approval is no longer attached to a plan. Run the goal again.",
+            )
+        report = await AgentTeam().run(
+            path,
+            approved_plan["tasks"],
+            max_concurrent=parallel,
+            timeout=float(body.get("timeout") or 180),
+        )
+        report["approved_plan"] = {"goal": approved_plan["goal"], "order": approved_plan["order"]}
+        # The workers commit to their own branches; bring their work into the
+        # project the person pointed at. Without this the run's diffs existed
+        # only inside throwaway worktrees. The approval the person gave was to
+        # run the team against this project, so applying its completed work is
+        # the same authorisation -- but a merge is consequential, so a failure
+        # is reported per task, never raised past the run's own result.
+        try:
+            from ..coding import integration as _integration
+            plan = _integration.plan_integration(path, report)
+            applied = _integration.apply_integration(path, plan, approve=True)
+            report["integration"] = applied
+        except Exception as exc:  # noqa: BLE001 - the run stands; the merge is reported
+            report["integration"] = {"ok": False,
+                                     "error": f"{type(exc).__name__}: {exc}"}
+        return report
+
+    plan = await plan_from_goal(
+        goal, repo=path, max_tasks=task_count,
+        timeout=float(body.get("plan_timeout") or 120))
+    if not plan.get("ok"):
+        # plan_from_goal already refused honestly (empty goal, no model, bad
+        # graph). Surfacing its own reason is better than a generic message.
+        return {"ok": False, "mode": "plan",
+                "error": plan.get("error") or "the goal could not be planned"}
 
     core = get_core()
     gate = core.policy.evaluate(
@@ -3258,31 +3312,31 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                       device="laptop_main"),
         session_id="", requested_surface="native")
     decision = str(getattr(gate.decision, "name", gate.decision or ""))
-    if decision == "CONFIRM":
-        return {"ok": False, "needs_confirmation": True,
-                "confirmation_id": gate.confirmation_id,
-                "reply": gate.reason or "This needs approval before it runs."}
     if decision == "BLOCK":
         raise HTTPException(status_code=403, detail=str(gate.reason or "refused by policy"))
 
-    # Independent tasks that never write the same file. The paths are derived
-    # from the goal's own ordering, not supplied, so a caller cannot point two
-    # workers at one file and call the result a team.
-    tasks = []
-    for index in range(task_count):
-        tasks.append({
-            "id": f"T{index + 1}",
-            "role": body.get("role") or "developer",
-            "goal": f"{goal} (task {index + 1} of {task_count}: "
-                    f"make an independent, self-contained change; "
-                    f"touch only files you create or that the task clearly names)",
-            "depends_on": [],
-            "writes": [f"{body.get('writes_prefix') or 'team'}_{index + 1}.txt"],
-        })
-
-    report = await AgentTeam().run(path, tasks, max_concurrent=parallel,
-                                   timeout=float(body.get("timeout") or 180))
-    return report
+    response: Dict[str, Any] = {
+        "ok": True,
+        "mode": "plan",
+        "goal": goal,
+        "plan": {"tasks": plan["tasks"], "order": plan["order"], "count": plan.get("count")},
+    }
+    if decision == "CONFIRM":
+        confirmation_id = str(gate.confirmation_id or "")
+        if confirmation_id:
+            # Remember the plan the backend just derived, keyed by the approval
+            # it belongs to, so an approval resumes THIS plan rather than
+            # re-planning (which could differ, and would run unapproved work).
+            _TEAM_PLANS[confirmation_id] = {
+                "goal": goal, "tasks": plan["tasks"], "order": plan["order"],
+            }
+            while len(_TEAM_PLANS) > 32:
+                _TEAM_PLANS.pop(next(iter(_TEAM_PLANS)))
+        response["needs_confirmation"] = True
+        response["confirmation_id"] = confirmation_id
+        response["reply"] = gate.reason or "This needs approval before it runs."
+        return response
+    return response
 
 
 @app.post("/coding/tasks")
@@ -7561,7 +7615,32 @@ async def design_asset_detail(asset_id: str, _: None = Protected) -> Dict[str, A
     asset = store.get(asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail=f"no asset {asset_id!r}")
-    return {"asset": asset.as_dict(), "content": store.read(asset_id)}
+    # Text formats decode; binary ones (docx/pptx/xlsx are ZIP containers) would
+    # raise on a UTF-8 decode, so the detail route reports a preview only when
+    # one is available and never fails just because the content is binary.
+    content: Optional[str] = None
+    try:
+        content = store.read(asset_id)
+    except (UnicodeDecodeError, OSError):
+        content = None
+    return {"asset": asset.as_dict(), "content": content,
+            "binary": content is None}
+
+
+@app.get("/design/assets/{asset_id}/download")
+async def design_asset_download(asset_id: str, _: None = Protected):
+    """The asset's bytes, for Open/Export. Works for binary and text formats."""
+    from fastapi.responses import FileResponse
+
+    store = _design_store()
+    asset = store.get(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"no asset {asset_id!r}")
+    path = store.path_of(asset)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"the file for {asset_id!r} is missing")
+    return FileResponse(str(path), filename=asset.filename,
+                        media_type="application/octet-stream")
 
 
 @app.get("/design/assets/{asset_id}/analyze")

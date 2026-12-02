@@ -104,6 +104,19 @@ class ConnectionRecord:
     last_verified_at: float = 0.0
     revoked: bool = False
 
+    def as_public_dict(self) -> dict:
+        """The record as a caller may see it. Has no field for the secret."""
+        return {
+            "connection_id": self.connection_id,
+            "service": self.service,
+            "endpoint": self.endpoint,
+            "scope": self.scope,
+            "verified_identity": self.verified_identity,
+            "created_at": self.created_at,
+            "last_verified_at": self.last_verified_at,
+            "revoked": self.revoked,
+        }
+
 
 def _redact(text: str) -> str:
     """Best-effort scrub so an error message never carries a secret verbatim."""

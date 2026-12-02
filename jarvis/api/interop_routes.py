@@ -321,4 +321,66 @@ def build_router(require_auth) -> APIRouter:
                         f"{', '.join(STATUS_SERVICES)}"))
         return _status_record(_spec(name))
 
+    # -- connection CRUD ----------------------------------------------------
+    #
+    # The secure store existed before this router did, but nothing in the
+    # product could put a credential INTO it: ``add_connection`` had tests for
+    # callers and no caller. These routes are that caller, and they are the
+    # only place a secret crosses the HTTP boundary. It arrives once, goes
+    # straight into the Keychain, and is never returned: reads expose only the
+    # non-secret record (service, endpoint, scope, created_at).
+    #
+    # The secret is a *body* field, never a query parameter, so it cannot land
+    # in an access log or a shell history. It is also never echoed in an error.
+
+    @router.get("/connections")
+    async def list_connections() -> Dict[str, Any]:
+        """Every stored connection, minus its secret."""
+        from ..security.credential_store import get_credential_store
+        store = get_credential_store()
+        return {"connections": [record.as_public_dict()
+                                for record in store.list_connections()]}
+
+    @router.post("/connections")
+    async def add_connection(body: dict = Body(None)) -> Dict[str, Any]:
+        """Store one service-bound credential in the Keychain.
+
+        ``endpoint`` is part of the binding: the same credential is refused if a
+        later call tries to send it to a different host, so a redirect or a
+        mistyped URL cannot carry it somewhere else.
+        """
+        from ..security.credential_store import CredentialError, ConnectionMismatch, get_credential_store
+        body = body or {}
+        connection_id = str(body.get("connection_id") or "").strip()
+        service = str(body.get("service") or "").strip()
+        endpoint = str(body.get("endpoint") or "").strip()
+        secret = body.get("secret")
+        scope = str(body.get("scope") or "").strip()
+        if not connection_id:
+            raise HTTPException(status_code=422, detail="a connection_id is required")
+        if not service:
+            raise HTTPException(status_code=422, detail="a service is required")
+        if not endpoint:
+            raise HTTPException(status_code=422, detail="an endpoint is required")
+        if not isinstance(secret, str) or not secret:
+            raise HTTPException(status_code=422, detail="a secret is required")
+        store = get_credential_store()
+        try:
+            store.add_connection(connection_id=connection_id, service=service,
+                                 endpoint=endpoint, secret=secret, scope=scope)
+        except CredentialError as exc:
+            # ``str(exc)`` is the store's own message, which never contains the
+            # secret; a Keychain failure is a 503 the user can act on.
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"ok": True, "connection": next(
+            (r.as_public_dict() for r in store.list_connections()
+             if r.connection_id == connection_id), None)}
+
+    @router.delete("/connections/{connection_id}")
+    async def delete_connection(connection_id: str) -> Dict[str, Any]:
+        """Revoke a connection. Idempotent: deleting a gone one still succeeds."""
+        from ..security.credential_store import get_credential_store
+        get_credential_store().delete_credential(connection_id)
+        return {"ok": True, "revoked": connection_id}
+
     return router

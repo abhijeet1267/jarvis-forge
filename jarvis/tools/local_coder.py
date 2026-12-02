@@ -36,6 +36,7 @@ import secrets
 import subprocess
 import tempfile
 import urllib.request
+import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -369,6 +370,17 @@ class LocalCoder:
 
         try:
             reply = self._chat(self._build_prompt(task, root, files), timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            # Surface the server's own sentence: a bare "HTTP Error 400" gives the
+            # person nothing to act on, while LM Studio's body names the reason
+            # (context length, unsupported option, model unloaded).
+            try:
+                detail = exc.read(4000).decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                detail = ""
+            result["error"] = (f"the local model refused the request "
+                               f"(HTTP {exc.code}): {detail.strip()[:300]}")
+            return result
         except Exception as exc:
             result["error"] = f"model request failed: {type(exc).__name__}: {exc}"
             return result
@@ -415,6 +427,19 @@ class LocalCoder:
         if not choices:
             raise ValueError("model returned no choices")
         content = str((choices[0].get("message") or {}).get("content") or "")
+        if not content.strip():
+            # A reasoning model can spend its whole budget in the reasoning
+            # channel and leave `content` empty, putting the answer in a sibling
+            # field (same shape the gateway already handles). The codes are
+            # emitted after the reasoning, so the file blocks are usually there;
+            # if they are not, _apply refuses and nothing is written. This is a
+            # last resort, not a rewrite of the answer.
+            message = choices[0].get("message") or {}
+            for key in ("reasoning_content", "reasoning"):
+                candidate = str(message.get(key) or "").strip()
+                if candidate:
+                    content = candidate
+                    break
         if not content.strip():
             raise ValueError("model returned an empty answer")
         return content

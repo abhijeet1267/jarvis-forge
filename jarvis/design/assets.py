@@ -271,6 +271,21 @@ class DesignAssetStore:
         path = self.path_of(asset)
         return path.read_text(encoding="utf-8") if path else None
 
+    def read_bytes(self, asset_id: str) -> Optional[bytes]:
+        """The asset's raw bytes.
+
+        ``read`` decodes UTF-8, which raises on a real .docx/.pptx/.xlsx -- those
+        are ZIP containers. A detail view that only needs to confirm the file is
+        present must not 500 because the content is binary, so this is the
+        accessor for "give me the file", and ``read`` stays for text sources
+        (analysis, review) that genuinely want a decoded string.
+        """
+        asset = self.get(asset_id)
+        if asset is None:
+            return None
+        path = self.path_of(asset)
+        return path.read_bytes() if path else None
+
     # -- maintenance ---------------------------------------------------------
     def link_project(self, asset_id: str, project_id: str) -> bool:
         asset = self.get(asset_id)

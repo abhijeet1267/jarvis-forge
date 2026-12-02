@@ -16,9 +16,9 @@ The load-bearing assertions are the honesty ones:
 from __future__ import annotations
 
 import os
-
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -289,3 +289,55 @@ def test_scrubbed_env_keeps_ordinary_variables(tmp_path):
     assert env.get("PATH") == os.environ.get("PATH")
     assert env.get("HOME") == os.environ.get("HOME")
     assert env["JARVIS_HOME"] == str(tmp_path / ".vantage-test-home")
+
+
+# ---------------------------------------------------------------------------
+# Scoped success: a mission task is judged by the tests its own change touches.
+# ---------------------------------------------------------------------------
+
+def test_scoped_test_command_narrows_to_matching_tests(tmp_path):
+    """The fallback command runs only the test files that mention the changed
+    module, so one task is not failed by a sibling's unfinished stub."""
+    from jarvis.tools.local_agent_loop import scoped_test_command
+
+    root = tmp_path / "proj"
+    (root / "tests").mkdir(parents=True)
+    (root / "wrap.py").write_text("def wrap(): ...\n")
+    (root / "report.py").write_text("def render(): ...\n")
+    (root / "tests" / "test_wrap.py").write_text("from wrap import wrap\n")
+    (root / "tests" / "test_report.py").write_text("from report import render\n")
+
+    cmd = [sys.executable, "-m", "pytest", "-q"]
+    scoped = scoped_test_command(cmd, root, ["wrap.py"])
+    assert scoped is not None
+    assert any("test_wrap.py" in part for part in scoped)
+    assert not any("test_report.py" in part for part in scoped)
+
+
+def test_scoped_fallback_accepts_a_task_whose_own_tests_pass(repo):
+    """Full suite red (a sibling stub), but this task's tests pass -> ok=True,
+    and the full-suite failure is recorded rather than hidden."""
+    from jarvis.tools.local_agent_loop import scoped_test_command
+
+    # Add a failing test for work this task was not asked to do.
+    (repo / "other.py").write_text("def other():\n    raise NotImplementedError\n")
+    (repo / "tests" / "test_other.py").write_text(
+        "from other import other\n\ndef test_other():\n    other()\n")
+
+    coder = _FakeCoder([{"ok": True, "changed": ["hello.py"],
+                         "_body": 'def hello():\n    return "hi"\n'}])
+    # The fake runner decides by command: the scoped command (which names only
+    # test_hello.py) passes; the full suite does not.
+    class _ScopedRunner:
+        calls = 0
+        def __call__(self, cmd, workdir, timeout):
+            _ScopedRunner.calls += 1
+            if any("test_hello.py" in str(p) for p in cmd):
+                return (0, "1 passed")
+            return (1, "test_other failed")
+
+    result = run_engineering_task("implement hello", repo, max_iterations=1,
+                                  runner=_ScopedRunner(), coder=coder)
+    assert result["ok"] is True
+    assert result["scoped_tests"] is not None
+    assert result["full_suite_passed"] is False

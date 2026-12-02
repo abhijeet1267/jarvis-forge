@@ -311,7 +311,9 @@ class UrllibTransport(Transport):
         except urllib.error.HTTPError as exc:  # the peer answered with >= 400
             duration = int((time.monotonic() - started) * 1000)
             try:
-                raw = exc.read() or b""
+                # Cap the read like the 2xx path already does: a loopback service
+                # answering 500 with a huge body must not allocate without bound.
+                raw = exc.read(MAX_BODY_BYTES + 1) or b""
             except Exception:  # noqa: BLE001 - a broken error body is not worth raising
                 raw = b""
             finally:
@@ -447,6 +449,9 @@ class ServiceClient:
         # The credential is scoped and supplied by the caller. It is never a
         # shared or master token; this class simply forwards what it is given.
         self._credential = credential or ""
+        #: The secret a store release just handed out, so ``_scrub`` can remove
+        #: it from any peer-echoed text. Empty until a release happens.
+        self._active_secret = ""
         # Optional secure-store binding: when a ``connection_id`` and a
         # ``credential_store`` are supplied, the secret is released lazily and
         # ONLY for this client's own service + base_url, so a store entry bound
@@ -477,6 +482,12 @@ class ServiceClient:
         A store release is bound to this client's service and base_url; if the
         bound service/endpoint does not match, the store raises and no secret is
         sent (the caller sees the error, never a silent unauthenticated call).
+
+        The released secret is remembered in ``_active_secret`` so ``_scrub`` can
+        remove it from any text before it leaves the process. Without that, a
+        peer that echoed the Authorization header in an error body would have
+        its echo shown verbatim in the UI, because ``_scrub`` only knew the
+        explicit credential and the store path never sets it.
         """
         if self._credential:
             return self._credential
@@ -484,6 +495,7 @@ class ServiceClient:
             scoped = self._credential_store.use_credential(
                 self._connection_id, expected_service=self.service_name,
                 expected_endpoint=self._base_url)
+            self._active_secret = scoped.secret
             return scoped.secret
         return ""
 
@@ -496,7 +508,8 @@ class ServiceClient:
         return headers
 
     def _scrub(self, text: str) -> str:
-        return _safe_sentence(text, self._credential)
+        secret = self._credential or self._active_secret
+        return _safe_sentence(text, secret)
 
     # -- discovery ---------------------------------------------------------
 

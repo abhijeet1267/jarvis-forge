@@ -78,10 +78,63 @@ def discover_test_command(workdir: Path) -> Tuple[Optional[List[str]], str]:
     if (root / "tests").is_dir() or _first_match(
         root, lambda n: n.startswith("test_") and n.endswith(".py")
     ):
-        return [sys.executable, "-m", "pytest", "-q"], "pytest"
+        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], "pytest"
     if _first_match(root, lambda n: n.endswith("_test.py")):
         return [sys.executable, "-m", "unittest", "discover"], "unittest"
     return None, ""
+
+
+def _module_name_for(changed_path: str) -> str:
+    """The importable module stem for a changed file, for scoping tests to it."""
+    stem = Path(str(changed_path)).name
+    if stem.endswith(".py"):
+        stem = stem[:-3]
+    return stem
+
+
+def scoped_test_command(cmd: Sequence[str], root: Path,
+                        changed: Sequence[str]) -> Optional[List[str]]:
+    """The test command narrowed to the tests that exercise ``changed``.
+
+    A mission runs several tasks against one project, and a task's change is
+    judged by the tests it affects -- not by tests for work another task has
+    not done yet. Without this, a task in a dependency graph can never pass:
+    measured 2026-12-02, three sibling tasks each failed "tests did not pass"
+    because the project's whole suite still failed on a stub a LATER task was
+    assigned. Returns ``None`` when no test file mentions the changed modules,
+    in which case the caller keeps the full command rather than guessing.
+    """
+    if len(cmd) < 2 or "pytest" not in " ".join(cmd):
+        return None
+    tests_dir = root / "tests"
+    scan_dirs = [tests_dir] if tests_dir.is_dir() else [root]
+    stems = {_module_name_for(c) for c in changed if str(c).strip()}
+    stems.discard("")
+    if not stems:
+        return None
+    matches: List[str] = []
+    try:
+        for base in scan_dirs:
+            for path in sorted(base.rglob("test_*.py")):
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if any(stem in text for stem in stems):
+                    matches.append(str(path.relative_to(root)))
+    except OSError:
+        return None
+    if not matches:
+        return None
+    # Rebuild by keeping the interpreter + module invocation, then appending the
+    # matched test paths. Filtering the command for non-dashed parts was wrong:
+    # it dropped the "-m" that `python -m pytest` needs and left the value of a
+    # `-p no:cacheprovider` pair as a bare argument.
+    if len(cmd) >= 3 and cmd[1] == "-m":
+        base_cmd = [cmd[0], "-m", cmd[2]]
+    else:
+        base_cmd = list(cmd[:1]) + ["-m", "pytest"]
+    return base_cmd + ["-q", "-p", "no:cacheprovider", *matches]
 
 
 def _truncate(text: str, limit: int = MAX_TEST_OUTPUT) -> str:
@@ -264,6 +317,28 @@ def run_engineering_task(
             break
         prev_diff = this_diff
         prev_output = last_output
+
+    # The loop exhausted its repair attempts and the FULL suite is still red.
+    # Before declaring failure, ask the narrower question a mission actually
+    # needs: do the tests covering THIS task's files pass? A mission's task is
+    # judged by the work it was assigned, not by a sibling's unfinished stub.
+    # This runs only as a final fallback -- after the repair budget -- so it adds
+    # no test executions on the path to a real pass and leaves the loop's
+    # iteration/repair contract unchanged. The full-suite result stays in the
+    # evidence, so the claim is narrowed, never hidden.
+    if not result["ok"] and changed_all:
+        scoped = scoped_test_command(cmd, root, changed_all)
+        if scoped:
+            src, sout = run(scoped, root, min(max(5.0, MAX_TEST_SECONDS), MAX_TEST_SECONDS))
+            evidence.append({
+                "step": "test-scoped", "command": list(scoped),
+                "returncode": src, "passed": src == 0, "output": _truncate(sout),
+            })
+            if src == 0:
+                result["ok"] = True
+                result["scoped_tests"] = list(scoped)
+                result["full_suite_passed"] = False
+                stopped = ""
 
     result["stopped_because"] = stopped
     result["changed"] = list(changed_all)

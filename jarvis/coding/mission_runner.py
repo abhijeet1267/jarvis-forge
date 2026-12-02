@@ -74,6 +74,7 @@ async def run_mission_from_goal(
     team: Any = None,
     max_tasks: int = 6,
     budget: Optional[float] = None,
+    plan_timeout: float = 120.0,
 ) -> Dict[str, Any]:
     """Plan ``goal`` into tasks and run them as a team of isolated workers.
 
@@ -96,10 +97,17 @@ async def run_mission_from_goal(
     ``budget``, when a positive number, is an overall wall-clock bound (seconds)
     on the team run; exceeding it yields ``ok=False, stage="run"`` rather than
     waiting forever.
+
+    ``plan_timeout`` bounds the planner call. It exists because ``plan_from_goal``
+    defaults to 30 s, which a local reasoning model routinely exceeds on its first
+    call (measured 2026-12-02: a correct plan took 25.7 s warm and timed out cold),
+    and a caller with a longer mission budget had no way to pass one through --
+    the run failed at the plan stage before any worker started.
     """
     # -- plan ---------------------------------------------------------------
     # plan_from_goal resolves a default planner lazily when planner is None.
-    plan = await plan_from_goal(goal, planner=planner, max_tasks=max_tasks)
+    plan = await plan_from_goal(goal, planner=planner, max_tasks=max_tasks,
+                                timeout=float(plan_timeout))
     if not plan.get("ok"):
         return {"ok": False, "stage": STAGE_PLAN,
                 "error": plan.get("error") or "the goal could not be planned"}

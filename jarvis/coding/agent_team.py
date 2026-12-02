@@ -44,6 +44,7 @@ import posixpath
 import subprocess
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..logging_setup import get_logger
@@ -101,6 +102,15 @@ class _TaskRecord:
     diff: str = ""
     files_changed: int = 0
     error: Optional[str] = None
+    #: The worktree this task ran in and the branch its work is on. Carried so
+    #: the result can be integrated: without them a completed task's diff is
+    #: visible but its work is unreachable in the project.
+    path: Optional[str] = None
+    branch: Optional[str] = None
+    files: Optional[List[str]] = None
+    committed: bool = False
+    test_output: str = ""
+    adapter: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -111,6 +121,12 @@ class _TaskRecord:
             "diff": self.diff,
             "files_changed": self.files_changed,
             "error": self.error,
+            "path": self.path,
+            "branch": self.branch,
+            "files": self.files or [],
+            "committed": self.committed,
+            "test_output": self.test_output,
+            "adapter": self.adapter,
         }
 
 
@@ -131,6 +147,41 @@ def _collect_diff(path: str) -> Tuple[str, int]:
         return "", 0
     files = sum(1 for line in text.splitlines() if line.startswith("diff --git "))
     return text, files
+
+
+def _changed_file_list(path: str) -> List[str]:
+    """The repo-relative paths a task's worktree changed, from ``git`` itself."""
+    try:
+        _git(path, "add", "-N", ".")
+        completed = _git(path, "diff", "--name-only", "HEAD")
+        if completed.returncode != 0:
+            completed = _git(path, "diff", "--name-only")
+        return [line.strip() for line in (completed.stdout or "").splitlines() if line.strip()]
+    except Exception:  # noqa: BLE001 - evidence collection must not fail the run
+        return []
+
+
+def _commit_task(path: str, task_id: str, message: str) -> bool:
+    """Commit a completed task's changes to its own branch.
+
+    Without this the work lives only as an uncommitted diff in a worktree, so a
+    later integration step (which merges a branch) has nothing to merge, and
+    removing the worktree throws the work away. It is committed here so the
+    branch is the durable artifact. Returns False when there was nothing to
+    commit or git refused -- the task still reports its diff either way.
+    """
+    try:
+        _git(path, "add", "-A")
+        # ``diff --cached --quiet`` exits 0 when there is nothing staged.
+        staged = _git(path, "diff", "--cached", "--quiet")
+        if staged.returncode == 0:
+            return False
+        done = _git(path, "-c", "user.email=vantage@localhost",
+                    "-c", "user.name=Vantage Team",
+                    "commit", "-q", "-m", message or f"{task_id}: mission task")
+        return done.returncode == 0
+    except Exception:  # noqa: BLE001 - a commit failure is reported, not fatal
+        return False
 
 
 async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: float) -> Dict[str, Any]:
@@ -212,7 +263,20 @@ async def _try_local_coder(prompt: str, worktree_path: str,
         from ..tools.local_coder import LocalCoder
     except Exception:  # noqa: BLE001
         return None
-    coder = LocalCoder()
+    # Construct the coder the way the rest of the app is configured, not bare.
+    # A bare ``LocalCoder()`` discovers and picks its own model from whatever the
+    # server lists, which on a multi-model server means the largest one (measured
+    # 2026-12-02: it chose qwen3.8-27b-mlx while the operator had selected a 9B,
+    # and the 27B timed out on every task). The configured model is the one the
+    # person chose, so it has to reach the worker.
+    try:
+        from ..config import get_settings
+        _s = get_settings()
+        coder = LocalCoder(base_url=_s.llm_base_url or None,
+                           model=_s.llm_model or "",
+                           api_key=_s.llm_api_key or None)
+    except Exception:  # noqa: BLE001 - no settings means fall back to discovery
+        coder = LocalCoder()
     try:
         available, _detail = coder.available()
     except Exception:  # noqa: BLE001
@@ -221,6 +285,46 @@ async def _try_local_coder(prompt: str, worktree_path: str,
         return None
 
     import asyncio as _asyncio
+
+    # Prefer the bounded edit -> test -> repair loop when the project has a
+    # discoverable test command. That is what lets a worker notice its own
+    # change did not pass and try to fix it, instead of the team reporting a
+    # task COMPLETED that leaves the project's tests red. It falls back to a
+    # single blind edit when there is nothing to run.
+    try:
+        from ..tools.local_agent_loop import discover_test_command, run_engineering_task
+        cmd, _kind = discover_test_command(Path(worktree_path))
+    except Exception:  # noqa: BLE001 - no loop available means the simple path
+        cmd = None
+        run_engineering_task = None  # type: ignore[assignment]
+
+    if cmd and run_engineering_task is not None:
+        try:
+            outcome = await _asyncio.to_thread(
+                run_engineering_task, prompt, Path(worktree_path),
+                max_iterations=2,
+                max_seconds=max(60.0, timeout * 1.5),
+                coder=coder,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"the engineering loop raised: {type(exc).__name__}: {exc}"}
+        evidence = outcome.get("evidence") or []
+        if outcome.get("ok"):
+            return {"ok": True,
+                    "message": f"tests pass after {outcome.get('iterations')} iteration(s)",
+                    "changed": outcome.get("changed") or [],
+                    "diff": outcome.get("diff") or "",
+                    "test_output": (outcome.get("test_output") or "")[-1500:],
+                    "adapter": "local-loop"}
+        return {"ok": False,
+                "error": (f"tests did not pass ({outcome.get('stopped_because')}): "
+                          + (outcome.get("error") or "")[:300]),
+                "changed": outcome.get("changed") or [],
+                "diff": outcome.get("diff") or "",
+                "test_output": (outcome.get("test_output") or "")[-1500:],
+                "evidence": evidence[-4:],
+                "adapter": "local-loop"}
+
     try:
         outcome = await _asyncio.to_thread(
             coder.plan_and_edit, prompt, worktree_path, max_files=3, timeout=timeout)
@@ -289,11 +393,14 @@ class AgentTeam:
         # One worktree per task, created before the async fan-out (git worktree
         # operations are synchronous). A failed creation blocks that task only.
         worktrees: Dict[str, Optional[str]] = {}
+        branches: Dict[str, str] = {}
         wt_error: Dict[str, str] = {}
         for task in ordered:
             tid = task["id"]
             try:
-                worktrees[tid] = create_worktree(project, commit=base).path
+                wt = create_worktree(project, commit=base)
+                worktrees[tid] = wt.path
+                branches[tid] = wt.branch
             except Exception as exc:  # noqa: BLE001 - report, do not crash the team
                 worktrees[tid] = None
                 wt_error[tid] = f"could not create a worktree: {type(exc).__name__}: {exc}"
@@ -310,6 +417,9 @@ class AgentTeam:
             diff_text, files = _collect_diff(path)
             rec.diff = diff_text
             rec.files_changed = files
+            rec.path = path
+            rec.branch = branches.get(rec.id)
+            rec.files = _changed_file_list(path)
 
             if not isinstance(result, dict):
                 raise TypeError(f"worker returned {type(result).__name__}, expected a dict")
@@ -318,11 +428,18 @@ class AgentTeam:
                 rec.error = str(result.get("error") or "worker reported the task blocked")
             elif result.get("ok"):
                 rec.state = COMPLETED
+                # Persist the work onto the task's branch before anything else
+                # looks at it, so an integration step can merge it.
+                if rec.path:
+                    rec.committed = _commit_task(
+                        rec.path, rec.id, f"{rec.id}: {task.get('goal', 'mission task')}"[:200])
             else:
                 rec.state = FAILED
                 rec.error = str(result.get("error")
                                 or result.get("message")
                                 or "worker reported failure")
+            rec.test_output = str(result.get("test_output") or "")
+            rec.adapter = str(result.get("adapter") or "")
 
         async def _launch(task: Dict[str, Any]) -> None:
             tid = task["id"]

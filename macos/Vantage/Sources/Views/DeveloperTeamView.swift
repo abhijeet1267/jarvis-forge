@@ -39,6 +39,10 @@ struct DeveloperTeamView: View {
     @State private var result: TeamRunResult?
     @State private var error: String?
     @State private var running = false
+    /// Set when the backend returned a plan that needs a person's approval.
+    @State private var pendingConfirmation: String?
+    @State private var approvalMessage: String?
+    @State private var plannedTasks: [PlannedTeamTask] = []
 
     /// The backend's wall-clock budget for one orchestrator turn is 60s with a
     /// per-task timeout inside it. Three sequential rounds of tasks is the
@@ -166,12 +170,65 @@ struct DeveloperTeamView: View {
 
     @ViewBuilder
     private var outcomeView: some View {
+        if let pending = pendingConfirmation {
+            approvalCard(confirmationId: pending)
+        }
         if let error {
             Notice(kind: .error, message: error)
         } else if let result {
             runSummary(result)
             ForEach(result.tasks) { task in
                 TeamTaskCard(task: task)
+            }
+        }
+    }
+
+    /// The plan, shown before it runs. The tasks listed are the ones the
+    /// backend derived from the goal -- not copies of the goal text -- and
+    /// approving runs exactly this plan.
+    private func approvalCard(confirmationId: String) -> some View {
+        Card(tone: .plain) {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                HStack(spacing: V.Space.s) {
+                    Image(systemName: "checkmark.shield").foregroundStyle(V.warning)
+                    Text("Approval needed before the team runs")
+                        .font(V.Font.cardTitle)
+                }
+                if let approvalMessage {
+                    Text(approvalMessage)
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(plannedTasks) { task in
+                    HStack(alignment: .top, spacing: V.Space.s) {
+                        Text(task.id).font(V.Font.mono).foregroundStyle(V.textSecondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(task.outputs.isEmpty ? "(no files named)" : task.outputs)
+                                .font(V.Font.body)
+                            if let deps = task.depends_on, !deps.isEmpty {
+                                Text("after \(deps.joined(separator: ", "))")
+                                    .font(V.Font.caption).foregroundStyle(V.textTertiary)
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+                HStack(spacing: V.Space.s) {
+                    Button(running ? "Starting…" : "Approve and run") {
+                        Task { await approveAndRun() }
+                    }
+                    .buttonStyle(VPrimaryButtonStyle())
+                    .disabled(running)
+                    Button("Cancel") {
+                        pendingConfirmation = nil
+                        plannedTasks = []
+                        approvalMessage = nil
+                    }
+                    .buttonStyle(VQuietButtonStyle())
+                    .disabled(running)
+                    Spacer()
+                }
             }
         }
     }
@@ -230,23 +287,35 @@ struct DeveloperTeamView: View {
         }
     }
 
-    private func runTeam() async {
+    private func runTeam(confirmationId: String = "") async {
         error = nil
-        result = nil
         running = true
         defer { running = false }
+        if confirmationId.isEmpty { result = nil }
 
         let body = TeamRunRequest(path: projectPath.trimmingCharacters(in: .whitespaces),
                                   goal: goal.trimmingCharacters(in: .whitespaces),
                                   tasks: taskCount,
-                                  max_concurrent: maxConcurrent)
+                                  max_concurrent: maxConcurrent,
+                                  confirmation_id: confirmationId.isEmpty ? nil : confirmationId)
         do {
             let answer = try await api.post("/coding/team",
                                             body: body,
                                             timeout: runTimeout,
                                             as: TeamRunResult.self)
+            if answer.needsConfirmation, let cid = answer.confirmation_id, !cid.isEmpty {
+                // The plan is real and ready; a person has to approve running it.
+                // Approving resumes THIS plan rather than re-planning.
+                pendingConfirmation = cid
+                plannedTasks = answer.plan?.tasks ?? []
+                approvalMessage = answer.reply
+                    ?? "Running a team of coding workers needs your approval."
+                return
+            }
             if answer.ok || !answer.tasks.isEmpty {
                 result = answer
+                pendingConfirmation = nil
+                plannedTasks = []
             } else {
                 // The backend ran but declined: it said why. Show the why, not
                 // an empty screen that looks like nothing happened.
@@ -255,6 +324,22 @@ struct DeveloperTeamView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Approve the pending plan (the confirm button in the approval notice).
+    private func approveAndRun() async {
+        guard let cid = pendingConfirmation else { return }
+        // Resolve the confirmation through the same route every other surface
+        // uses; the backend checks who may approve it.
+        do {
+            struct Body: Encodable { let approve: Bool }
+            let _: [String: AnyCodable] = try await api.post(
+                "/confirm/\(cid)?approve=true", body: Body(approve: true))
+        } catch {
+            self.error = "The approval could not be recorded: \(error.localizedDescription)"
+            return
+        }
+        await runTeam(confirmationId: cid)
     }
 }
 
@@ -270,6 +355,22 @@ private struct TeamRunRequest: Encodable {
     let goal: String
     let tasks: Int
     let max_concurrent: Int
+    let confirmation_id: String?
+}
+
+/// The plan the backend derived, shown before approval so the person can see
+/// what they are authorising.
+private struct PlannedTeamTask: Decodable, Identifiable {
+    let id: String
+    let writes: [String]?
+    let depends_on: [String]?
+
+    var outputs: String { (writes ?? []).joined(separator: ", ") }
+}
+
+private struct TeamPlan: Decodable {
+    let tasks: [PlannedTeamTask]
+    let order: [String]?
 }
 
 private struct TeamRunResult: Decodable {
@@ -277,15 +378,24 @@ private struct TeamRunResult: Decodable {
     let peak_concurrent: Int
     let tasks: [TeamTask]
     let error: String?
+    let mode: String?
+    let needs_confirmation: Bool?
+    let confirmation_id: String?
+    let reply: String?
+    let plan: TeamPlan?
+
+    var needsConfirmation: Bool { needs_confirmation == true }
 
     /// The one human-readable reason the backend gave for the run's verdict.
     var reason: String? {
         if let error, !error.isEmpty { return error }
+        if let reply, !reply.isEmpty { return reply }
         return nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case ok, peak_concurrent, tasks, error
+        case ok, peak_concurrent, tasks, error, mode, needs_confirmation,
+             confirmation_id, reply, plan
     }
 
     init(from decoder: Decoder) throws {
@@ -294,6 +404,11 @@ private struct TeamRunResult: Decodable {
         peak_concurrent = try c.decodeIfPresent(Int.self, forKey: .peak_concurrent) ?? 0
         tasks = try c.decodeIfPresent([TeamTask].self, forKey: .tasks) ?? []
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        needs_confirmation = try c.decodeIfPresent(Bool.self, forKey: .needs_confirmation)
+        confirmation_id = try c.decodeIfPresent(String.self, forKey: .confirmation_id)
+        reply = try c.decodeIfPresent(String.self, forKey: .reply)
+        plan = try c.decodeIfPresent(TeamPlan.self, forKey: .plan)
     }
 }
 
