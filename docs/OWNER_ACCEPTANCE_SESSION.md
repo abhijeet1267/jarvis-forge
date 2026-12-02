@@ -1,67 +1,68 @@
-# Owner Acceptance Session — V33 candidate
+# Owner Acceptance Session — V33 (Campaign 7, 2026-12-02)
 
-**One session, precise steps.** Everything below that can be done by automation is
-already done and evidenced. This document lists only what genuinely needs you.
+**One session, precise steps.** Everything below that can be done by automation
+is done and evidenced. This lists only what genuinely needs you.
+
+> The previously-accepted candidate `10bb8ab` (`3513a4d5…b54e`) is now **stale by
+> source**: campaign-7 fixed real defects (interop redirect credential leak,
+> sentence-budget propagation, a task-add misroute, an empty-workspace `list_directory`,
+> an orphaned companion gateway). A fresh candidate is being cut from current
+> HEAD; its digest is recorded in `releases/` and in step 5 once built. Do not
+> install `10bb8ab`.
 
 ## What is already verified (no action needed)
 
 | Area | Status | Evidence |
 |---|---|---|
-| Production isolation (4-layer guard) | VERIFIED | candidate/unset→REFUSED, production→ALLOWED on the frozen bundle |
-| Credential subprocess scrub (incl. named DB/registry names) | VERIFIED | 11 credential-boundary tests + independent re-verify on final revision |
-| Service-discovery redirect refusal | VERIFIED | redirect fixture not followed |
-| Cross-process approval claim | VERIFIED | atomic SQL claim, 10 rounds 10W/10L |
-| Migration (synthetic old→new schema) | VERIFIED | content hash preserved, idempotent, rollback re-migrates |
-| Real coding + concurrent AgentTeam mission | VERIFIED | 3-worktree mission, measured overlap, immutable spec unchanged |
-| DOCX / PPTX / XLSX generation | VERIFIED | reopened with python-docx/pptx/openpyxl; formula-injection inert |
-| Grounded research citations | VERIFIED | citations re-read from disk; insufficient-evidence honest |
-| New backend: `/acceptance/center`, `/interop/status`, `/interop/services` | VERIFIED | 33 tests; live run shows real per-item status |
-| Native view rendering (Home, Devices) | VERIFIED | offscreen harness rendered real PNGs headlessly |
-| Packaged candidate | VERIFIED | 3fbc12a, packaged acceptance PASS, R01, integrity, immutable |
-| Production data | UNTOUCHED | 8e8108a installed; 411 messages / 115 memories, integrity ok |
+| Production isolation (4-layer guard) | VERIFIED | candidate/unset→REFUSED, production→ALLOWED on the frozen bundle; native-isolation test now **runs** (was silently skipping), 6 passed |
+| Credential subprocess scrub | VERIFIED | 11 credential-boundary tests |
+| **Interop redirect / credential leak** | **VERIFIED fixed** | a local 302 previously forwarded the `Authorization` header off-machine; now refused (`tests/test_interop_transport_deadline_p9.py`) |
+| **Interop total + sentence deadline** | **VERIFIED** | trickling body/delayed headers/slow connect all return in ≈1 s; sentence budget now caps the wait |
+| **Orphaned companion gateway** | **VERIFIED fixed** | a SIGKILLed backend left it 7+ h on :8766; now exits in 0.63 s |
+| Cross-process approval claim | VERIFIED | atomic SQL claim, 10W/10L |
+| Migration (synthetic) | VERIFIED | content hash preserved, idempotent, rollback re-migrates |
+| **Live autonomous mission (V34)** | **VERIFIED** | NL goal → 3 tasks in worktrees, **measured 3.533 s overlap**, dependency order held, immutable acceptance spec 5/5 unchanged |
+| DOCX / PPTX / XLSX / Canvas | VERIFIED | 54 passed |
+| Grounded research citations | VERIFIED | citations re-read; insufficient-evidence honest |
+| **Native view rendering** | **VERIFIED (13 views)** | Home/AI Workspace/Conversations/Developer Studio/Mission Center/Approvals/Voice/Anywhere/Create Studio/Research/Devices/Connections/Settings render headlessly (real PNGs) |
+| **Native interaction (offscreen)** | **VERIFIED** | 10 new button-closure checks + 16 v27 checks pass; deny proves the held write did NOT run; cancel sticks; honest-refusal branches |
+| Owner Acceptance Center | VERIFIED | `/acceptance/center` returns real per-item status (ok/action_required/blocked_external/unknown) |
+| Production data | UNTOUCHED | `8e8108a` installed |
 
 ## What needs the owner — exact steps
 
 ### 1. (Optional) Live voice acceptance
 - Screens: Vantage → **Voice Operator**.
-- Permission: macOS **Privacy & Security → Microphone** and **Speech Recognition** → enable *Vantage*.
-- Why: the voice pipeline is software-verified; live audio capture needs the OS grant.
-- Expected: voice panel shows microphone "authorized", speech "available"; the state lane moves Idle→Listening.
-- Verify: tap Listen, speak "what requires my approval", see a transcript and spoken reply.
-- If declined: voice stays BLOCKED_EXTERNAL; everything else works.
+- Grant macOS **Privacy & Security → Microphone** and **Speech Recognition** → *Vantage*.
+- Expected: mic "authorized", speech "available"; state Idle→Listening. Speak "what requires my approval".
+- If declined: voice stays BLOCKED_EXTERNAL; everything else works. The acceptance center reports the permission as `unknown`/`action_required`, never "granted".
 
-### 2. (Optional) Live AI Studio inference
-- Service: **AI Studio** at `http://127.0.0.1:17801` is running (`Server: StudioAPI/2`) but every API path returns **401**.
-- Need: a **scoped** AI Studio credential (not the Vantage master token) configured through the app's connection settings — do **not** paste it in chat.
-- Expected: `/acceptance/center` `ai_studio` → ok; a model list appears.
-- If not provided: AI Studio-specific inference stays BLOCKED_EXTERNAL. LM Studio on :1234 already works as a local provider.
+### 2. Live AI Studio inference — **BLOCKED_EXTERNAL (architectural)**
+- AI Studio is running at `http://127.0.0.1:17801` (`StudioAPI/2`) but every API path returns **401**.
+- **Honest finding:** the interop layer has *no secure credential store* — `jarvis/api/interop_routes.py` deliberately never accepts or stores a credential. Supplying one is not a matter of pasting a token: a secure store must first be designed and accepted. This is why AI Studio-specific inference is BLOCKED_EXTERNAL, not merely owner-gated. Do **not** paste a token in chat.
+- LM Studio on :1234 already works as a local provider, so the product is usable without this.
 
-### 3. (Optional) Live ActionMesh delegation
-- Service: **ActionMesh** at `http://127.0.0.1:57121` (`AMP/1.0`) returns **401** without a scoped credential.
-- Need: a scoped ActionMesh credential configured via Settings → Devices & Integrations.
-- Expected: capability discovery returns a list; a safe disposable operation returns a verification receipt.
-- If not provided: live authenticated ActionMesh stays BLOCKED_EXTERNAL (unauth-rejection handling is verified).
+### 3. Live ActionMesh delegation — **BLOCKED_EXTERNAL (architectural)**
+- ActionMesh at `http://127.0.0.1:57121` (`AMP/1.0`) returns **401**; same missing-secure-store reason as AI Studio.
+- Unauthenticated contract, discovery and graceful-absence behaviour are VERIFIED; Vantage runs fully without it.
 
 ### 4. (Optional) Interactive GUI participation
-- The view layer renders headlessly (proven). What offscreen render does **not** prove is live interaction (clicks/typing into the running app).
-- If you want full interaction acceptance: launch the candidate and exercise Home → AI Workspace → Create Studio; report anything that looks wrong.
+- The view layer renders headlessly and the interaction path is proven offscreen (L4). A real click/type into the running app needs a seat at the machine.
+- If you want it: launch the candidate, exercise Home → AI Workspace → Create Studio, report anything wrong.
 
 ### 5. (Only if you want to install) Candidate approval
-- Candidate: `dist/Vantage-0.2.0.dmg`
-- Digest: `3513a4d5b9d09b1819b0d274d8e237b4b0d75b4ee3ce4dd9c66bf6b65532b54e`
-  (source `10bb8ab`, preserved at `releases/v33/3907f47/0027d9e0…/`)
-- Installing replaces production `8e8108a`; requires you to **name this exact digest**.
+- Candidate: built from current HEAD; see `releases/v33/<head>/<digest>/`.
+- Installing replaces production `8e8108a`; requires you to **name the exact digest**.
 - Procedure: `docs/PHASE8_INSTALL_PROCEDURE.md` (backup-then-swap, `install_app.sh`; rollback via `rollback_vantage.sh`).
 - Not done automatically.
 
 ### 6. (Only if you want production-schema migration acceptance)
-- The synthetic migration is verified. Migrating a **real** isolated copy of the production DB needs your explicit authorization to copy it to a scratch path.
-- Not done automatically; production was never read for migration.
+- Synthetic migration is verified. Migrating a **real** isolated copy of the production DB needs your authorization to copy it to a scratch path. Not done automatically.
 
 ## Release decision for this candidate
-
-**CONDITIONAL GO** — V33 `3fbc12a` (digest `3513a4d5…b54e`):
-release-critical safety, migration (synthetic), native view-rendering, package
-identity and independent security review are accepted. Remaining gaps are the
-explicitly-optional live integrations and live interaction above. **GO does not
-authorize installation** — that needs step 5 explicitly.
+**CONDITIONAL GO** — release-critical safety, transport, migration (synthetic),
+native rendering + interaction, live V34 mission, package identity and
+independent security review are accepted. Remaining gaps are the explicitly
+optional live integrations (voice, authenticated AI Studio/ActionMesh, which is
+architecturally blocked) and live GUI interaction. **GO does not authorize
+installation** — that needs step 5 explicitly.
