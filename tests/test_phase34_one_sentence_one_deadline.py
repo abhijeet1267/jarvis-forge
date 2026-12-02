@@ -329,6 +329,46 @@ def test_every_urlopen_in_the_codebase_goes_through_the_deadline():
     assert offenders == [], f"urlopen without a total deadline at: {offenders}"
 
 
+def test_every_opener_open_site_is_deadline_guarded_or_a_loopback_probe():
+    """The urlopen() ratchet is blind to `opener.open()`.
+
+    Campaign 7 replaced the interop transport's ``urlopen()`` with a
+    ``build_opener(_NoRedirect()).open()`` to refuse redirects. That form does
+    not contain the substring ``urlopen(``, so the ratchet above silently
+    stopped covering the one *consequential* network call. This test pins every
+    ``opener.open(`` site: it must either carry the deadline guard (compute a
+    socket timeout from ``remaining_budget()`` / a total-deadline join) in its
+    window, or be one of the named loopback/probe readers where silence
+    bounding is the accepted risk.
+
+    A new ``opener.open(`` that is neither fails here and names its location.
+    """
+    #: Loopback discovery/probe readers: a local service that is down refuses
+    #: rather than hangs, so silence bounding is the accepted risk (same class
+    #: as the httpx silence-only sites pinned above).
+    loopback_probes = {
+        "jarvis/api/interop_routes.py",     # /interop discovery probe
+        "jarvis/interop/service_discovery.py",  # loopback service fingerprint
+        "jarvis/integrations/mcp_client.py",    # MCP loopback client
+    }
+    offenders = []
+    for path in sorted((ROOT / "jarvis").rglob("*.py")):
+        rel = str(path.relative_to(ROOT))
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"opener\.open\(", text):
+            line = text[:match.start()].count("\n") + 1
+            window = "\n".join(text.splitlines()[max(0, line - 12):line + 2])
+            if "remaining_budget()" in window or "socket_timeout" in window:
+                continue
+            if rel in loopback_probes:
+                continue
+            offenders.append(f"{rel}:{line}")
+    assert offenders == [], (
+        "opener.open() without a deadline guard at (add one or list it as a "
+        f"loopback probe if that is genuinely its class): {offenders}")
+
+
+
 def test_the_silence_only_sites_are_counted_not_forgotten():
     """A ratchet over what this phase did not convert.
 
