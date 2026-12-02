@@ -145,8 +145,35 @@ private mountpoint, a disposable `JARVIS_HOME`, and port 8799:
 `8e8108a` and its data were not touched. No system permission changed. No
 external service received project data or secrets.
 
-## 6. Release decision
+## 6. Android companion: device acceptance (R7, previously blocked)
 
+The task's recorded blockers were stale. With the on-disk ActionMesh toolchain
+(JDK 17, SDK android-34, emulator, eg34 AVD) and no network:
+- **Unit tests**: `:app:testDebugUnitTest --offline` → BUILD SUCCESSFUL, **148
+  tests / 0 failures** (summed from test-result XML).
+- **APK**: `app-debug.apk`, 19,137,126 bytes, sha256 `187250bb…ed2b`.
+- **Device runtime**: installed on the headless eg34 emulator; `MainActivity`
+  cold-launched in 681 ms; the full Compose UI rendered (Home / Command / Google
+  / Approvals / Devices / Settings), Settings reporting the real device id. Zero
+  crash-buffer entries.
+- **Certificate pinning, both directions, on the device.** The pairing form was
+  driven against a live gateway on :8766. A deliberate wrong fingerprint gave
+  "Certificate mismatch — … Nothing was stored", with logcat showing
+  `PinnedCertificateTrustManager$MismatchException` from a real
+  `SSLHandshakeException` — refused at TLS, before any app-layer request. The
+  real fingerprint + a real pairing code gave `POST /companion/pairing-redeem →
+  200` and authenticated `/health`, `/devices`, `/confirmations` through the
+  pinned gateway; the backend registered `phone_74ba9a7f` online.
+- **Stable identity**: the id after `pm clear` was the same `phone_74ba9a7f`,
+  verifying the fix that used to mint a new id per reinstall.
+- **Command round-trip**: on-device Command → `POST /command → 200` (542 ms) with
+  the assistant reply rendered in the transcript.
+
+Evidence screenshot: `build/artifacts/campaign8-android/command.png` (discarded
+by git, kept on disk). No production backend was contacted, no LAN mode widened,
+and the isolated backend/gateway/emulator were all shut down.
+
+## 7. Release decision
 **V33: GO** — conditional only on the owner installing it. Every release gate
 that can be closed without the owner's seat is closed and measured:
 
