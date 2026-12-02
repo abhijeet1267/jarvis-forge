@@ -56,6 +56,38 @@ MAX_BODY_BYTES = 256 * 1024
 #: does not answer promptly must not stall the caller.
 DEFAULT_BUDGET_SECONDS = 5.0
 
+#: The most exchanges ``UrllibTransport`` will have in flight at once, process-
+#: wide. A timed-out exchange cannot kill its worker thread (Python threads are
+#: not killable), so the only way to stop a live-but-slow peer from growing the
+#: abandoned-worker set without bound is to refuse to start more work while that
+#: many are still outstanding. A refused exchange sent nothing, so it is
+#: ``UNREACHABLE`` -- provably did not run -- never ambiguous.
+MAX_OUTSTANDING_EXCHANGES = 8
+
+_outstanding_lock = threading.Lock()
+_outstanding_count = 0
+
+
+def outstanding_exchanges() -> int:
+    """How many exchanges are currently in flight, including abandoned workers."""
+    with _outstanding_lock:
+        return _outstanding_count
+
+
+def _try_acquire_slot() -> bool:
+    global _outstanding_count
+    with _outstanding_lock:
+        if _outstanding_count >= MAX_OUTSTANDING_EXCHANGES:
+            return False
+        _outstanding_count += 1
+        return True
+
+
+def _release_slot() -> None:
+    global _outstanding_count
+    with _outstanding_lock:
+        _outstanding_count -= 1
+
 class AvailabilityState(str, Enum):
     """What ``discover()`` learned. Each value is a distinct, honest outcome."""
 
@@ -139,6 +171,10 @@ class TransportResult:
     error: Optional[str] = None
     #: True when the failure happened before any bytes were sent.
     connect_failed: bool = False
+    #: True when the exchange never started because the outstanding-exchange cap
+    #: was already reached. Nothing was sent; this is a refusal, not a failure
+    #: of a request that ran.
+    saturated: bool = False
     duration_ms: int = 0
 
     @property
@@ -188,7 +224,25 @@ class UrllibTransport(Transport):
         # the "whichever is smaller wins" rule true.
         from ..net import remaining_budget
 
-        socket_timeout = min(float(budget), remaining_budget())
+        # A refused exchange must not wait for a slot: the caller's deadline is
+        # already ticking, and a queue behind abandoned workers would turn one
+        # slow peer into an unbounded stall for every other service. The slot is
+        # held by the worker and released only when it truly finishes -- after
+        # its read fails or its socket times out -- so abandoned workers can
+        # never outnumber ``MAX_OUTSTANDING_EXCHANGES``.
+        if not _try_acquire_slot():
+            duration = int((time.monotonic() - started) * 1000)
+            return TransportResult(
+                sent=False, connect_failed=True, saturated=True,
+                duration_ms=duration,
+                error=(f"transport saturated: {MAX_OUTSTANDING_EXCHANGES} "
+                       "exchanges are still outstanding; this one was not sent"))
+
+        try:
+            socket_timeout = min(float(budget), remaining_budget())
+        except BaseException:
+            _release_slot()
+            raise
         box: dict = {}
 
         def run_it() -> None:
@@ -197,11 +251,21 @@ class UrllibTransport(Transport):
                                                         started)
             except BaseException as exc:  # noqa: BLE001 - surfaced below
                 box["error"] = exc
+            finally:
+                _release_slot()
 
         worker = threading.Thread(target=run_it, daemon=True)
-        worker.start()
+        try:
+            worker.start()
+        except BaseException:
+            _release_slot()
+            raise
         worker.join(max(0.0, float(budget)))
         if worker.is_alive():
+            # The worker still holds its slot and its socket; it releases the
+            # slot in ``run_it``'s ``finally`` once its read gives up. Any
+            # ``box["result"]`` it writes later is never read here: this frame
+            # has already returned the ambiguous timeout below.
             duration = int((time.monotonic() - started) * 1000)
             return TransportResult(sent=True, duration_ms=duration,
                                    error=f"total deadline ({budget:.1f}s) exceeded")

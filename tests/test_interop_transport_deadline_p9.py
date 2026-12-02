@@ -33,6 +33,17 @@ Evidence script (gitignored) with larger budgets and allocation measurement:
   always ``inf`` there. A 0.25 s ``request_budget`` does not cap the socket
   wait; only the caller's total deadline does. Pinned by
   ``test_sentence_budget_caps_socket_wait`` below.
+
+C8 (2026-12-02): growth was linear in the call count -- 30 timeouts against a
+live trickler left 30 abandoned workers and raised ``threading.active_count()``
+from 2 to 62 (measured in ``build/artifacts/c8-transport/evidence.py``). A
+process-wide cap of ``MAX_OUTSTANDING_EXCHANGES`` slots is now held by the
+worker and released only when it truly finishes. Measured after the fix: the
+same 30 calls plateau at 8 live workers and 22 typed "transport saturated"
+refusals; a 12-way concurrent burst yields 8 timeouts + 4 refusals; after the
+peer stops, slots are released and a healthy peer succeeds. A refused exchange
+never opened a socket, so it is provably unsent (``UNREACHABLE``), never a
+blind retry of an ambiguous consequential request.
 """
 
 from __future__ import annotations
@@ -44,7 +55,13 @@ import time
 
 import pytest
 
-from jarvis.interop._base import MAX_BODY_BYTES, Status, UrllibTransport
+from jarvis.interop._base import (
+    MAX_BODY_BYTES,
+    MAX_OUTSTANDING_EXCHANGES,
+    Status,
+    UrllibTransport,
+    outstanding_exchanges,
+)
 from jarvis.interop.ai_studio import AiStudioClient
 from jarvis.net import remaining_budget, request_budget
 
@@ -218,9 +235,10 @@ def _envelope() -> bytes:
 
 
 def _exchange(url: str, *, budget: float, method: str = "GET",
-              headers: dict[str, str] | None = None, body: bytes | None = None):
+              headers: dict[str, str] | None = None, body: bytes | None = None,
+              transport: UrllibTransport | None = None):
     started = time.monotonic()
-    result = UrllibTransport().exchange(
+    result = (transport or UrllibTransport()).exchange(
         method=method, url=url, headers=headers or {}, body=body, budget=budget)
     return result, time.monotonic() - started
 
@@ -235,6 +253,15 @@ def _interop_workers() -> list[threading.Thread]:
                 and "run_it" in getattr(target, "__qualname__", "")):
             found.append(thread)
     return found
+
+
+def _saturate(server: _Server) -> None:
+    """Abandon one worker per slot against a live trickler (budget > trickle gap)."""
+    for _ in range(MAX_OUTSTANDING_EXCHANGES):
+        _exchange(server.base + "/vantage/v1/inference", budget=0.2)
+    assert outstanding_exchanges() == MAX_OUTSTANDING_EXCHANGES, (
+        f"only {outstanding_exchanges()} slots held; the trickler likely "
+        "timed a worker out early")
 
 
 def _drain(server: _Server, baseline: int, seconds: float = 5.0) -> int:
@@ -366,43 +393,294 @@ def test_redirect_is_not_followed():
 # 7: repeated cancellations stay bounded; abandoned threads are measured.
 # ---------------------------------------------------------------------------
 
-def test_repeated_cancellations_are_bounded_and_abandoned_threads_drain():
-    """20 timed-out calls cost ~20x budget, not 20x the trickler's patience.
+def test_repeated_cancellations_are_bounded_by_the_outstanding_cap():
+    """30 timed-out calls against a live trickler never exceed the cap.
 
     Honest limitation measured here: a Python thread cannot be killed, so each
-    timeout leaves one daemon worker holding its socket. While the peer keeps
-    trickling they accumulate one per call; once the peer stops they exit. The
-    assertion is that growth is linear (bounded by the call count) and that the
-    process drains afterwards -- not that no thread ever exists.
+    timeout leaves one daemon worker holding its socket until its read fails.
+    ``MAX_OUTSTANDING_EXCHANGES`` bounds that set: once the cap is reached a new
+    exchange is refused (``saturated``) instead of spawning another abandoned
+    worker. The assertion is the fixed ceiling and the drain afterwards, not
+    "no thread ever exists".
     """
-    iterations = 20
-    budget = 0.15
+    iterations = 30
+    # Twice the trickler's 0.1 s cadence, so every worker is still alive (and
+    # holding its slot) while the loop runs.
+    budget = 0.2
     server = _Server(_trickle)
     baseline = threading.active_count()
+    workers_after_each = []
+    saturated_each = []
+    timeouts = 0
     try:
-        elapsed_each = []
         started = time.monotonic()
         for _ in range(iterations):
-            _, elapsed = _exchange(server.base + "/vantage/v1/inference",
-                                   budget=budget)
-            elapsed_each.append(elapsed)
+            result, elapsed = _exchange(server.base + "/vantage/v1/inference",
+                                        budget=budget)
+            workers_after_each.append(len(_interop_workers()))
+            if result.saturated:
+                saturated_each.append(elapsed)
+            else:
+                timeouts += 1
+                assert "deadline" in (result.error or ""), result.error
         total = time.monotonic() - started
-        workers_alive = len(_interop_workers())
 
+        assert timeouts == MAX_OUTSTANDING_EXCHANGES, (
+            f"expected the first {MAX_OUTSTANDING_EXCHANGES} calls to time out "
+            f"and the rest to be refused; got {timeouts} timeouts, "
+            f"{len(saturated_each)} saturated")
+        assert max(workers_after_each) == MAX_OUTSTANDING_EXCHANGES, (
+            f"outstanding workers exceeded the cap: {workers_after_each}")
+        assert all(e <= budget + SLACK for e in saturated_each), (
+            "a refused exchange waited for a slot instead of returning at once: "
+            f"{saturated_each}")
         assert total <= iterations * budget + 3.0, (
             f"{iterations} calls took {total:.2f}s; bounded cost is "
             f"~{iterations * budget:.1f}s")
-        assert min(elapsed_each) >= budget * 0.8, (
-            f"calls returned before their budget: {min(elapsed_each):.2f}s")
-        assert workers_alive == iterations, (
-            f"expected one abandoned worker per timeout while the peer still "
-            f"trickles; found {workers_alive} of {iterations}")
         active_after = _drain(server, baseline)
         assert _interop_workers() == [], "abandoned workers did not exit"
+        assert outstanding_exchanges() == 0, "a slot leaked after the drain"
         assert active_after <= baseline + 1, (
             f"threads after drain: {active_after}, baseline {baseline}")
     finally:
         server.close()
+
+
+def test_saturated_exchange_refuses_without_opening_a_socket():
+    """With every slot held, a new exchange sends nothing and says so honestly."""
+    server = _Server(_trickle)
+    baseline = threading.active_count()
+    try:
+        _saturate(server)
+        hits_before = server.hits
+        result, elapsed = _exchange(server.base + "/vantage/v1/inference",
+                                    budget=0.1)
+        assert result.saturated is True
+        assert result.sent is False, "a refused exchange must not claim it was sent"
+        assert result.connect_failed is True
+        assert "saturated" in (result.error or ""), result.error
+        assert result.status == 0
+        assert elapsed <= SLACK, f"refusal waited {elapsed:.2f}s"
+        assert server.hits == hits_before, (
+            "a refused exchange still opened a connection to the peer")
+    finally:
+        _drain(server, baseline)
+
+
+def test_saturated_consequential_call_is_unreachable_not_ambiguous():
+    """A refused request provably did not run -- and is never retried blindly.
+
+    Proven at the transport first: the refusal reports ``sent=False``. Then
+    through the classifier, a consequential call in that state is
+    ``UNREACHABLE`` with ``outcome_known is True`` -- we *know* the side effect
+    did not happen. It must not be reported as TIMEOUT/DROPPED (which would say
+    the outcome is unknown) and the sentence must not claim success.
+    """
+    server = _Server(_trickle)
+    baseline = threading.active_count()
+    try:
+        _saturate(server)
+        hits_before = server.hits
+        client = AiStudioClient(base_url=server.base, budget=0.2)
+        status, _, sentence = client.call(
+            "inference", {"prompt": "x"}, consequential=True)
+        assert status is Status.UNREACHABLE, status
+        assert status.outcome_known is True
+        assert "not sent" in sentence.lower(), sentence
+        assert "succeeded" not in sentence.lower(), sentence
+        assert server.hits == hits_before, (
+            "the refused consequential request reached the peer")
+    finally:
+        _drain(server, baseline)
+
+
+def test_slot_is_released_and_a_healthy_peer_succeeds_after_the_peer_stops():
+    """The cap must not permanently poison the transport once workers finish."""
+    server = _Server(_trickle)
+    healthy = _Server(_reply(200, _envelope()))
+    baseline = threading.active_count()
+    try:
+        _saturate(server)
+        _drain(server, baseline)
+        assert outstanding_exchanges() == 0, (
+            "abandoned workers exited without releasing their slots")
+        result, _ = _exchange(healthy.base + "/vantage/v1/inference", budget=1.0)
+        assert result.ok is True, result.error
+        assert result.saturated is False
+    finally:
+        server.close()
+        _drain(healthy, baseline)
+
+
+def test_slot_is_released_on_normal_completion():
+    """A successful exchange must not leak its slot (the worker's ``finally``)."""
+    server = _Server(_reply(200, _envelope()))
+    baseline = threading.active_count()
+    try:
+        before = outstanding_exchanges()
+        result, _ = _exchange(server.base + "/vantage/v1/inference", budget=1.0)
+        assert result.ok is True, result.error
+        assert outstanding_exchanges() == before, (
+            f"slot leaked after success: {before} -> {outstanding_exchanges()}")
+    finally:
+        _drain(server, baseline)
+
+
+def test_slot_is_released_when_the_worker_raises():
+    """An exception inside the worker still releases the slot (``finally``)."""
+    class _Exploding(UrllibTransport):
+        def _exchange_blocking(self, request, socket_timeout, started):
+            raise RuntimeError("boom")
+
+    before = outstanding_exchanges()
+    with pytest.raises(RuntimeError, match="boom"):
+        UrllibTransport.exchange(
+            _Exploding(), method="GET", url="http://127.0.0.1:1/x",
+            headers={}, body=None, budget=0.5)
+    assert outstanding_exchanges() == before, (
+        f"slot leaked after a worker exception: "
+        f"{before} -> {outstanding_exchanges()}")
+
+
+def test_concurrent_timeouts_respect_the_cap():
+    """A burst of 2x the cap yields exactly ``cap`` workers and ``cap`` refusals."""
+    parallel = MAX_OUTSTANDING_EXCHANGES + 4
+    budget = 0.2
+    server = _Server(_trickle)
+    baseline = threading.active_count()
+    results: list = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(parallel)
+
+    def _one() -> None:
+        barrier.wait()
+        result, elapsed = _exchange(server.base + "/vantage/v1/inference",
+                                    budget=budget)
+        with lock:
+            results.append((result, elapsed))
+
+    try:
+        threads = [threading.Thread(target=_one) for _ in range(parallel)]
+        started = time.monotonic()
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=budget + 5.0)
+        elapsed = time.monotonic() - started
+
+        assert len(results) == parallel, f"only {len(results)} calls returned"
+        timed_out = [r for r, _ in results if not r.saturated]
+        saturated = [r for r, _ in results if r.saturated]
+        assert len(timed_out) == MAX_OUTSTANDING_EXCHANGES, (
+            f"{len(timed_out)} calls held a slot; cap is "
+            f"{MAX_OUTSTANDING_EXCHANGES}")
+        assert len(saturated) == parallel - MAX_OUTSTANDING_EXCHANGES
+        assert len(_interop_workers()) == MAX_OUTSTANDING_EXCHANGES, (
+            f"workers above the cap: {len(_interop_workers())}")
+        assert elapsed <= budget + 3.0, f"burst took {elapsed:.2f}s"
+        assert all(r.sent is False for r in saturated)
+
+        _drain(server, baseline)
+        assert _interop_workers() == [], "abandoned workers did not exit"
+        assert outstanding_exchanges() == 0, "a slot leaked after the drain"
+    finally:
+        server.close()
+
+
+# ---------------------------------------------------------------------------
+# 8: a late success from an abandoned worker is discarded.
+#
+# ``exchange`` joins for ``budget`` and, when the worker is still alive, returns
+# an ambiguous timeout without ever reading ``box["result"]`` again. The worker
+# may still complete successfully afterwards -- that result belongs to a caller
+# that already gave up and must never be surfaced as the request's outcome.
+# ---------------------------------------------------------------------------
+
+class _RecordingTransport(UrllibTransport):
+    """Records what the (possibly abandoned) worker actually produced."""
+
+    def __init__(self) -> None:
+        self.completions: list = []
+        self.lock = threading.Lock()
+
+    def _exchange_blocking(self, request, socket_timeout, started):
+        result = super()._exchange_blocking(request, socket_timeout, started)
+        with self.lock:
+            self.completions.append(result)
+        return result
+
+
+def _late_success(server: _Server, conn: socket.socket) -> None:
+    """Trickle one byte per 50 ms, then complete a valid 200 long after the join."""
+    _read_request(conn)
+    body = _envelope()
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                 b"Content-Length: %d\r\n\r\n" % len(body))
+    for _ in range(10):
+        if _wait(server, 0.05):
+            return
+        try:
+            conn.sendall(body[:1])
+        except OSError:
+            return
+    try:
+        conn.sendall(body[1:])
+    except OSError:
+        pass
+
+
+def test_late_success_after_the_deadline_is_discarded():
+    transport = _RecordingTransport()
+    budget = 0.2
+    server = _Server(_late_success)
+    baseline = threading.active_count()
+    try:
+        result, elapsed = _exchange(server.base + "/vantage/v1/inference",
+                                    budget=budget, transport=transport)
+        assert elapsed <= budget + SLACK, f"late response held the call {elapsed:.2f}s"
+        assert result.ok is False
+        assert result.sent is True
+        assert "deadline" in (result.error or ""), result.error
+
+        # Wait for the abandoned worker to actually read the late 200.
+        deadline = time.monotonic() + 5.0
+        while _interop_workers() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not _interop_workers(), "the abandoned worker never exited"
+        assert transport.completions, "the worker never completed the exchange"
+        late = transport.completions[0]
+        assert late.ok is True, (
+            "fixture did not deliver a late success; the discard is not proven")
+        # The caller's answer is the timeout it returned; the late success is
+        # not, and cannot be, what the caller saw.
+        assert result is not late
+    finally:
+        _drain(server, baseline)
+
+
+def test_late_success_cannot_turn_a_consequential_timeout_into_success():
+    """The classifier sees the timeout before the late 200 exists; it stays unknown."""
+    budget = 0.2
+    server = _Server(_late_success)
+    baseline = threading.active_count()
+    try:
+        client = AiStudioClient(base_url=server.base, budget=budget)
+        status, envelope, sentence = client.call(
+            "inference", {"prompt": "x"}, consequential=True)
+        assert status in (Status.TIMEOUT, Status.DROPPED), status
+        assert status.outcome_known is False
+        assert envelope.result == {}
+        assert "unknown" in sentence.lower(), sentence
+
+        deadline = time.monotonic() + 5.0
+        while _interop_workers() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        # Even now that the response has physically arrived, the reported
+        # outcome stays TIMEOUT/DROPPED: it cannot be rewritten to success.
+        assert status is not Status.SUCCEEDED
+        assert status.outcome_known is False
+    finally:
+        _drain(server, baseline)
 
 
 # ---------------------------------------------------------------------------
