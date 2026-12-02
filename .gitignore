@@ -125,3 +125,13 @@ native/desktop_executor/vantage-desktop.staging
 # as if it were source.
 /Vantage.app/
 /Vantage.iconset/
+
+# Test residue that can land in the repo root if a test's working directory is
+# the checkout instead of a scratch JARVIS_HOME. The runtime profile belongs in
+# ~/.jarvis-forge, never in the source tree; keep a stray one out of commits.
+/jarvis.db
+/jarvis.db-shm
+/jarvis.db-wal
+/server.claim
+/voice/
+/companion/
