@@ -8,9 +8,13 @@ measured command.
 - **Resumed HEAD:** `5bb244d`.
 - **Campaign-8 HEAD:** see `git rev-parse HEAD`; 12 commits `5bb244d..HEAD`.
 - **Installed production:** `8e8108a` — untouched. Nothing installed. Nothing pushed.
-- **Candidate:** a fresh one is cut from the final campaign-8 HEAD (below); the
-  prior `5f63515`/`0099fab9…b842` is preserved in both the vault and the durable
-  mirror.
+- **Candidate (current):** `3d89d5f` / dmg
+  `5a174f3f17f36736d93ac1c496c5a67b8c55f0edb7bcc17ecc5e6bc9be12ba31` (107M,
+  signed, bundle stamped `revision=3d89d5f working_tree=clean`). Verified: the
+  DMG's payload contains `credential_store.py` and `data_studio_routes.py`;
+  package/manifest/candidate/native-isolation tests 34 passed. Preserved in the
+  vault and the durable mirror. The prior `5f63515`/`0099fab9…b842` is preserved
+  in both; it was stale by source once campaign-8 changed real product code.
 
 ## 2. Actual gaps closed this campaign
 
