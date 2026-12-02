@@ -49,12 +49,15 @@ from pathlib import Path
 
 import pytest
 
-#: The frozen bundle that shipped revision 4d165f4 (stamped in
-#: BUILD_PROVENANCE.txt). Overridable so a rebuilt bundle can be tested without
-#: editing the file; the default is the one this regression was written against.
+#: The frozen bundle to test. The historical default was an absolute path into
+#: the pre-consolidation checkout (/AppData/v27-product), which no longer exists
+#: -- so this test was *silently skipping* rather than proving isolation. The
+#: default is now this checkout's assembled bundle (assemble_app.sh writes
+#: Vantage.app at the repo root); VANTAGE_FROZEN_BUNDLE still overrides it.
+_DEFAULT_BUNDLE = (Path(__file__).resolve().parents[1] / "Vantage.app")
 BUNDLE = Path(os.environ.get(
     "VANTAGE_FROZEN_BUNDLE",
-    "/Users/abhijeetmiskin/AppData/v27-product/Vantage.app",
+    str(_DEFAULT_BUNDLE),
 ))
 RESOURCES = BUNDLE / "Contents" / "Resources"
 INTERPRETER = RESOURCES / "python" / "bin" / "python3.11"

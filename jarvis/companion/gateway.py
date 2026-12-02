@@ -812,6 +812,17 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
+        # When this gateway was spawned by the backend's CompanionServer, the
+        # backend's pid travels in the environment. End this process when that
+        # pid is gone: the backend's lifespan `finally` is the clean teardown,
+        # but nothing runs it when the backend is SIGKILLed or a test harness
+        # dies without unwinding -- and the child used to keep its port bound
+        # forever (measured: 7+ hours, certificate from a deleted home).
+        import os as _os
+
+        from .server import watch_parent_from_env
+
+        watch_parent_from_env(lambda: _os._exit(0))
         log.info("companion gateway starting", extra_fields={
             "port": s.companion_port,
             "cert_fingerprint": cert_fp[:16] + "...",

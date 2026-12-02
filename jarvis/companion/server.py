@@ -12,6 +12,9 @@ Security notes:
   exact file we generated (``verify=<cert>``); it never disables verification.
 - The child runs in its own process group; ``stop()`` signals the group so a
   uvicorn reload worker cannot outlive the request to quit.
+- The child also watches the pid that spawned it and exits when that process is
+  gone, so a backend killed without reaching its lifespan's ``finally`` cannot
+  leave the gateway bound (see ``COMPANION_PARENT_ENV``).
 - Certificate generation failures are fatal to *start* (a gateway without a
   valid cert would serve traffic it cannot authenticate), and are reported,
   not swallowed.
@@ -26,14 +29,16 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
 from ..config import Settings, get_settings
+from ..process import guardian_gone
 from .cert import CompanionCertError, ensure
 
 log = logging.getLogger("jarvis.companion.server")
@@ -41,6 +46,69 @@ log = logging.getLogger("jarvis.companion.server")
 HEALTH_PATH = "/companion/health"
 STARTUP_TIMEOUT_SECONDS = 15.0
 _STOP_GRACE_SECONDS = 10.0
+
+#: Environment variable the manager sets on the gateway child, naming the pid
+#: that spawned it. The child exits when that process is gone, so a gateway
+#: cannot outlive its backend even when the backend dies without reaching its
+#: lifespan's ``finally`` (SIGKILL, a test harness tearing down, os._exit).
+#:
+#: The manager sets it explicitly rather than inheriting whatever a launcher
+#: left in the environment: the gateway is a child of the *backend*, not of the
+#: Mac app, and watching the wrong pid would either kill the gateway early or
+#: never.
+COMPANION_PARENT_ENV = "JARVIS_COMPANION_PARENT_PID"
+
+#: How often the gateway child checks whether its parent is still alive.
+#: One second: the requirement is a bounded grace period, and a tighter poll
+#: buys nothing (the parent is already dead; the port just needs to be released).
+PARENT_POLL_SECONDS = 1.0
+
+
+def watch_parent(parent_pid: int, on_exit: Callable[[], None],
+                 *, interval: float = PARENT_POLL_SECONDS) -> Optional[threading.Thread]:
+    """Exit this process when ``parent_pid`` disappears. Returns the thread, or None.
+
+    ``on_exit`` is called from a daemon thread after the parent is gone; it is
+    expected to end the process immediately (the gateway's caller uses
+    ``os._exit``), because there is no correct work left to do once the backend
+    that owned this child is dead. Liveness is :func:`jarvis.process.guardian_gone`,
+    which checks reparenting first: the kernel reparents us to launchd the
+    moment the parent dies, so a pid that has been recycled by another process
+    cannot pass for the original.
+
+    ``parent_pid <= 1`` disarms the watchdog: a gateway started deliberately
+    detached (or from a shell that has already exited) has no parent whose
+    lifetime could bound it.
+    """
+    if parent_pid <= 1:
+        return None
+
+    def watch() -> None:
+        while True:
+            if guardian_gone(parent_pid):
+                on_exit()
+                return
+            time.sleep(interval)
+
+    thread = threading.Thread(target=watch, name="companion-parent-watchdog",
+                              daemon=True)
+    thread.start()
+    return thread
+
+
+def watch_parent_from_env(on_exit: Callable[[], None],
+                          *, interval: float = PARENT_POLL_SECONDS) -> Optional[threading.Thread]:
+    """Arm :func:`watch_parent` from the pid the manager recorded. None when unset.
+
+    Only :meth:`CompanionServer.start` sets :data:`COMPANION_PARENT_ENV`, so an
+    in-process or deliberately detached gateway is not armed -- and tests that
+    build the app with ``TestClient`` never acquire a watchdog tied to pytest's
+    own parent.
+    """
+    raw = os.environ.get(COMPANION_PARENT_ENV, "").strip()
+    if not raw.isdigit():
+        return None
+    return watch_parent(int(raw), on_exit, interval=interval)
 
 
 def _verified_context(cert: Path) -> ssl.SSLContext:
@@ -143,6 +211,16 @@ class CompanionServer:
 
         cert = Path(s.home) / "companion" / "companion.crt"
         key = Path(s.home) / "companion" / "companion.key"
+        # Tell the child which pid spawned it, so it can end itself when that
+        # process is gone. ``stop()`` remains the clean path; this is the
+        # backstop for every exit that does not reach it (SIGKILL, a crashed
+        # harness, os._exit), which is how a gateway outlived its backend and
+        # kept the port bound with a certificate from a deleted test home.
+        #
+        # Set explicitly, never inherited: the gateway is this process's child,
+        # so watching a launcher's pid from this environment would be wrong.
+        child_env = dict(os.environ)
+        child_env[COMPANION_PARENT_ENV] = str(os.getpid())
         # stderr -> a log file, not a pipe: a pipe fills at 64KB and would block a
         # chatty child; a file we can tail on failure never does.
         gw_log = Path(s.home) / "companion" / "gateway.log"
@@ -168,6 +246,7 @@ class CompanionServer:
             self._proc = subprocess.Popen(
                 cmd, cwd=str(repo_root),
                 stdout=subprocess.DEVNULL, stderr=log_fh,
+                env=child_env,
                 start_new_session=True,
             )
         except OSError as exc:

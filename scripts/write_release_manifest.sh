@@ -44,8 +44,15 @@ DMG_BYTES=$(stat -f%z "$DMG" 2>/dev/null || stat -c%s "$DMG")
 OUT="build/artifacts/release-candidate/RELEASE_MANIFEST.json"
 mkdir -p "$(dirname "$OUT")"
 
+# Use this checkout's interpreter, not a hardcoded absolute path: the repo was
+# consolidated into AppData/Vantage (2026-12), and the old hardcoded
+# /AppData/v27-product/.venv no longer exists, so the script failed before it
+# could write anything.
+PYTHON="${PYTHON:-.venv/bin/python}"
+[ -x "$PYTHON" ] || { echo "ERROR: no interpreter at $PYTHON (set PYTHON=...)" >&2; exit 1; }
+
 # Python builds the JSON so escaping is correct and the file is stable/readable.
-/Users/abhijeetmiskin/AppData/v27-product/.venv/bin/python - "$REVISION" "$TREE" "$VERSION" "$DMG" "$DMG_SHA" "$DMG_BYTES" "$OUT" <<'PY'
+"$PYTHON" - "$REVISION" "$TREE" "$VERSION" "$DMG" "$DMG_SHA" "$DMG_BYTES" "$OUT" <<'PY'
 import json, sys, datetime, subprocess
 rev, tree, version, dmg, sha, size, out = sys.argv[1:8]
 head = subprocess.run(["git","rev-parse","--short","HEAD"],capture_output=True,text=True).stdout.strip()
@@ -72,6 +79,6 @@ print(f"  {dmg}  sha256={sha}")
 PY
 
 echo "==> Verifying the manifest against its contract"
-/Users/abhijeetmiskin/AppData/v27-product/.venv/bin/python -m pytest \
+"$PYTHON" -m pytest \
     tests/test_release_manifest_contract.py tests/test_package_integrity.py \
     -q -p no:cacheprovider

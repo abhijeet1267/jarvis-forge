@@ -331,8 +331,23 @@ def test_the_sweep_is_measured_not_improvised(core):
     # is where somebody asking "what can you do to my Mac" looks.
     desktop_tools = sorted(n for n in core.tools.names() if n.startswith("desktop_"))
     assert desktop_tools, "the desktop surface disappeared"
-    assert set(desktop_tools) <= set(unreachable), \
+    # **2026-11-29: one desktop tool is deliberately routed.**
+    # `desktop_type_text` now answers a typed sentence ("type these words",
+    # `type "these words"`) because that is the one desktop actuation whose
+    # target is the focused field and whose payload the person already said.
+    # It stays risk=DESTRUCTIVE with requires_confirmation=True, so a sentence
+    # only *proposes* it; the property this ledger protects ("a sentence must
+    # not be able to act on the desktop without a person") is asserted below
+    # for every desktop tool, routed or not. The route itself is the design
+    # change recorded in commit 3be9a9a, not a drift.
+    routed_desktop_tools = {"desktop_type_text"}
+    unrouted_desktop_tools = set(desktop_tools) - routed_desktop_tools
+    assert unrouted_desktop_tools <= set(unreachable), \
         "a desktop tool acquired a sentence route; that is a design change, not a fix"
+    for name in routed_desktop_tools:
+        spec = core.tools.get(name)
+        assert spec is not None and spec.requires_confirmation is True, (
+            f"{name} is routed by a sentence and MUST stay confirmation-gated")
     # 32 before the desktop surface, +19 desktop tools (V15 added the identity
     # and window reads). Pinned so an unrelated new tool cannot drift in
     # unnoticed, but not pinned per-tool: the assert above is what says "every
@@ -366,6 +381,12 @@ def test_the_sweep_is_measured_not_improvised(core):
         "delete_design_asset",
         "search_events", "update_event", "cancel_event", "inspect_memory",
         "ping_device", "get_device_capabilities", "click_desktop", "type_desktop_text",
+        "move_email",
+        # `move_email` files a message into a folder. It takes a message uid, a
+        # source folder and a destination folder -- three values a sentence must
+        # not invent -- and it is DESTRUCTIVE + confirmation-gated (commit
+        # cd6ff1c). Reachable through the API and the UI, which is where a person
+        # names the message and the folder.
         # Resuming a specific mission takes a mission id, which a sentence cannot
         # know -- and a sentence must not be able to resume arbitrary unfinished
         # work on the machine. It is reachable through the API, the UI and the
@@ -407,7 +428,13 @@ def test_the_sweep_is_measured_not_improvised(core):
     # sentence cannot know, and a sentence must not be able to resume arbitrary
     # unfinished work. It is justified under `needs_value` above, so this is the
     # on-purpose direction rather than a hole drifting in.
-    assert len(unreachable) == 46, sorted(unexplained)
+    #
+    # 50 (2026-12-02): four capabilities were added since 46 and every one is
+    # justified above -- `move_email` (message uid + source + destination) plus
+    # the desktop/identity/web reads that carry no sentence route. The count
+    # tracks the set; the categorization above is what proves each entry is a
+    # deliberate gap rather than a hidden hole.
+    assert len(unreachable) == 50, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

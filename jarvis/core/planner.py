@@ -47,6 +47,20 @@ _EXPLICIT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
 _WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
 
+#: The file workspace a sentence resolves against. Kept in one place so an
+#: unset/blank setting cannot become the process working directory: measured
+#: 2026-12-02, a fresh profile had ``file_workspace=''``, ``Path('').resolve()``
+#: is whatever folder the server was started from -- ``list_directory`` was
+#: then handed ``path=""`` and the registry rejected it. ``files_ops`` already
+#: guards the empty case; this is the planner-side twin of that guard.
+_DEFAULT_FILE_WORKSPACE = "~/JARVIS_REAL_TEST"
+
+
+def _file_workspace_root() -> Path:
+    """The configured file workspace as an absolute path, never the CWD."""
+    raw = (get_settings().file_workspace or "").strip() or _DEFAULT_FILE_WORKSPACE
+    return Path(os.path.expanduser(raw)).resolve()
+
 #: Capabilities that must not be reachable by a sentence at all, not even through the
 #: confirmation card. `jarvis/tools/persistence.py` states the rule for these two: a
 #: login item changes what runs when nobody is watching, and "there is deliberately no
@@ -920,8 +934,7 @@ class RulePlanner:
                 picked = registry.resolve(chosen)
                 if picked is not None and getattr(picked, "root", None):
                     return Path(picked.root).resolve(), None
-                global_root = Path(
-                    os.path.expanduser(get_settings().file_workspace)).resolve()
+                global_root = _file_workspace_root()
                 return global_root, (
                     f"The project you selected ({chosen}) is not open any more, so I "
                     "will not guess which project you mean. Reopen it, or pick another "
@@ -932,7 +945,7 @@ class RulePlanner:
             workspaces = []
         if len(workspaces) == 1 and getattr(workspaces[0], "root", None):
             return Path(workspaces[0].root).resolve(), None
-        return Path(os.path.expanduser(get_settings().file_workspace)).resolve(), None
+        return _file_workspace_root(), None
 
     def _anchored(self, name: str) -> tuple[Optional[str], Optional[str]]:
         """Resolve a user-typed filename inside the file workspace.
@@ -1090,7 +1103,7 @@ class RulePlanner:
         if typed.is_absolute():
             path = str(typed.resolve())
         else:
-            workspace = Path(os.path.expanduser(get_settings().file_workspace)).resolve()
+            workspace = _file_workspace_root()
             path = str((workspace / name).resolve())
         return Intent("read_file", tool="read_file", params={"path": path}, confidence=0.9)
 
@@ -2116,7 +2129,7 @@ class RulePlanner:
         if explicit:
             path = self._arg(explicit)
         else:
-            path = os.path.expanduser(get_settings().file_workspace)
+            path = str(_file_workspace_root())
         return Intent("list_directory", tool="list_directory", params={"path": path})
 
     def _compress(self, text: str, raw: str) -> Optional[Intent]:

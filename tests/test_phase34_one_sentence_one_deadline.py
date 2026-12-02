@@ -356,8 +356,16 @@ def test_the_silence_only_sites_are_counted_not_forgotten():
             silence_only.append(f"{path.relative_to(ROOT)}:{match.group(1)}")
     # The exact set of silence-only sites, pinned as a multiset (calendar_provider
     # has four distinct call sites, each 20.0). Re-record only on a deliberate change.
+    #
+    # 2026-12-02: app.py has two, not one. The second (the companion re-trust
+    # proxy to `https://127.0.0.1:<companion_port>/companion/re-trust`) is the
+    # same shape as the first: a loopback read of the local companion gateway
+    # with TLS verification against the generated cert. A gateway that is down
+    # answers by refusing rather than by hanging, so silence-bounding is the
+    # acceptable risk there until measured otherwise -- re-recorded, not widened.
     from collections import Counter
     expected = Counter([
+        "jarvis/api/app.py:10.0",
         "jarvis/api/app.py:10.0",
         "jarvis/companion/gateway.py:30.0",
         "jarvis/integrations/calendar_provider.py:20.0",

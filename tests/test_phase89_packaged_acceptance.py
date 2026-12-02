@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,8 +10,17 @@ from pathlib import Path
 # built by `make app` in macos/Vantage. The obsolete Tk launcher (build_app.py ->
 # dist/Vantage.app, com.jarvisforge.app) was retired, so these checks now verify the
 # current reproducible build rather than the removed one.
+#
+# `assemble_app.sh` writes the bundle to the REPO ROOT (Vantage.app), not to
+# macos/Vantage/. The old path pointed at a directory that is never created, so
+# these checks failed with "run make app" even on a machine where `make app` had
+# just succeeded. Accept an explicit bundle via VANTAGE_FROZEN_BUNDLE so a
+# packaged run can point this at the exact frozen candidate.
 REPO = Path(__file__).resolve().parents[1]
-APP_PATH = REPO / "macos" / "Vantage" / "Vantage.app"
+APP_PATH = Path(os.environ.get(
+    "VANTAGE_FROZEN_BUNDLE",
+    str(REPO / "Vantage.app"),
+))
 
 
 class TestCleanBuildVerification:
