@@ -10015,3 +10015,50 @@ checks green.
 
 **Not verified.** The installed app was not launched (no GUI session); the
 full 6800-test suite was run by a concurrent session, not this one.
+
+---
+
+## Campaign 7 + Campaign 8 (2026-12-02): final closure and missing features
+
+Campaign 7 closed transport cancellation, preserved every release binary, and
+established native view acceptance. Campaign 8 then built the concrete missing
+implementation the earlier campaigns had left open — all verified, all committed:
+
+- **Secure credential architecture** (`jarvis/security/credential_store.py`):
+  macOS Keychain via the `security` CLI; the secret never enters `jarvis.db`,
+  settings, manifests, logs, or model context. A connection releases it only for
+  the exact service+endpoint its non-secret record names; a wrong host or a
+  redirect raises `ConnectionMismatch` and sends nothing. 8 store tests + 3
+  binding tests (real Keychain round-trips). Honest limit: it cannot shield
+  against same-user code that holds the keychain item.
+- **Native Data Studio** (`DataStudioView.swift`) and **Owner Acceptance Center**
+  (`OwnerAcceptanceCenterView.swift`) — neither view existed. Both render
+  headlessly; data-studio verified L4 with a real import→analyze round-trip.
+- **Deterministic "model" failures** (22) traced to real defects, not the
+  environment: phase39b non-git scratch fell into `create_worktree`; phase42/r23
+  hit a third goal-interpreter `complete_json` call that a stub didn't answer and
+  mission_goals didn't catch. All fixed; no test weakened.
+- **Transport resource bounds**: 8-slot outstanding-exchange cap; a late result
+  proven discarded; a new ratchet covers `opener.open()` sites.
+- **Structured-output reliability**: tolerant-but-strict `_parse_file_blocks`;
+  `_choose_model` prefers recent structured-output success.
+- **Durable retention**: `scripts/mirror_release_vault.sh` populates
+  `~/AppData/Vantage-releases` outside any checkout, digest-verified.
+- **One bundle contract**: `jarvis/release_bundle.resolve_bundle`.
+
+**Candidate:** `3d89d5f` / dmg `5a174f3f…ba31`, cut from campaign-8 HEAD,
+payload verified to contain the credential store and data-studio routes,
+preserved in the vault and the durable mirror.
+
+**Final regression:** 6671 passed, 82 skipped, 1 xfailed, 0 failed (24:17).
+**Packaged-DMG acceptance** re-run in isolation (the Campaign-7 attempt failed
+on a mount collision): the bundle's own binary answered identity at 3d89d5f on
+a disposable profile, served the dashboard, reported honest acceptance status,
+computed the data-studio analysis, and exited cleanly on SIGTERM leaving no
+orphaned children.
+
+**Decision:** V33 GO (owner installs). V38 CONDITIONAL GO — software complete;
+remaining items are owner-held (scoped AI Studio/ActionMesh credentials, live
+interactive voice seat, production-schema migration authorization, interactive
+acceptance). Production `8e8108a` untouched. Nothing installed or pushed.
+Full report: `docs/CAMPAIGN8_REPORT.md`.
