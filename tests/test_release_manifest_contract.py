@@ -39,15 +39,16 @@ RESOURCES = APP / "Contents" / "Resources"
 MANIFEST = REPO / "build" / "artifacts" / "release-candidate" / "RELEASE_MANIFEST.json"
 
 #: Paths that may change between a frozen artifact and a later HEAD without
-#: invalidating the artifact: documentation, evidence, release records, and the
+#: invalidating the artifact: documentation, evidence, release records, the
 #: durable task queue (``.autodev/tasks.json`` is release bookkeeping, not
-#: shipped code). ``releases/`` is the immutable release vault -- its README,
-#: SHA256 and manifest files RECORD an artifact that already exists; they are
-#: never part of the bundle, so recording a candidate after its build cannot
-#: make that build stale. Without this, committing the candidate record for
-#: ``10bb8ab`` made the very artifact it records fail this gate.
+#: shipped code), tests, and the gitignore. ``releases/`` is the immutable
+#: release vault -- its README, SHA256 and manifest files RECORD an artifact that
+#: already exists; they are never part of the bundle, so recording a candidate
+#: after its build cannot make that build stale. ``tests/`` is likewise not
+#: shipped in the app bundle (which carries ``jarvis/``), so a later test change
+#: does not stale the artifact; ``.gitignore`` is repository bookkeeping.
 _DOC_PREFIXES = ("docs/", "build/", "audit/", "benchmarks/", ".autodev/",
-                 "releases/")
+                 "releases/", "tests/")
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg")
 
 
@@ -87,6 +88,8 @@ def _is_doc_path(path: str) -> bool:
     normalised = os.path.normpath(path)
     if normalised.startswith(".." + os.sep) or normalised == "..":
         return False
+    if normalised == ".gitignore":
+        return True
     return normalised.startswith(_DOC_PREFIXES) or normalised.endswith(_DOC_SUFFIXES)
 
 
