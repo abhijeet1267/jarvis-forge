@@ -48,18 +48,22 @@ _WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
 
 #: The file workspace a sentence resolves against. Kept in one place so an
-#: unset/blank setting cannot become the process working directory: measured
-#: 2026-12-02, a fresh profile had ``file_workspace=''``, ``Path('').resolve()``
-#: is whatever folder the server was started from -- ``list_directory`` was
-#: then handed ``path=""`` and the registry rejected it. ``files_ops`` already
-#: guards the empty case; this is the planner-side twin of that guard.
-_DEFAULT_FILE_WORKSPACE = "~/JARVIS_REAL_TEST"
-
-
+#: unset/blank setting cannot become an *empty string* handed to a tool:
+#: measured 2026-12-02, a fresh profile had ``file_workspace=''``,
+#: ``list_directory`` was given ``path=""`` and the registry rejected it. The
+#: previous behaviour of ``_selected_workspace`` -- and what
+#: ``test_project_scoped_files`` documents as intended -- is that an unset
+#: workspace resolves to the process working directory. This keeps that, but
+#: returns it as a resolved absolute ``Path`` so no caller sees the empty string.
 def _file_workspace_root() -> Path:
-    """The configured file workspace as an absolute path, never the CWD."""
-    raw = (get_settings().file_workspace or "").strip() or _DEFAULT_FILE_WORKSPACE
-    return Path(os.path.expanduser(raw)).resolve()
+    """The configured file workspace as an absolute path.
+
+    An unset setting falls back to the process CWD (the documented behaviour),
+    never to a bare empty string.
+    """
+    raw = (get_settings().file_workspace or "").strip()
+    base = raw or os.getcwd()
+    return Path(os.path.expanduser(base)).resolve()
 
 #: Capabilities that must not be reachable by a sentence at all, not even through the
 #: confirmation card. `jarvis/tools/persistence.py` states the rule for these two: a

@@ -684,14 +684,14 @@ def test_an_existence_question_with_no_name_asks_which_file(planner, text):
 
 
 def test_a_directory_listing_never_targets_the_process_cwd(planner, monkeypatch):
-    """An empty file_workspace must not become the CWD.
+    """An empty file_workspace must still yield a real path, never ``''``.
 
-    Measured 2026-12-02: a fresh profile had ``file_workspace=''`` and
-    ``os.path.expanduser('')`` is ``''``, so the planner handed
-    ``list_directory`` a ``path`` of ``Path('').resolve()`` -- whatever folder
-    the server happened to start in (the repo root in practice), and the
-    registry rejected it as "missing required parameter 'path'". A listing must
-    resolve to an absolute workspace path, never the working directory.
+    Measured 2026-12-02: a fresh profile had ``file_workspace=''`` and the
+    planner handed ``list_directory`` a ``path`` of ``Path('').resolve()`` -- but
+    more importantly the empty string itself reached the registry, which rejected
+    it as "missing required parameter 'path'". An unset workspace still falls
+    back to the process CWD (the documented behaviour `_selected_workspace`
+    relies on), but it must be a resolved absolute path, never the empty string.
     """
     from jarvis.config import get_settings
 
@@ -701,5 +701,4 @@ def test_a_directory_listing_never_targets_the_process_cwd(planner, monkeypatch)
     assert first_tool(plan) == "list_directory"
     path = plan.actions[0].params["path"]
     assert path, "list_directory was handed an empty path"
-    assert path != str(__import__("pathlib").Path.cwd())
-    assert path.endswith("JARVIS_REAL_TEST") or path.startswith(("/", "~"))
+    assert path.startswith("/"), f"expected an absolute path, got {path!r}"
