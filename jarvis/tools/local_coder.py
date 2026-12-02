@@ -95,11 +95,88 @@ _SYSTEM_PROMPT = (
     "is file contents in the format above; you never run commands."
 )
 
-_FILE_BLOCK_RE = re.compile(
-    r"=== FILE:\s*(?P<path>[^\n=]+?)\s*===\r?\n(?P<body>.*?)\r?\n?=== END FILE ===",
-    re.DOTALL,
-)
 _DIFF_FENCE_RE = re.compile(r"```(?:diff|patch)\r?\n(?P<body>.*?)```", re.DOTALL)
+
+#: One line that OPENS a file block. Tolerant of the benign cosmetic variants a
+#: local model actually emits (measured, campaign 7, 2026-11-30: mist-8b closed
+#: blocks with ``--- END FILE ---`` instead of the contracted
+#: ``=== END FILE ===``): either ``=`` or ``-`` runs as the marker, any case for
+#: ``FILE``, any spacing around the colon, and the trailing marker is optional.
+#: The *structure* stays strict -- the opener must be its own line and must name
+#: a path; prose that merely mentions "FILE" is not a delimiter.
+_OPEN_LINE_RE = re.compile(
+    r"^[ \t]*(?P<mark>={2,}|-{2,})[ \t]*FILE[ \t]*:[ \t]*(?P<path>.+?)"
+    r"[ \t]*(?P<trail>={2,}|-{2,})?[ \t]*$",
+    re.IGNORECASE,
+)
+#: One line that CLOSES a file block, with the same tolerances. A closer may
+#: repeat the path (some models do); :func:`_parse_file_blocks` requires it to
+#: match the opener when present, so a mismatched name is refused rather than
+#: applied to the wrong file.
+_CLOSE_LINE_RE = re.compile(
+    r"^[ \t]*(?P<mark>={2,}|-{2,})[ \t]*END[ \t]+FILE[ \t]*"
+    r"(?P<path>[^=\-\n]*?)[ \t]*(?P<trail>={2,}|-{2,})?[ \t]*$",
+    re.IGNORECASE,
+)
+
+#: The task label :mod:`jarvis.interop.capability_registry` files local-model
+#: evidence under. One string, so the recorder and the selector cannot drift.
+SELECTION_TASK = "coding"
+
+
+def _parse_file_blocks(reply: str) -> Tuple[List[Tuple[str, str]], str]:
+    """Parse ``=== FILE: path ===`` blocks tolerating benign delimiter variants.
+
+    Returns ``(blocks, "")`` on success, where each block is ``(raw_path, body)``.
+    Returns ``(blocks_so_far, reason)`` when the reply is structurally broken --
+    an opener with no closer, a new opener before the current block closed, a
+    stray closer, or a closer that names a different file. Callers must refuse
+    the whole reply when ``reason`` is non-empty: applying a partial set would
+    silently drop the file whose block was malformed, and the file on disk is
+    the only artefact the caller can inspect afterwards.
+
+    Accepted (measured on this machine's models, campaign 7):
+      * ``=== FILE: p ===`` ... ``=== END FILE ===``  (the contracted form)
+      * ``--- FILE: p ---`` ... ``--- END FILE ---``  (mist-8b's slip)
+      * ``=== file: p ===``, ``=== END  FILE ===``    (case / spacing)
+      * ``=== END FILE: p ===``                       (closer repeats the path)
+    Refused: no closer at all, a nested opener, a stray closer, a closer whose
+    repeated path differs from the opener's.
+    """
+    blocks: List[Tuple[str, str]] = []
+    lines = reply.splitlines()
+    index = 0
+    while index < len(lines):
+        opener = _OPEN_LINE_RE.match(lines[index])
+        if opener is None:
+            if _CLOSE_LINE_RE.match(lines[index]):
+                return blocks, (f"line {index + 1} closes a file block that was "
+                                "never opened")
+            index += 1
+            continue
+        path = opener.group("path").strip()
+        body: List[str] = []
+        closer = None
+        cursor = index + 1
+        while cursor < len(lines):
+            if _OPEN_LINE_RE.match(lines[cursor]):
+                return blocks, (f"a new file block starts on line {cursor + 1} "
+                                f"before the block for {path!r} was closed")
+            closer = _CLOSE_LINE_RE.match(lines[cursor])
+            if closer is not None:
+                break
+            body.append(lines[cursor])
+            cursor += 1
+        if closer is None:
+            return blocks, (f"the block for {path!r} has no closing 'END FILE' "
+                            "marker")
+        named = (closer.group("path") or "").strip().strip("`'\"")
+        if named and named != path.strip("`'\""):
+            return blocks, (f"the closing marker names {named!r} but the block "
+                            f"was opened for {path!r}")
+        blocks.append((path, "\n".join(body)))
+        index = cursor + 1
+    return blocks, ""
 
 
 class _Unsafe(ValueError):
@@ -163,7 +240,16 @@ class LocalCoder:
 
     @staticmethod
     def _choose_model(names: List[str]) -> Optional[str]:
-        """Prefer a coding-capable model, else the first usable (non-embedding) one."""
+        """Prefer a coding-capable model, else the first usable (non-embedding) one.
+
+        The name tiers are only the *cold start*: when the measured capability
+        registry (``jarvis.interop.capability_registry``) has structured-output
+        evidence for the coding task -- recorded by :meth:`_record_outcome` --
+        that evidence decides, because a name like ``mist-8b`` says nothing
+        about whether the model emits the required file-block contract (campaign
+        7: it did not, 16/16 on one fixture). With no evidence the historical
+        name heuristic is used unchanged.
+        """
         usable = [n for n in names if "embed" not in n.lower()]
         if not usable:
             return None
@@ -177,7 +263,43 @@ class LocalCoder:
             return 2
 
         # Stable: ``min`` keeps the first-listed name among equal tiers.
-        return min(usable, key=tier)
+        ordered = sorted(usable, key=tier)
+        # Cold start is the name heuristic, unchanged. Only *measured* evidence
+        # is allowed to override it -- the registry's own size hint must not
+        # re-rank names before anyone has observed this task on this machine.
+        try:
+            from ..interop.capability_registry import DEFAULT_REGISTRY, choose_model
+
+            if any(DEFAULT_REGISTRY.recent_success_for_task(n, SELECTION_TASK)
+                   or DEFAULT_REGISTRY.recent_structured_failure_for_task(
+                       n, SELECTION_TASK)
+                   for n in ordered):
+                model = str(choose_model(ordered, task=SELECTION_TASK).model_id or "")
+                if model in usable:
+                    return model
+        except Exception:  # noqa: BLE001 - selection evidence is best-effort
+            pass
+        return ordered[0]
+
+    @staticmethod
+    def _record_outcome(model: str, ok: bool, reason: str = "") -> None:
+        """File one structured-output observation into the capability registry.
+
+        ``ok`` means *the reply parsed and applied*, not *the model answered*:
+        campaign 7's failure was a well-formed completion whose delimiter the
+        contract refused, and the whole point of the ledger is to remember that
+        a model can be reachable and still unusable for structured work.
+        """
+        if not model:
+            return
+        try:
+            from ..interop.capability_registry import DEFAULT_REGISTRY
+
+            DEFAULT_REGISTRY.record(model, task=SELECTION_TASK,
+                                    structured_ok=bool(ok),
+                                    failure_reason=(reason or "")[:200])
+        except Exception:  # noqa: BLE001 - evidence must never fail an edit
+            pass
 
     def available(self) -> Tuple[bool, str]:
         """Is a coding server reachable with a model, and which one was chosen?
@@ -258,8 +380,10 @@ class LocalCoder:
             return result
         except _ApplyError as exc:
             result["error"] = str(exc)
+            self._record_outcome(self._active_model, False, str(exc))
             return result
 
+        self._record_outcome(self._active_model, True)
         result["ok"] = True
         result["changed"] = changed
         result["diff"] = self._git_diff(root, changed)
@@ -381,9 +505,18 @@ class LocalCoder:
 
     def _apply(self, reply: str, root: Path, max_files: int) -> List[str]:
         """Turn the model's reply into on-disk changes, or raise without writing."""
-        replacements = _FILE_BLOCK_RE.findall(reply)
+        replacements, problem = _parse_file_blocks(reply)
+        if replacements and problem:
+            # A reply can carry one good block and one broken one. Applying the
+            # good one would report ok=True while silently dropping the other,
+            # and the caller grades the filesystem -- so refuse the whole reply.
+            raise _ApplyError(
+                f"the model's answer had malformed file blocks: {problem}")
         if replacements:
             return self._apply_replacements(replacements, root, max_files)
+        if problem:
+            raise _ApplyError(
+                f"the model's answer had malformed file blocks: {problem}")
         diff = "\n".join(m.group("body") for m in _DIFF_FENCE_RE.finditer(reply))
         if diff.strip():
             return self._apply_diff(diff, root, max_files)

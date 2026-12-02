@@ -37,10 +37,21 @@ from jarvis.core.models import CommandRequest, Plan, PolicyDecision, RiskLevel
 class _Router:
     """Stands where `ModelRouter` will.
 
-    ``answers`` is consumed one per JSON call, so a test can say "the model
-    first answers conversationally, then proposes". ``asked`` records every
-    question, which is how a test proves the model was *not* asked when it
-    should not have been.
+    ``answers`` holds the model's *speech and proposals* in order, so a test
+    can say "the model first answers conversationally, then proposes": the
+    conversational call consumes one answer and the proposal call consumes the
+    next.
+
+    The orchestrator also asks a third question before either of those: for a
+    sentence the rules did not route it asks the *goal interpreter*
+    (``mission_goals.interpret``) whether the sentence is a typed goal. That is
+    a distinct question with a distinct prompt, so it is answered here as a
+    refusal -- this build supports exactly one goal family, a scratch note, and
+    a sentence naming no note is "unsupported" by the interpreter's own
+    contract. Answering it here rather than burning a queued answer is what
+    keeps ``answers`` meaning "conversation, then proposal"; the call is still
+    recorded in ``json_asked``, so a test that proves the model was *not* asked
+    to plan keeps working.
     """
 
     def __init__(self, answers: Optional[List[Any]] = None):
@@ -59,6 +70,10 @@ class _Router:
     async def complete_json(self, system, user, *, task_type="planning", complexity="normal",
                             timeout=30.0, history=None):
         self.json_asked.append({"system": system, "user": user, "task_type": task_type})
+        # The goal interpreter's own prompt. Answered without consuming an
+        # `answers` entry (see the class docstring).
+        if "Allowed shape" in (system or "") and "create_scratch_note" in (system or ""):
+            return {"goal": "unsupported"}
         if not self.answers:
             return None
         answer = self.answers.pop(0)
@@ -497,3 +512,54 @@ def test_the_parse_helper_reports_why_a_reply_is_not_a_proposal():
     with pytest.raises(ModelProposalError):
         ModelPlanner._parse("[1,2]")
     assert ModelPlanner._parse('{"kind": "answer"}') == {"kind": "answer"}
+
+
+def test_a_plan_is_never_shown_as_the_conversational_reply(core, armed):
+    """A protocol object is a plan, not prose, and must not be echoed as one.
+
+    The chat call and the proposal call share a router (here, a stub), so a
+    model -- or an answer meant for the other question -- can arrive on the
+    conversational call as `{"kind": "action", ...}`. Rendering that verbatim
+    put the raw JSON on screen as the assistant's whole reply (measured
+    2026-12-02: the proposal's own params became the answer).
+
+    The proposal call is left with no answer here, so the conversational
+    answer is the whole reply -- the one case where the leak was visible. The
+    protocol object must be withheld and the reply must say so.
+    """
+    armed.answers.append({"kind": "action", "tool": "battery_status", "params": {}})
+    response = _ask(core, "wobbleth from glintar")
+    assert '"kind": "action"' not in response.reply, response.reply
+    assert "params" not in response.reply, response.reply
+    assert "plan instead of an answer" in response.reply, response.reply
+    assert response.actions == [], "with no proposal answer, nothing may run"
+
+
+def test_the_protocol_guard_withholds_only_the_protocol(core):
+    """The guard's boundary: a plan is withheld; prose about a plan is not.
+
+    A model that *answers* in prose -- even quoting a JSON example -- is giving
+    an answer and must be shown. Only an answer that is the protocol object
+    itself is withheld. `ModelPlanner._parse` is deliberately lenient (it pulls
+    an object out of any prose), so this guard cannot simply reuse it.
+    """
+    from jarvis.core.orchestrator import JarvisCore
+
+    withheld = [
+        '{"kind": "action", "tool": "battery_status", "params": {}}',
+        '{"kind": "answer", "text": "Paris."}',
+        '  {"kind": "clarify", "question": "Which app?"}\n',
+        '```json\n{"kind": "action", "tool": "battery_status", "params": {}}\n```',
+    ]
+    for answer in withheld:
+        assert JarvisCore._protocol_kind(answer), answer
+
+    shown = [
+        "The capital of France is Paris.",
+        'Here is an example: {"kind": "action", "tool": "x"} -- but I did not run it.',
+        '{"tool": "battery_status", "params": {}}',  # no protocol `kind`
+        '{"kind": "opinion", "text": "maybe"}',      # not one of the three kinds
+        "",
+    ]
+    for answer in shown:
+        assert JarvisCore._protocol_kind(answer) is None, answer
