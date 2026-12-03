@@ -491,6 +491,14 @@ class LocalCoder:
                 continue
             if str(rel) in forbidden or candidate.name in forbidden:
                 continue
+            # Never offer a TEST file as an edit candidate, even when the task
+            # sentence names it. A repair prompt quotes the failing test line,
+            # which names a test file; treating that as an edit target made the
+            # model rewrite the spec, which the write guard then refused --
+            # aborting an otherwise-productive attempt (measured 2026-12-03).
+            # The fallback branch already excludes tests for the same reason.
+            if _looks_like_test(rel.parts):
+                continue
             if candidate.is_file() and _is_text_file(candidate):
                 if candidate not in named:
                     named.append(candidate)

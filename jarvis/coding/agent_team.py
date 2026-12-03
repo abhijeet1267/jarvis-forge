@@ -302,8 +302,14 @@ async def _try_local_coder(prompt: str, worktree_path: str,
         try:
             outcome = await _asyncio.to_thread(
                 run_engineering_task, prompt, Path(worktree_path),
-                max_iterations=2,
-                max_seconds=max(60.0, timeout * 1.5),
+                # Three attempts: an initial edit plus two repairs. Measured
+                # 2026-12-03: a small local model needed exactly two repair
+                # rounds to pass a real acceptance test, and a budget of two
+                # (one repair) reported a task FAILED that a third attempt
+                # completed. The loop stops early when a pass or no-progress
+                # is detected, so three costs nothing on an easy task.
+                max_iterations=3,
+                max_seconds=max(90.0, timeout * 1.5),
                 coder=coder,
             )
         except Exception as exc:  # noqa: BLE001
