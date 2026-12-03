@@ -10139,4 +10139,8 @@ launch **1.26 s median**.
 **Final decision: CONDITIONAL GO on `fd5d4c5`** — conditions are the owner's
 live credentials for AI Studio/ActionMesh, the UI task-count/route-cap mismatch
 (`Tasks: 1...10` vs clamp to 6), in-process-only registry evidence, and
-installation/push remaining the owner's explicit act.
+installation/push remaining the owner's explicit act. The 6835-test suite was
+last measured on `d91f116`; the only shipped-path changes since are two release
+tooling scripts (no runtime code), both exercised live, with
+`test_release_pipeline` + `test_release_manifest_contract` **7/7** on this tree.
+A full-suite re-run on `fd5d4c5` was not performed — the honest evidence boundary.

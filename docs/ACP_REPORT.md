@@ -703,3 +703,12 @@ passes 3/3 through the HTTP API on this code. Conditions (not release blockers):
 2. The UI `Tasks: 1...10` vs route cap of 6 mismatch above.
 3. Registry evidence is in-process only, not persisted across restarts.
 4. Installation, and any push/publish, remain the owner's explicit act.
+
+**Test-coverage note for this candidate.** The 6835-test suite was measured on
+`d91f116`. Since then the only shipped-path changes are two release tooling
+scripts (`scripts/measure_app_startup.py`, `scripts/verify_packaged_app.sh`);
+no runtime code changed. Both were exercised live in the build sequence (the
+verifier selected the fresh bundle and passed; the measurement produced 1.26 s),
+and `tests/test_release_pipeline.py` + `tests/test_release_manifest_contract.py`
+pass **7/7** on this tree. A full-suite re-run on `fd5d4c5` was not performed;
+that is the honest boundary of the evidence.
