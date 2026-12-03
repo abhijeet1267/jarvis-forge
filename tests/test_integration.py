@@ -208,3 +208,38 @@ def test_only_completed_tasks_are_planned(repo: Path, tmp_path: Path):
     report = _report([("ta", branch_a, COMPLETED), ("tb", "wt/nope", FAILED)])
     plan = plan_integration(repo, report)
     assert [s["task_id"] for s in plan["steps"]] == ["ta"]
+
+def test_a_task_changing_an_undeclared_file_is_not_integrated(repo: Path, tmp_path: Path):
+    """Final diff validation: a worker may only change its declared writes.
+
+    The coder scopes the edit, but the diff is taken from git, so a shell-capable
+    adapter could touch a file it did not own. Such a task must be refused before
+    integration, not silently merged (measured defect, directive P0 §12).
+    """
+    branch = _branch_with_changes(repo, tmp_path, "sneaky",
+                                  {"a.txt": "declared\n", "b.txt": "UNDECLARED\n"})
+    report = {"ok": True, "tasks": [{
+        "id": "t1", "state": COMPLETED, "diff": "", "files_changed": 2,
+        "error": None, "branch": branch, "writes": ["a.txt"],
+    }]}
+    plan = plan_integration(repo, report)
+    assert plan["ok"] is True
+    step = plan["steps"][0]
+    assert step.get("out_of_scope") == ["b.txt"], step
+
+    result = apply_integration(repo, plan, approve=True)
+    # The out-of-scope task is skipped, and b.txt never lands in the project.
+    assert result["applied"] == []
+    assert not (repo / "b.txt").exists(), "an undeclared file was integrated"
+
+
+def test_a_task_within_its_declared_writes_integrates(repo: Path, tmp_path: Path):
+    branch = _branch_with_changes(repo, tmp_path, "good", {"a.txt": "ok\n"})
+    report = {"ok": True, "tasks": [{
+        "id": "t1", "state": COMPLETED, "diff": "", "files_changed": 1,
+        "error": None, "branch": branch, "writes": ["a.txt"],
+    }]}
+    plan = plan_integration(repo, report)
+    assert plan["steps"][0].get("out_of_scope") is None
+    result = apply_integration(repo, plan, approve=True)
+    assert result["ok"] is True and (repo / "a.txt").read_text() == "ok\n"

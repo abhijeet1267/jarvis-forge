@@ -139,6 +139,20 @@ def _changed_files(root: Path, branch: str) -> Tuple[bool, List[str]]:
     return True, files
 
 
+def _under_declared(changed: str, declared: set) -> bool:
+    """Whether ``changed`` is a directory-descendant of a declared directory.
+
+    A declared write of ``pkg/`` should permit ``pkg/mod.py``; a declared file
+    ``pkg/a.py`` permits only itself. This lets a task declare a directory it
+    owns without listing every file the model may add under it.
+    """
+    for d in declared:
+        base = d.rstrip("/")
+        if base and changed.startswith(base + "/"):
+            return True
+    return False
+
+
 def _current_head(root: Path) -> str:
     completed = _git(root, "rev-parse", "HEAD")
     return completed.stdout.strip() if completed.returncode == 0 else ""
@@ -175,6 +189,25 @@ def plan_integration(project: Any, report: Dict[str, Any]) -> Dict[str, Any]:
         exists, files = _changed_files(root, branch)
         if exists and not files:
             continue  # completed but produced no changes: nothing to merge
+        # Final ownership check: a task may only change the files it DECLARED in
+        # `writes`. The coder scopes the edit, but the diff is taken from git, so
+        # a worker adapter that bypassed the coder (a shell-capable CLI agent)
+        # could still touch something else. Refuse such a task before integration
+        # rather than let an out-of-scope change land. An empty declaration means
+        # the old behaviour (no ownership claim) and is left as-is.
+        declared = {str(w).strip() for w in (task.get("writes") or []) if str(w).strip()}
+        out_of_scope = sorted(
+            f for f in files
+            if declared and f not in declared and not _under_declared(f, declared))
+        if out_of_scope:
+            steps.append({
+                "task_id": str(task.get("id")),
+                "branch": branch,
+                "files": files,
+                "conflicts": [],
+                "out_of_scope": out_of_scope,
+            })
+            continue
         steps.append({
             "task_id": str(task.get("id")),
             "branch": branch,
@@ -208,7 +241,8 @@ def preview(project: Any, report: Dict[str, Any]) -> Dict[str, Any]:
     plan = plan_integration(project, report)
     entries = [
         {"task_id": step["task_id"], "branch": step["branch"],
-         "files": list(step["files"]), "conflicts": list(step["conflicts"])}
+         "files": list(step["files"]), "conflicts": list(step["conflicts"]),
+         "out_of_scope": list(step.get("out_of_scope") or [])}
         for step in plan.get("steps", [])
     ]
     return {"ok": plan["ok"], "entries": entries,
@@ -265,6 +299,12 @@ def apply_integration(project: Any, plan: Dict[str, Any], *,
         if stop:
             skipped.append({"task_id": task_id,
                             "reason": "not attempted after an earlier merge conflict"})
+            continue
+
+        if step.get("out_of_scope"):
+            skipped.append({"task_id": task_id,
+                            "reason": "changed files outside its declared writes: "
+                                      + ", ".join(step["out_of_scope"])})
             continue
 
         if step.get("conflicts"):
