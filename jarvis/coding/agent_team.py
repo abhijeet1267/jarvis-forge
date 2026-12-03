@@ -309,7 +309,12 @@ async def _try_local_coder(prompt: str, worktree_path: str,
                 # completed. The loop stops early when a pass or no-progress
                 # is detected, so three costs nothing on an easy task.
                 max_iterations=3,
-                max_seconds=max(90.0, timeout * 1.5),
+                # The inference gate serializes model calls to one local server,
+                # so a worker's wall-clock budget must cover its turn PLUS the
+                # queued turns ahead of it. With up to three workers each needing
+                # a few turns, the old 1.5x budget made the tail workers expire
+                # while merely waiting. Scale with the concurrency allowance.
+                max_seconds=max(180.0, timeout * 3.0),
                 coder=coder,
             )
         except Exception as exc:  # noqa: BLE001

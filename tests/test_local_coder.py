@@ -378,3 +378,41 @@ class TestTheModelCannotEditItsOwnGrading:
         names = [p.name for p in
                  LocalCoder._candidate_files(tmp_path, "fix the code", max_files=3)]
         assert "test_x.py" not in names, f"offered a test to edit: {names}"
+
+
+def test_concurrent_model_calls_are_gated_to_one_server(monkeypatch):
+    """At most MAX_CONCURRENT_INFERENCE chats hit one local server at once.
+
+    Measured 2026-12-03: three concurrent workers each got DeadlineExceeded or
+    TimeoutError because a single loaded model serializes completions and the
+    queued turns exhausted their deadlines. The gate serializes them so each
+    turn's own deadline covers only the model's work, not the queue.
+    """
+    import threading
+    import time
+    import jarvis.tools.local_coder as lc
+
+    assert lc.MAX_CONCURRENT_INFERENCE >= 1
+    peak = {"now": 0, "max": 0}
+    lock = threading.Lock()
+
+    def fake_chat_gated(self, messages, *, timeout):
+        with lock:
+            peak["now"] += 1
+            peak["max"] = max(peak["max"], peak["now"])
+        time.sleep(0.2)
+        with lock:
+            peak["now"] -= 1
+        return "ok"
+
+    monkeypatch.setattr(lc.LocalCoder, "_chat_gated", fake_chat_gated)
+
+    coder = lc.LocalCoder(base_url="http://127.0.0.1:1/v1", model="m")
+    threads = [threading.Thread(target=lambda: coder._chat([], timeout=5))
+               for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak["max"] <= lc.MAX_CONCURRENT_INFERENCE, (
+        f"{peak['max']} chats ran at once; the gate allows {lc.MAX_CONCURRENT_INFERENCE}")

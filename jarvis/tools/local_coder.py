@@ -35,12 +35,29 @@ import re
 import secrets
 import subprocess
 import tempfile
+import threading
 import urllib.request
 import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..net import http_read
+
+#: How many model requests may be in flight to ONE local server at once.
+#:
+#: A local server with a single loaded model serializes completions anyway, so
+#: firing N of them concurrently just queues N-1 behind a deadline that starts
+#: ticking immediately -- measured 2026-12-03: three concurrent workers each
+#: got DeadlineExceeded/TimeoutError because the queued turns exhausted their
+#: budget waiting for the model. Gating here means at most this many requests
+#: really race the server; the rest wait for a slot, and only THEN start their
+#: own deadline. Overridable for a server that truly runs models in parallel.
+try:
+    MAX_CONCURRENT_INFERENCE = max(1, int(os.environ.get("JARVIS_MAX_CONCURRENT_INFERENCE", "1")))
+except ValueError:
+    MAX_CONCURRENT_INFERENCE = 1
+
+_INFERENCE_GATE = threading.BoundedSemaphore(MAX_CONCURRENT_INFERENCE)
 
 #: Where an OpenAI-compatible server usually listens on this Mac. LM Studio first
 #: because it is the one measured present here; Ollama second. An explicit
@@ -436,6 +453,17 @@ class LocalCoder:
         return result
 
     def _chat(self, messages: List[Dict[str, str]], *, timeout: float) -> str:
+        # Wait for an inference slot BEFORE starting the deadline clock. A local
+        # server with one loaded model serializes completions, so a queued turn
+        # that starts its timer now would exhaust it waiting. Acquiring here
+        # means `timeout` measures the model's own work, not the queue.
+        _INFERENCE_GATE.acquire()
+        try:
+            return self._chat_gated(messages, timeout=timeout)
+        finally:
+            _INFERENCE_GATE.release()
+
+    def _chat_gated(self, messages: List[Dict[str, str]], *, timeout: float) -> str:
         payload = {
             "model": self._active_model,
             "messages": messages,
