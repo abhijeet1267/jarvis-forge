@@ -74,6 +74,18 @@ def _system_prompt(max_tasks: int) -> str:
     )
 
 
+def _looks_like_test_path(path: str) -> bool:
+    """Whether a relative path names a test (its directory or filename)."""
+    for part in path.replace("\\", "/").split("/"):
+        low = part.lower()
+        if low in ("tests", "test", "__tests__", "spec", "specs"):
+            return True
+        if low.startswith("test_") or low.endswith(("_test.py", ".test.js",
+                                                    ".spec.js", ".test.ts", ".spec.ts")):
+            return True
+    return False
+
+
 def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]], str]:
     """Validate a planner's JSON answer into team-ready tasks, or an error.
 
@@ -138,10 +150,16 @@ def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]
         if not isinstance(writes, list) or not all(
                 isinstance(w, str) and w.strip() for w in writes):
             return None, f"task {tid!r}: 'writes' must be a list of file paths"
+        # A test path in `writes` is never a legitimate target: the tests are
+        # the specification the mission is graded against, and the coder refuses
+        # to edit them anyway. Measured 2026-12-03, the planner added
+        # `tests/test_<module>.py` to every task's writes; the edit budget was
+        # then sized to those writes, the model tried to rewrite a test, the
+        # whole reply was refused, and all four tasks failed in 37 s. Drop them
+        # here (recorded, not silently) rather than let the plan encode an
+        # unwritable target.
+        writes = [w.strip() for w in writes if not _looks_like_test_path(w)]
         if not writes:
-            # A task that writes nothing has no artefact to judge or integrate;
-            # measured 2026-12-03, a model appended four empty-write tasks that
-            # only depended on the real ones, so the mission could never finish.
             return None, f"task {tid!r} writes no files, so it has no result to verify"
 
         tasks.append({
@@ -150,7 +168,7 @@ def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]
             "description": description,
             "goal": description,
             "depends_on": [d.strip() for d in depends_on],
-            "writes": [w.strip() for w in writes],
+            "writes": writes,
         })
     return tasks, ""
 

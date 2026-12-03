@@ -94,3 +94,31 @@ class TestTolerantJsonExtraction:
     def test_a_non_object_is_none(self):
         assert self._parse("[1, 2, 3]") is None
         assert self._parse("no json here") is None
+
+
+class TestTestPathsAreNotWrites:
+    def test_a_test_path_in_writes_is_dropped(self):
+        # Measured 2026-12-03: the planner added tests/test_<module>.py to every
+        # task's writes despite the goal forbidding it; the edit budget was sized
+        # to those writes, the model tried to rewrite a test, and every task
+        # failed. A test path must never reach a task's writes.
+        plan = {"tasks": [
+            {"id": "t1", "description": "do a", "depends_on": [],
+             "writes": ["a.py", "tests/test_a.py"]},
+        ]}
+        model = _Scripted(plan)
+        result = asyncio.run(plan_from_goal("goal naming a.py", planner=model,
+                                            max_tasks=2))
+        assert result["ok"] is True
+        assert result["tasks"][0]["writes"] == ["a.py"]
+
+    def test_a_task_that_only_writes_tests_is_refused(self):
+        plan = {"tasks": [
+            {"id": "t1", "description": "do a", "depends_on": [],
+             "writes": ["tests/test_a.py"]},
+        ]}
+        model = _Scripted(plan, plan)
+        result = asyncio.run(plan_from_goal("goal naming a.py", planner=model,
+                                            max_tasks=2))
+        assert result["ok"] is False
+        assert "writes no files" in result["error"]

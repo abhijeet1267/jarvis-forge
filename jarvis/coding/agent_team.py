@@ -215,11 +215,17 @@ async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: flo
     # which the guard correctly refused. Naming the files is the same principle
     # as the worktree, one level finer.
     writes = [w for w in (task.get("writes") or []) if isinstance(w, str) and w.strip()]
-    if writes:
+    # A write target the coder refuses to edit must not consume the edit budget.
+    # Measured 2026-12-03: a plan whose tasks listed a test file alongside the
+    # module sized the budget to 2, the model spent it on the uneditable test,
+    # and the legitimate module edit never landed.
+    from ..tools.local_coder import _looks_like_test as _is_test_path
+    editable = [w for w in writes if not _is_test_path(w.replace("\\", "/").split("/"))]
+    if editable:
         prompt_text = (prompt_text + "\n\nEdit ONLY these file(s): "
-                       + ", ".join(writes) + ". Do not change any other file.")
+                       + ", ".join(editable) + ". Do not change any other file.")
     local_outcome = await _try_local_coder(prompt_text, worktree_path, timeout,
-                                           max_files=max(1, len(writes)) if writes else 3)
+                                           max_files=max(1, len(editable)) if editable else 3)
     if local_outcome is not None:
         return local_outcome
 
