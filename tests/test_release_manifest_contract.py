@@ -52,6 +52,14 @@ _DOC_PREFIXES = ("docs/", "build/", "audit/", "benchmarks/", ".autodev/",
                  "releases/", "tests/")
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg")
 
+#: Shipped roots, matching the `for item in ...` list in
+#: macos/Vantage/assemble_app.sh. Inside these the suffix allowance must NOT
+#: apply: `dashboard/icon-512.png` and `requirements.txt` ship in the bundle, so
+#: a change to either after the freeze DOES stale the artifact. Measured
+#: 2026-12-04: the suffix rule was global and classified both as documentation.
+_SHIPPED_FILES = ("run.py", "pyproject.toml", "requirements.txt")
+_SHIPPED_DIRS = ("jarvis/", "dashboard/", "scripts/", "native/")
+
 
 def _require_bundle_and_manifest():
     if not APP.is_dir():
@@ -91,6 +99,10 @@ def _is_doc_path(path: str) -> bool:
         return False
     if normalised == ".gitignore":
         return True
+    if normalised in _SHIPPED_FILES or normalised.startswith(_SHIPPED_DIRS):
+        # Shipped into the bundle: only a doc prefix can excuse a change here,
+        # never a file extension — a shipped .png/.txt/.md is still shipped.
+        return normalised.startswith(_DOC_PREFIXES)
     return normalised.startswith(_DOC_PREFIXES) or normalised.endswith(_DOC_SUFFIXES)
 
 
@@ -158,3 +170,21 @@ def test_manifest_digest_matches_the_on_disk_dmg_if_present():
     assert h == recorded, (
         f"the DMG on disk hashes {h}, but the manifest records {recorded}; "
         "the artifact was rebuilt or replaced after it was recorded")
+def test_shipped_assets_are_not_excused_by_their_extension():
+    """A shipped .png/.txt/.md changing after the freeze must stale the artifact.
+
+    Measured 2026-12-04: the suffix allowance was global, so `dashboard/icon-512.png`
+    and `requirements.txt` — both staged into the bundle by assemble_app.sh —
+    classified as documentation. A change to either would have passed the live-HEAD
+    gate while the shipped app differed from its manifest.
+    """
+    for shipped in ("dashboard/icon-512.png", "requirements.txt",
+                    "run.py", "pyproject.toml", "scripts/install.sh",
+                    "native/helper.md", "jarvis/data/words.txt"):
+        assert not _is_doc_path(shipped), (
+            f"{shipped!r} ships in the bundle; a change after the freeze must be "
+            "caught, but the classifier called it documentation")
+    # The genuinely-excusable paths must still pass, or the gate can never be green.
+    for ok in ("docs/REPORT.md", "build/artifacts/x.json", ".autodev/tasks.json",
+               "releases/v33/x/SHA256", "tests/test_x.py", "README.md", ".gitignore"):
+        assert _is_doc_path(ok), f"{ok!r} should be excusable after the freeze"
