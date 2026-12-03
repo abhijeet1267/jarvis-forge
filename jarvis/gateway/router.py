@@ -46,6 +46,36 @@ ROUTING_TABLE: Dict[str, str] = {
 }
 
 
+def _json_object(raw: str) -> Optional[Dict[str, Any]]:
+    """Parse a JSON object from a model answer, tolerating wrapping prose.
+
+    Local models routinely answer with a fenced block or a sentence before the
+    object even when asked for JSON only (measured 2026-12-03: the planner lost
+    a mission because the 9B wrapped a valid plan in ```json ... ```). This
+    strips an outer fence and, failing a direct parse, takes the outermost
+    {...} span. Returns None when no object can be read -- never a guess.
+    """
+    text = raw.strip()
+    if text.startswith("```"):
+        # Drop the fence line and the closing fence, whatever the language tag.
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        pass
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        parsed = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class ModelRouter:
     """Chooses which model should handle a task, and asks it."""
 
@@ -306,11 +336,10 @@ class ModelRouter:
         )
         if not raw:
             return None
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
+        parsed = _json_object(raw)
+        if parsed is None:
             log.info("model returned invalid JSON")
-            return None
+        return parsed
 
     def available_roles(self) -> List[str]:
         if not self.settings.llm_enabled:

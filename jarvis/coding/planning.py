@@ -234,7 +234,30 @@ async def plan_from_goal(
 
     tasks, problem = _clean_plan(raw, effective_max)
     if tasks is None:
-        return {"ok": False, "goal": clean_goal, "error": problem}
+        # ONE bounded correction, the same contract ModelPlanner uses: state the
+        # specific problem and ask again. Measured 2026-12-03, a corrected run of
+        # the four-module goal died at plan because the single-shot planner
+        # produced an unusable graph -- a recoverable answer became a dead
+        # mission. Only a malformed/refused plan is retried; a transport failure
+        # (raw is None) is not, because asking again would just wait again.
+        retry_prompt = (f"{user_prompt}\n\nYour previous answer could not be used: "
+                        f"{problem}. Reply again with ONE JSON object matching the "
+                        f"required shape and nothing else.")
+        try:
+            raw = await active_planner(
+                _system_prompt(effective_max), retry_prompt,
+                task_type="planning", timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - a planner failure is a reportable result
+            return {"ok": False, "goal": clean_goal,
+                    "error": f"the planner raised {type(exc).__name__}: {exc}"}
+        if raw is None:
+            return {"ok": False, "goal": clean_goal,
+                    "error": "the planner did not produce a plan"}
+        tasks, problem = _clean_plan(raw, effective_max)
+        if tasks is None:
+            return {"ok": False, "goal": clean_goal,
+                    "error": f"{problem} (after one correction attempt)"}
 
     # Graph-level validation reuses the team's own rules: cycles, unknown
     # dependencies, duplicate ids and overlapping writers are all refused there.
