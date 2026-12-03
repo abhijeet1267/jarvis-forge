@@ -119,8 +119,12 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
 
     import re
     # `def test_foo(...):` at any indent, plus the body up to the next top-level
-    # def. Bodies are compared by whether they name a changed module.
+    # def. Bodies are compared by whether they name a changed module OR a symbol
+    # imported from that module: a test body says `make_item(...)`, not `model`,
+    # and the import that binds the name lives at the top of the file.
     def_re = re.compile(r"^(\s*)def (test_\w+)\s*\(", re.M)
+    # `from <module> import a, b` — map each stem to the names it exports here.
+    import_re = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+(.+)$", re.M)
 
     matches: List[str] = []
     try:
@@ -130,17 +134,25 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
                     text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
+                # Names bound from each changed module in THIS file.
+                bound: set = set()
+                for im in import_re.finditer(text):
+                    mod = im.group(1).split(".")[-1]
+                    if mod in stems:
+                        for name in re.split(r"[,\s()]+", im.group(2)):
+                            name = name.strip()
+                            if name and name != "*" and name.isidentifier():
+                                bound.add(name)
                 defs = list(def_re.finditer(text))
                 rel = str(path.relative_to(root))
                 for i, m in enumerate(defs):
                     start = m.start()
                     end = defs[i + 1].start() if i + 1 < len(defs) else len(text)
                     body = text[start:end]
-                    if any(stem in body for stem in stems):
+                    if any(stem in body for stem in stems) or any(
+                            re.search(rf"\b{re.escape(name)}\b", body) for name in bound):
                         matches.append(f"{rel}::{m.group(2)}")
-                if not defs and any(stem in text for stem in stems):
-                    # A test module with no function defs still names a module
-                    # (e.g. a docstring-only or import-only file); keep the file.
+                if not defs and (any(stem in text for stem in stems) or bound):
                     matches.append(rel)
     except OSError:
         return None

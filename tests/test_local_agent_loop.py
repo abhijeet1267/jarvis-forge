@@ -443,3 +443,28 @@ def test_a_transport_error_is_still_fatal(repo):
     result = run_engineering_task("x", repo, max_iterations=3, runner=_Never(), coder=coder)
     assert result["ok"] is False
     assert result["iterations"] == 1, "a transport error must not consume more turns"
+
+
+def test_scoping_follows_imported_symbols_not_just_the_module_name(tmp_path):
+    """A test body says `make_item(...)`, not `model`; scope by the import.
+
+    Measured 2026-12-03: every task in a multi-module mission "failed" because
+    its test body referenced the imported symbol while the module name appeared
+    only in a top-level import, so nothing scoped.
+    """
+    from jarvis.tools.local_agent_loop import scoped_test_command
+
+    root = tmp_path / "proj"
+    (root / "tests").mkdir(parents=True)
+    for n in ("model", "total"):
+        (root / f"{n}.py").write_text(f"def f_{n}(): ...\n")
+    (root / "tests" / "test_acc.py").write_text(
+        "from model import make_item\n"
+        "from total import value\n"
+        "def test_item():\n    assert make_item(1,2,3)\n"
+        "def test_value():\n    assert value([1]) == 1\n")
+    cmd = [sys.executable, "-m", "pytest", "-q"]
+    scoped = scoped_test_command(cmd, root, ["model.py"])
+    joined = " ".join(scoped or [])
+    assert "test_item" in joined
+    assert "test_value" not in joined, "matched a test that only uses another module"
