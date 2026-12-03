@@ -10111,3 +10111,12 @@ a stronger local model than is resident. Classification remains
 **Environment note**: the LM Studio server exits with `Channel Error` under
 sustained load (its own log). Restart and pin one resident model; do not read it
 as product behaviour.
+
+**Release candidate rebuilt.** The previous candidate (`92270fe`) had gone stale;
+the manifest contract test correctly refused it. Rebuilt from a clean tree at
+**`d91f116`**: native release, assembled and signed, DMG packaged from that exact
+bundle, manifest written (`working_tree=clean`), packaged acceptance PASS
+(answers as `d91f116`, `code.stale=false`, dashboard 200), vault record mirrored
+(`releases/v33/d91f116/49959d4e…`). Full suite on this tree: **6835 passed, 83
+skipped, 1 failed** — the sole failure was the stale-candidate guard, now
+resolved by the rebuild. Packaged app launches to identity in **1.59 s median**.
