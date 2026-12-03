@@ -7,10 +7,11 @@ concurrency -- but there was **no** native UI that could launch a team. The only
 macOS coding surface drove a single agent. ``DeveloperTeamView.swift`` is the
 screen that reaches the team.
 
-There is no ``/coding/team`` route on the backend yet, so these are cheap
-source-reading assertions rather than a build and an HTTP round trip. They exist
-to catch the "control that does nothing" regression: a button drawn but whose
-action never reaches the route, or a fabricated sample run shown as if real.
+There is a ``/coding/team`` route on the backend and the view calls it; the
+assertions here are cheap source-reading checks plus one route clamp test.
+They exist to catch the "control that does nothing" regression: a button drawn
+but whose action never reaches the route, or a fabricated sample run shown as
+if real.
 
 Run: ``.venv/bin/python -m pytest tests/test_developer_team_contract.py -q -p no:cacheprovider``
 """
@@ -133,3 +134,28 @@ def test_real_task_states_are_rendered_not_a_fake_progress_bar():
     # the button, which is honest (a request IS in flight).
     assert "ProgressView(value:" not in src, \
         "a determinate progress bar would fabricate team progress"
+def test_steppers_offer_no_more_than_the_route_accepts():
+    """The UI range must equal what the route honours — measured drift, fixed.
+
+    Measured 2026-12-04: the view offered ``Tasks: 1...10`` and ``Max
+    concurrent: 1...5`` while ``/coding/team`` clamped to 6 and 4. A person who
+    chose 10 silently got 6. The caps now live once in ``agent_team`` and the
+    view names the same numbers; this test fails the moment either side moves.
+    """
+    from jarvis.coding.agent_team import MAX_TEAM_CONCURRENCY, MAX_TEAM_TASKS
+
+    src = _source()
+    assert re.search(rf"maxTasks\s*=\s*{MAX_TEAM_TASKS}\b", src), (
+        f"DeveloperTeamView's maxTasks must equal MAX_TEAM_TASKS ({MAX_TEAM_TASKS})")
+    assert re.search(rf"maxConcurrency\s*=\s*{MAX_TEAM_CONCURRENCY}\b", src), (
+        f"DeveloperTeamView's maxConcurrency must equal MAX_TEAM_CONCURRENCY "
+        f"({MAX_TEAM_CONCURRENCY})")
+    assert "1...Self.maxTasks" in src, "the Tasks stepper must use the bounded range"
+    assert "1...Self.maxConcurrency" in src, \
+        "the Max concurrent stepper must use the bounded range"
+    # The old hard-coded ranges must be gone from CODE; prose may name them.
+    code = "\n".join(line for line in src.splitlines()
+                     if not line.strip().startswith("//"))
+    assert "1...10" not in code, "the stepper still offers up to 10 tasks the route clamps"
+    assert "1...5" not in code, \
+        "the concurrency stepper still offers a value the route clamps"

@@ -63,6 +63,13 @@ CANCELLED = "CANCELLED"
 _TERMINAL = frozenset({COMPLETED, FAILED, BLOCKED, CANCELLED})
 _DID_NOT_COMPLETE = frozenset({FAILED, BLOCKED, CANCELLED})
 
+#: What the ``/coding/team`` route accepts, one place so the route clamp and the
+#: native view's steppers cannot drift apart. Measured 2026-12-04: the view
+#: offered "Tasks: 1...10" and "Max concurrent: 1...5" while the route silently
+#: clamped to 6 and 4 -- a person who chose 10 got 6 and was never told.
+MAX_TEAM_TASKS = 6
+MAX_TEAM_CONCURRENCY = 4
+
 #: Local git calls for evidence collection; bounded so a wedged index cannot hang
 #: a run that has otherwise finished.
 _GIT_TIMEOUT_SECONDS = 30.0

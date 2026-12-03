@@ -142,3 +142,35 @@ def test_resuming_runs_exactly_the_stored_plan(tmp_path, stub_planner, confirm_g
     assert answer["ok"] is True
     assert [t["id"] for t in seen["tasks"]] == ["t1", "t2", "t3"]
     assert answer["approved_plan"]["order"] == ["t1", "t2", "t3"]
+def test_the_route_clamps_to_the_shared_caps(tmp_path, stub_planner, confirm_gate):
+    """A request asking for more than the caps gets exactly the cap, not a silent other.
+
+    The caps live once in ``agent_team`` (``MAX_TEAM_TASKS``/``MAX_TEAM_CONCURRENCY``)
+    so this route and the native steppers cannot drift apart again — measured
+    2026-12-04: the view offered more than the route accepted. This pins that the
+    route passes the named constant through to the planner rather than a literal.
+    """
+    import asyncio
+    from jarvis.coding.agent_team import MAX_TEAM_CONCURRENCY, MAX_TEAM_TASKS
+
+    seen = {}
+
+    import jarvis.coding.planning as planning
+
+    async def capturing_plan(goal, *, repo=None, planner=None, max_tasks=6, timeout=30.0):
+        seen["max_tasks"] = max_tasks
+        return dict(PLAN)
+
+    original = planning.plan_from_goal
+    planning.plan_from_goal = capturing_plan
+    try:
+        asyncio.run(_api_module().coding_team(
+            {"goal": "x", "path": str(tmp_path),
+             "tasks": 99, "max_concurrent": 99},
+            _=None))
+    finally:
+        planning.plan_from_goal = original
+
+    assert seen["max_tasks"] == MAX_TEAM_TASKS
+    assert (MAX_TEAM_TASKS, MAX_TEAM_CONCURRENCY) == (6, 4), \
+        "the caps are the measured accepted values; changing them needs UI sync"

@@ -3259,7 +3259,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
     The gate is still evaluated once for the whole team, because the approval a
     person gives is for "run this goal as a team", not per sub-task.
     """
-    from ..coding.agent_team import AgentTeam
+    from ..coding.agent_team import AgentTeam, MAX_TEAM_CONCURRENCY, MAX_TEAM_TASKS
     from ..coding.planning import plan_from_goal
     from ..core.models import PlannedAction
 
@@ -3271,8 +3271,8 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
     if not path:
         raise HTTPException(status_code=422, detail="a team run needs a project path")
     try:
-        task_count = max(1, min(int(body.get("tasks") or 3), 6))
-        parallel = max(1, min(int(body.get("max_concurrent") or 2), 4))
+        task_count = max(1, min(int(body.get("tasks") or 3), MAX_TEAM_TASKS))
+        parallel = max(1, min(int(body.get("max_concurrent") or 2), MAX_TEAM_CONCURRENCY))
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="tasks and max_concurrent must be integers")
 

@@ -31,6 +31,13 @@ import Foundation
 struct DeveloperTeamView: View {
     private let api = APIClient.shared
 
+    /// The backend's real accepted range — `MAX_TEAM_TASKS` /`MAX_TEAM_CONCURRENCY`
+    /// in `jarvis/coding/agent_team.py`. The steppers must not offer more than the
+    /// route will honour: before this, the view offered wider ranges than the
+    /// route accepts, so a person's choice was silently reduced.
+    private static let maxTasks = 6
+    private static let maxConcurrency = 4
+
     @State private var projectPath = ""
     @State private var goal = ""
     @State private var taskCount = 3
@@ -86,12 +93,12 @@ struct DeveloperTeamView: View {
                 folderPicker
                 multilineGoal
                 HStack(alignment: .top, spacing: V.Space.xl) {
-                    Stepper(value: $taskCount, in: 1...10) {
+                    Stepper(value: $taskCount, in: 1...Self.maxTasks) {
                         Text("Tasks: \(taskCount)")
                             .font(V.Font.body)
                             .foregroundStyle(V.text)
                     }
-                    Stepper(value: $maxConcurrent, in: 1...5) {
+                    Stepper(value: $maxConcurrent, in: 1...Self.maxConcurrency) {
                         Text("Max concurrent: \(maxConcurrent)")
                             .font(V.Font.body)
                             .foregroundStyle(V.text)
