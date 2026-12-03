@@ -1,0 +1,3 @@
+version=0.2.0
+revision=92270fe
+working_tree=clean

@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 RELEASES = REPO / "releases"
 
 # The candidate the owner currently accepts; its binary must remain on disk.
-ACCEPTED_CANDIDATE = "9df8256"
+ACCEPTED_CANDIDATE = "92270fe"
 
 # Binaries lost in the repo consolidation that moved the tree to /AppData/Vantage.
 # Pinned exactly: a new loss fails this test, but these historical gaps stay
