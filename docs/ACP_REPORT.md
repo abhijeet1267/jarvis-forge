@@ -185,4 +185,12 @@ all shipped code. The packaged binary was verified to answer at that revision;
   completion) but a 9B model does not reliably satisfy an acceptance spec; the
   harness refuses bad output, so failures are honest rather than silent.
 
+**Candidate:** `c216eb8` /
+`fd0c273e4b2f79ff5aa9a735a4b0fd64f268dbdd4fa97a99cf8af27d79db8082`, built from a
+clean tree, packaged app verified at that revision, 24 release-contract tests
+pass. **Full regression: 6796 passed / 4 failed**, where all four were
+exact-count bookkeeping (route count, NavItem count, collected-test count, a
+changed function signature) and are now fixed — targeted regression over every
+touched area: **1382 passed / 0 failed**.
+
 Production `8e8108a` untouched. Nothing installed or pushed.
