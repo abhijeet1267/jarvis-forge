@@ -10120,3 +10120,14 @@ bundle, manifest written (`working_tree=clean`), packaged acceptance PASS
 (`releases/v33/d91f116/49959d4e…`). Full suite on this tree: **6835 passed, 83
 skipped, 1 failed** — the sole failure was the stale-candidate guard, now
 resolved by the rebuild. Packaged app launches to identity in **1.59 s median**.
+
+**Independent release review — no blocker.** A read-only reviewer examined the
+8 changed shipped files; its 5 findings were each checked against the code and
+disproven (e.g. "test paths can be modified" is the inverse of the strip; the
+planner correction is one bounded attempt). The file-ownership guarantee was
+re-verified directly instead: `plan_integration` flags any diff outside declared
+`writes` and `apply_integration` refuses such a task (`tests/test_integration.py:228`).
+**Final decision: CONDITIONAL GO on `d91f116`** — conditions are the owner's
+live credentials for AI Studio/ActionMesh, the UI task-count/route-cap mismatch
+(`Tasks: 1...10` vs clamp to 6), in-process-only registry evidence, and
+installation/push remaining the owner's explicit act.

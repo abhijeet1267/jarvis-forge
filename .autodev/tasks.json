@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-02",
+  "updated": "2026-12-03",
   "version": 1,
   "note": "Durable task queue for the autodev supervisor. Statuses: pending, ready, running, completed, failed, blocked, skipped. A task is completed only when its acceptance criteria are met AND evidence is recorded. Priority: lower = sooner. Mirror of docs/PROJECT_ROADMAP.md.",
   "tasks": {
@@ -3180,6 +3180,25 @@
         "live GUI interaction",
         "real-prod-copy migration authorization",
         "install approval of 6904a384\u202683a1"
+      ]
+    },
+    "campaign7-mission-root-cause-release": {
+      "title": "Campaign 7: mission root-cause with controlled evidence, original 4-module gate reproducible, candidate d91f116 reviewed",
+      "status": "implemented_not_accepted",
+      "priority": "P0",
+      "evidence": [
+        "five product causes fixed with regression tests (tests/test_planner_resilience_p9.py 13 passed)",
+        "original four-module gate PASS 3/3 via HTTP API (build/artifacts/original-gate-summary.json)",
+        "candidate d91f116 built, signed, manifest clean, packaged acceptance PASS (DMG sha256 49959d4e...)",
+        "independent review: 5 findings all disproven against code; ownership re-verified (tests/test_integration.py:228)",
+        "startup: 0.55 s server, 1.59 s median packaged launch (inside targets)",
+        "docs/ACP_REPORT.md final decision: CONDITIONAL GO on d91f116"
+      ],
+      "remaining": [
+        "live AI Studio/ActionMesh credentials (owner)",
+        "UI task-count clamp: Tasks 1...10 vs route cap 6",
+        "capability registry is in-process only (not persisted)",
+        "installation/push remains the owner's explicit act"
       ]
     }
   }

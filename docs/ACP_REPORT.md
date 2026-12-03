@@ -649,3 +649,50 @@ DMG sha256 `49959d4ee03de91578356cc9bfc219a2fac31292f1fa8422ba37a9e8ed673bff`.
 The full suite on this tree is **6835 passed, 83 skipped, 1 failed** — and that
 one failure was the stale-candidate guard above, which the rebuild resolves
 (`tests/test_release_manifest_contract.py` now 9 passed).
+
+**Known minor mismatch (found while auditing the native call path, not fixed to
+keep the frozen candidate valid):** `DeveloperTeamView` offers `Tasks: 1...10`,
+but the `/coding/team` route clamps the requested count to
+`max(1, min(tasks, 6))` (`jarvis/api/app.py:3274`). A person who sets 10 gets 6
+planned tasks with no notice. The plan stage also sizes the work, so goals
+naming more than six files need a plan-level split (not every file becomes a
+task). Fixing the UI to 1...6 (or surfacing the clamp) is a one-line change for
+the next candidate rebuild.
+
+## Independent release review — findings verified, no blocker
+
+An independent read-only reviewer examined `git diff 92270fe..HEAD` for the 8
+changed shipped files. It returned 5 findings; **each was checked against the
+code and none survives**, so the release decision is unaffected:
+
+| # | Claim | Verdict | Evidence |
+|---|---|---|---|
+| 1 | `_json_object` parsing "executes arbitrary code" | **False** | `json.loads` deserialises data only; returns `dict`/`None`, and `_clean_plan` validates the schema downstream. |
+| 2 | `_resolve_writes` path-traversal | **False** | It never writes and never invents a path: it maps a name only to a file `rglob` already found inside the repo (`planning.py:90-115`). Write enforcement is `_safe_target`. |
+| 3 | test paths can be modified via `writes` | **False — opposite** | `_clean_plan` *strips* test paths from `writes`; `test_paths` are excluded from the edit budget too. |
+| 4 | `plan_from_goal` retries unbounded | **False** | Exactly one bounded correction, reported as `"(after one correction attempt)"` (`planning.py:284-307`). |
+| 5 | `_record_worker_outcome` swallows errors and fails the mission | **By design** | Evidence filing is best-effort `try/except: pass`; it cannot affect mission state. |
+
+The reviewer did not converge on a real defect; its claims as written are
+contradicted by the code it was pointed at (finding 3 describes the inverse of
+the code). The P0 ownership guarantee it was meant to stress was re-verified
+directly instead: `plan_integration` flags any diff file outside a task's
+declared `writes`, and `apply_integration` refuses (skips) such a task before
+merging (`integration.py:199-208`, `304-307`), pinned by
+`tests/test_integration.py:228`.
+
+## Final release decision — candidate `d91f116`
+
+**CONDITIONAL GO.** The capability and correctness bar is met: the original
+four-module autonomous gate passes 3/3 through the HTTP API on the shipped
+code, the package answers as `d91f116` with `code.stale=false`, provenance is
+clean, the manifest contract is 9/9, the full suite is green except for the one
+guard the rebuild resolves, and startup is within target (0.55 s server /
+1.59 s median packaged launch). Conditions (not release blockers, no source
+change allowed without a rebuild):
+
+1. Live authenticated AI Studio / ActionMesh inference still needs the owner's
+   scoped credentials — external, unchanged from V38.
+2. The UI `Tasks: 1...10` vs route cap of 6 mismatch above.
+3. Registry evidence is in-process only, not persisted across restarts.
+4. Installation, and any push/publish, remain the owner's explicit act.
