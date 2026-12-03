@@ -623,3 +623,11 @@ Both are inside the release targets (cold < 7 s, warm < 3 s). In-process
 `build/artifacts/startup-measurement.json`. The packaged native app's
 warm-to-identity (~4.3 s) is the Swift UI launch plus the bundled-Python boot —
 a separate layer from the backend readiness measured here.
+
+### Limitation of the capability evidence (stated, not hidden)
+
+`CapabilityRegistry` is **in-process** (`DEFAULT_REGISTRY`); mission and worker
+outcomes now feed it, so selection learns within a long-running backend, but the
+evidence is not persisted across restarts. A future pass should persist it beside
+the profile so model choice improves over days, not just within one process
+lifetime.
