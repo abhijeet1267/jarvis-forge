@@ -66,6 +66,26 @@ def _first_incomplete(results: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _record_mission_outcome(stage: str, ok: bool, detail: str = "") -> None:
+    """File a mission-level outcome against the configured model, best-effort.
+
+    The capability registry already records per-edit structured-output evidence;
+    this adds the mission-level fact a coordinator needs -- did this model
+    actually PLAN and COMPLETE a substantial mission -- so selection can learn
+    from it. Never raises; evidence must not break a run.
+    """
+    try:
+        from ..config import get_settings
+        from ..interop.capability_registry import DEFAULT_REGISTRY
+        model = str(getattr(get_settings(), "llm_model", "") or "").strip()
+        if not model:
+            return
+        DEFAULT_REGISTRY.record(model, task=f"mission:{stage}", structured_ok=bool(ok),
+                                failure_reason=(detail or "")[:200])
+    except Exception:  # noqa: BLE001 - evidence is best-effort
+        pass
+
+
 async def run_mission_from_goal(
     goal: str,
     project: Any,
@@ -109,8 +129,10 @@ async def run_mission_from_goal(
     plan = await plan_from_goal(goal, planner=planner, max_tasks=max_tasks,
                                 timeout=float(plan_timeout))
     if not plan.get("ok"):
+        _record_mission_outcome(STAGE_PLAN, False, str(plan.get("error") or ""))
         return {"ok": False, "stage": STAGE_PLAN,
                 "error": plan.get("error") or "the goal could not be planned"}
+    _record_mission_outcome(STAGE_PLAN, True)
 
     tasks = plan["tasks"]
     order = plan["order"]

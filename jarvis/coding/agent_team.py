@@ -363,6 +363,19 @@ async def _try_local_coder(prompt: str, worktree_path: str,
             "adapter": "local:" + str(outcome.get("model") or "unknown")}
 
 
+def _record_worker_outcome(ok: bool, detail: str = "") -> None:
+    """File a worker outcome against the configured model, best-effort."""
+    try:
+        from ..config import get_settings
+        from ..interop.capability_registry import DEFAULT_REGISTRY
+        model = str(getattr(get_settings(), "llm_model", "") or "").strip()
+        if model:
+            DEFAULT_REGISTRY.record(model, task="mission:worker", structured_ok=bool(ok),
+                                    failure_reason=(detail or "")[:200])
+    except Exception:  # noqa: BLE001 - evidence is best-effort
+        pass
+
+
 class AgentTeam:
     """Launch a mission's independent tasks concurrently, honouring dependencies."""
 
@@ -451,6 +464,9 @@ class AgentTeam:
                 rec.error = str(result.get("error") or "worker reported the task blocked")
             elif result.get("ok"):
                 rec.state = COMPLETED
+                # Record the worker success against the model so future model
+                # selection has real mission evidence, not just per-edit parses.
+                _record_worker_outcome(True)
                 # Persist the work onto the task's branch before anything else
                 # looks at it, so an integration step can merge it.
                 if rec.path:
@@ -458,6 +474,7 @@ class AgentTeam:
                         rec.path, rec.id, f"{rec.id}: {task.get('goal', 'mission task')}"[:200])
             else:
                 rec.state = FAILED
+                _record_worker_outcome(False, str(result.get("error") or ""))
                 rec.error = str(result.get("error")
                                 or result.get("message")
                                 or "worker reported failure")

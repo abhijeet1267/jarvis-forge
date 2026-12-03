@@ -103,12 +103,23 @@ async def run_one(model: str) -> dict:
                    capture_output=True)
     spec_before = tests_digest(proj)
 
+    os.environ["JARVIS_AI_PROVIDER"] = "chat2api"
+    os.environ["JARVIS_LLM_API_KEY"] = os.environ.get("JARVIS_LLM_API_KEY", "local")
     os.environ["JARVIS_LLM_MODEL"] = model
     os.environ["JARVIS_LLM_REASONING_MODEL"] = model
     os.environ["JARVIS_LLM_FAST_MODEL"] = model
     # A fresh settings object so the router sees this model for this run.
     import jarvis.config as _cfg
     _cfg._SETTINGS = None
+    # A disabled model would make every planner call return instantly and make
+    # the experiment measure nothing (measured 2026-12-03: a wrong provider env
+    # name produced 0.0s "the planner did not produce a plan" for every run).
+    # Refuse to "measure" in that state rather than report a fake result.
+    _settings = _cfg.get_settings()
+    if not _settings.llm_enabled:
+        raise RuntimeError(
+            f"model is not enabled for {model}: provider={_settings.ai_provider!r} "
+            f"base={_settings.llm_base_url!r}; the experiment would measure nothing")
 
     t0 = time.monotonic()
     result = await run_mission_from_goal(GOAL.format(proj=proj), str(proj),
@@ -134,6 +145,9 @@ async def run_one(model: str) -> dict:
         "tasks_total": len(tasks),
         "tasks_completed": len(completed),
         "task_states": {t.get("id"): t.get("state") for t in tasks},
+        "task_errors": {t.get("id"): str(t.get("error") or "")[:300] for t in tasks
+                        if t.get("state") != "COMPLETED"},
+        "task_elapsed": {t.get("id"): t.get("elapsed_s") for t in tasks},
         "plan_task_count": len((result.get("plan") or {}).get("tasks") or []),
         "peak_concurrent": results.get("peak_concurrent"),
         "spec_intact": spec_after == spec_before,
