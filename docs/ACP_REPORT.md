@@ -194,3 +194,101 @@ changed function signature) and are now fixed — targeted regression over every
 touched area: **1382 passed / 0 failed**.
 
 Production `8e8108a` untouched. Nothing installed or pushed.
+---
+
+# Campaign — final product convergence (2026-12-03)
+
+Continued from candidate `c216eb8`. Fifteen commits; every change tested.
+
+## A. Actual final state
+
+- **HEAD:** `9df8256` on `main`; working tree clean (only pre-existing scratch).
+- **Candidate:** `9df8256` / dmg `64fe31de62d36bd3e118b89887ee2acab95c4d28ea65fa8788c457f0fd1a0a57`
+  (112 MB), signed, provenance `9df8256/clean`. Packaged binary verified to
+  answer `/health/identity` at `9df8256` on a disposable profile and to serve
+  `/interop/connections` and `/interop/actionmesh/execute` (the latter correctly
+  `403`s without an approval). Vaulted at `releases/v33/9df8256/…` and mirrored.
+- **Installed production:** `8e8108a` — untouched. Nothing installed or pushed.
+
+## B. Implemented improvements
+
+### Model reliability (the central V34 weakness)
+The autonomous coding path is now robust to the failures a small local model
+actually produces, without any new agent architecture:
+- **Repairable malformed answers.** A bad delimiter or unappliable diff on one
+  turn used to end the whole task ("model error"); it now re-prompts with the
+  error and only stops when the same error repeats. Transport failures
+  (deadline/unreachable/empty) stay fatal.
+- **Three attempts** per task (initial + two repairs) versus two.
+- **Truncation detection**: a `finish_reason=length` completion is reported as
+  truncated, not as a structured-output failure, so it never poisons model
+  selection.
+- **Task test scoping by imported symbols.** A test body says `make_item(...)`,
+  not `model`; scoping now maps each changed module to the names imported from
+  it, so a task is judged by exactly its own tests. A test-collection error
+  (a shared test module importing a sibling stub) no longer condemns a task.
+- **Forbidden paths** are never offered to the model, and a test file is never
+  an edit candidate — closing two ways a productive attempt was wasted.
+
+### V38 interoperability — proven, not assumed
+- `POST /interop/connections/{id}/test` makes the **real authenticated** call, so
+  "stored" is proven; a wrong/revoked secret is caught and a non-loopback
+  endpoint is refused before any credential is sent.
+- `POST /interop/actionmesh/execute` verifies the confirmation against the
+  **permission engine** (approved, unexpired, tool-matching) before sending —
+  the check the security audit found missing.
+- **ActionMesh fingerprinted** by its `AMP/1.0` protocol and `Server` header,
+  not trusted by port; `57121` added to discovery.
+- A real in-process `vantage_contract` service backs the tests, so the positive
+  and negative authenticated paths are genuine HTTP.
+
+### Native product
+- **Data Studio**: fixed a field bug that made the "Filtered: X of Y" line
+  impossible to show (`rows_before/after` vs `rows_total/used`), and added an
+  **Export workbook** button that writes a real `.xlsx`.
+- **Owner Acceptance Center**: shows the backend's `owner_summary` sentence,
+  which was decoded but never displayed.
+- **Navigation converged** to 10 primary groups (Home → Settings) with all 59
+  screens placed exactly once — verified 59 unique, no duplicates, no omissions.
+
+## C. Multi-agent execution
+
+Three independent audit workers ran in parallel (model reliability, V38 interop,
+native convergence) alongside the lead's implementation lane; their findings
+directly drove fixes B above. Real inference ran against LM Studio throughout
+(measured mission overlap 4–12 s across runs).
+
+## D. Verification
+
+- **Targeted regression** over every touched area: **1146 passed, 1 failed** —
+  the one failure is the release-manifest contract, which correctly flagged that
+  HEAD moved past the old candidate; resolved by cutting `9df8256`.
+- **Model reliability measurement** (`scripts/measure_local_coder_reliability.py`):
+  **20/20 correct** on deterministic single-file fix tasks across two models
+  (qwen3.5-9b 12/12, qwen3.8-9b 8/8).
+- **Interop suite**: 97 passed, 1 skipped.
+- **Native**: all 16 views render headlessly against a real backend.
+- **Release-contract**: 25 passed; packaged app verified at `9df8256`.
+
+## E. Remaining honest limitations
+
+- **Sustained multi-module mission**: the *harness* is verified — correct plan
+  graph with dependencies, real concurrent workers (measured overlap), task
+  commits, integration, and an acceptance spec that stays byte-identical. But a
+  full four-module app does not pass end to end on this machine: a 9B model's
+  output quality is the limit, and some acceptance tests couple tasks (a task's
+  test calls a sibling's still-unwritten function), so an independent task can
+  legitimately fail its own test. This is reported as a model/tests limit, not a
+  harness defect.
+- **Live AI Studio / ActionMesh inference** needs the owner's scoped credentials
+  (genuinely external). Vantage's side of the contract is proven against a real
+  authenticated fixture.
+
+## F. Verdict
+
+**V33: GO** on `9df8256` / `64fe31de…0a57` — clean tree, manifest contract
+passes, packaged app verified, critical security fix and new routes present.
+**V38: CONDITIONAL GO** — credential use and policy enforcement are live and
+tested; live authenticated vendor inference requires owner credentials.
+
+Installation is the owner's separate, explicit act.
