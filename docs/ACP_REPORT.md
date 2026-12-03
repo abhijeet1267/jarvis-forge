@@ -396,3 +396,12 @@ toolchain: **148 tests, 0 failed**. The debug APK is present
 (`187250bba823a46fe7e22867b08dc9cff56461711d1d9563db180004b208ed2b`). Emulator
 and physical-device acceptance were verified in an earlier campaign; **physical
 handset acceptance remains an owner action** (connect an authorized device).
+
+## Shipped-code verification (the DMG carries the fixes)
+
+Mounted `dist/Vantage-0.2.0.dmg` and grepped its bundled backend — every fix
+from this campaign is present in the shipped artifact, not just in the checkout:
+- `planning.py`: the "writes no files" refusal (phantom-task guard).
+- `local_coder.py`: `MAX_CONCURRENT_INFERENCE` (the inference gate).
+- `agent_team.py`: "Edit ONLY these file" (per-task file scoping).
+- `credential_store.py`: `last_accessed_at` (verified-vs-accessed separation).
