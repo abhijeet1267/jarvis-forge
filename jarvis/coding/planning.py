@@ -36,7 +36,7 @@ import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from .agent_team import AgentTeam, AgentTeamError
+from .agent_team import (AgentTeam, AgentTeamError, MAX_TEAM_TASKS)
 
 #: A model helper matching ``ModelRouter.complete_json``: it takes a system and
 #: a user prompt and returns a parsed JSON object, or ``None`` when the model was
@@ -221,7 +221,7 @@ async def plan_from_goal(
     *,
     repo: Optional[str] = None,
     planner: Optional[Planner] = None,
-    max_tasks: int = 6,
+    max_tasks: int = MAX_TEAM_TASKS,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
     """Decompose ``goal`` into a validated task graph for :class:`AgentTeam`.

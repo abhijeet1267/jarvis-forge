@@ -31,16 +31,31 @@ def extract() -> str:
     content = CONTENT.read_text(encoding="utf-8").splitlines()
     search = SEARCH.read_text(encoding="utf-8").splitlines()
 
-    def lines(src, first, last, marker):
-        block = "\n".join(src[first - 1:last])
-        if marker not in block:
-            raise SystemExit(f"REFUSED: {marker!r} not found at {first}..{last} "
-                             "-- the source moved; update the range")
-        return block
+    def lines(src, first, last, first_expected, last_expected, name):
+        """Extract exactly first..last, requiring BOTH boundary lines to match.
 
-    nav = lines(content, 733, 895, "var title: String")
-    hit = lines(search, 23, 27, "struct ScreenHit")
-    match = lines(search, 250, 271, "static func matchScreens")
+        A substring marker alone was not enough: a 13-line insertion upstream
+        keeps ``var title: String`` inside a shifted window and silently tests
+        different source (measured 2026-12-04 — the probe compiled the wrong
+        window instead of refusing). Pinning the first line to the declaration and
+        the last to the expected closer means any shift refuses loudly.
+        """
+        got_first = src[first - 1].strip() if 0 < first <= len(src) else ""
+        got_last = src[last - 1].strip() if 0 < last <= len(src) else ""
+        if got_first != first_expected or got_last != last_expected:
+            raise SystemExit(
+                f"REFUSED: {name} at {first}..{last} does not start/end where "
+                f"expected.\n  expected first: {first_expected!r}\n  got first:      "
+                f"{got_first!r}\n  expected last:  {last_expected!r}\n  got last:       "
+                f"{got_last!r}\nThe source moved; update the range and re-verify.")
+        return "\n".join(src[first - 1:last])
+
+    nav = lines(content, 733, 895,
+                "enum NavItem: String, Identifiable, CaseIterable {", "}", "NavItem")
+    hit = lines(search, 23, 27, "struct ScreenHit: Identifiable {", "}", "ScreenHit")
+    match = lines(search, 250, 271,
+                  "static func matchScreens(_ query: String) -> [ScreenHit] {",
+                  "}", "matchScreens")
     if "case .dataStudio: return \"Data Studio\"" not in nav:
         raise SystemExit("REFUSED: NavItem title map does not look like itself")
 

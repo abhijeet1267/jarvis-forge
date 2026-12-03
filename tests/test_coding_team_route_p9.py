@@ -67,6 +67,10 @@ def confirm_gate(monkeypatch):
         def evaluate(self, *_a, **_k):
             return _Gate()
 
+        def get_confirmation(self, confirmation_id: str):
+            # The route refuses to resume a plan whose approval is not "approved".
+            return {"confirmation_id": confirmation_id, "state": "approved"}
+
     class _Core:
         policy = _Policy()
 
@@ -174,3 +178,70 @@ def test_the_route_clamps_to_the_shared_caps(tmp_path, stub_planner, confirm_gat
     assert seen["max_tasks"] == MAX_TEAM_TASKS
     assert (MAX_TEAM_TASKS, MAX_TEAM_CONCURRENCY) == (6, 4), \
         "the caps are the measured accepted values; changing them needs UI sync"
+
+def test_a_denied_confirmation_does_not_run_the_team(tmp_path, confirm_gate, monkeypatch):
+    """A denied (or still-pending) approval must not resume the stored plan.
+
+    Measured 2026-12-04: the resume branch popped the plan and ran the team with
+    no check of the confirmation's state, so a DENIED confirmation still executed.
+    """
+    import asyncio
+    app = _api_module()
+    app._TEAM_PLANS["confirm-team-1"] = {"goal": "x", "tasks": [], "order": []}
+
+    class _Policy:
+        def evaluate(self, *_a, **_k):
+            raise AssertionError("a resume must not re-plan or re-gate")
+        def get_confirmation(self, confirmation_id):
+            return {"confirmation_id": confirmation_id, "state": "denied"}
+
+    class _Core:
+        policy = _Policy()
+
+    monkeypatch.setattr(app, "get_core", lambda: _Core())
+    import pytest as _pytest
+    with _pytest.raises(Exception) as caught:
+        asyncio.run(app.coding_team(
+            {"goal": "x", "path": str(tmp_path), "confirmation_id": "confirm-team-1"},
+            _=None))
+    assert "403" in str(caught.value), "a denied plan must be refused before it runs"
+    # The plan is preserved for a later honest approval, not popped by the refusal.
+    assert "confirm-team-1" in app._TEAM_PLANS
+
+
+def test_an_explicit_zero_task_count_is_rejected_not_turned_into_three(tmp_path, stub_planner, confirm_gate):
+    """`tasks: 0` must not silently become 3 (0 is falsy and `or 3` fired)."""
+    import asyncio
+    from jarvis.coding.agent_team import MAX_TEAM_TASKS
+    import jarvis.coding.planning as planning
+
+    seen = {}
+    async def capturing(goal, *, repo=None, planner=None, max_tasks=6, timeout=30.0):
+        seen["max_tasks"] = max_tasks
+        return dict(PLAN)
+    orig = planning.plan_from_goal
+    planning.plan_from_goal = capturing
+    try:
+        asyncio.run(_api_module().coding_team(
+            {"goal": "x", "path": str(tmp_path), "tasks": 0}, _=None))
+    finally:
+        planning.plan_from_goal = orig
+    # 0 clamps up to the floor of 1, never the default of 3.
+    assert seen["max_tasks"] == 1, seen
+
+
+def test_non_integer_and_non_object_bodies_are_422_not_500(tmp_path, confirm_gate):
+    """`inf`, a string count, and a JSON list/string must be refused, not 500."""
+    import asyncio
+    import math
+    app = _api_module()
+    import pytest as _pytest
+
+    for bad in ({"goal": "x", "path": str(tmp_path), "tasks": math.inf},
+                {"goal": "x", "path": str(tmp_path), "tasks": "many"},
+                [1, 2, 3], "hello", 5):
+        with _pytest.raises(Exception) as caught:
+            asyncio.run(app.coding_team(bad, _=None))
+        detail = str(caught.value)
+        assert "422" in detail or "422" in detail.lower() or "Unprocessable" in detail, \
+            f"{bad!r} produced {detail}"

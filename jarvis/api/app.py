@@ -230,7 +230,7 @@ _TEAM_PLANS: Dict[str, Dict[str, Any]] = {}
 app = FastAPI(
     title="Vantage Core",
     version=__version__,
-    description="Permissioned multi-agent personal AI operating system (v0.3 core).",
+    description=f"Permissioned multi-agent personal AI operating system (v{__version__} core).",
     lifespan=lifespan,
     **doc_routes(_settings),
 )
@@ -3263,21 +3263,70 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
     from ..coding.planning import plan_from_goal
     from ..core.models import PlannedAction
 
-    body = body or {}
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        # A JSON list/string/number is not a team request; `body.get` would raise
+        # AttributeError and the client would see an opaque 500. Measured
+        # 2026-12-04.
+        raise HTTPException(status_code=422, detail="the request body must be a JSON object")
     goal = str(body.get("goal") or "").strip()
     path = str(body.get("path") or "").strip()
     if not goal:
         raise HTTPException(status_code=422, detail="a team run needs a goal")
     if not path:
         raise HTTPException(status_code=422, detail="a team run needs a project path")
+
+    def _int_field(name: str, default: int) -> int:
+        # `body.get(name) or default` treats an explicit 0 as "absent" (0 is
+        # falsy), so a caller asking for 0 tasks silently got 3. Measured
+        # 2026-12-04. And `inf` (a JSON 1e400) reaches int() as OverflowError,
+        # which the old except did not catch -- a clean 422 instead of a 500.
+        value = body.get(name)
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(
+                status_code=422,
+                detail=f"{name} must be an integer")
+
     try:
-        task_count = max(1, min(int(body.get("tasks") or 3), MAX_TEAM_TASKS))
-        parallel = max(1, min(int(body.get("max_concurrent") or 2), MAX_TEAM_CONCURRENCY))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=422, detail="tasks and max_concurrent must be integers")
+        task_count = max(1, min(_int_field("tasks", 3), MAX_TEAM_TASKS))
+        parallel = max(1, min(_int_field("max_concurrent", 2), MAX_TEAM_CONCURRENCY))
+        run_timeout = float(body["timeout"]) if body.get("timeout") is not None else 180.0
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=422, detail="tasks, max_concurrent and timeout must be numbers")
 
     confirmed_id = str(body.get("confirmation_id") or "").strip()
     if confirmed_id:
+        # The approval must say YES before ANY stored plan runs. `_TEAM_PLANS`
+        # remembers the derived plan keyed by the confirmation, but the
+        # confirmation's own state is the authority on whether a person
+        # approved: a denied or still-pending request that resumes here would
+        # run unapproved work (measured 2026-12-04: a denied confirmation still
+        # ran the team). Popping only after the check also keeps the plan
+        # resumable by a later honest approval.
+        core = get_core()
+        lookup = getattr(core.policy, "get_confirmation", None)
+        if not callable(lookup):
+            # No confirmation store to consult (only a test doubles this way). A
+            # live policy always has one; refuse rather than run unverified work.
+            raise HTTPException(
+                status_code=503,
+                detail="The approval store is unavailable, so nothing was run.")
+        record = lookup(confirmed_id)
+        if record is None:
+            raise HTTPException(
+                status_code=410,
+                detail="That approval is no longer attached to a plan. Run the goal again.",
+            )
+        if record.get("state") != "approved":
+            raise HTTPException(
+                status_code=403,
+                detail=f"That plan was not approved (state: {record.get('state')}). "
+                       "Nothing was run.")
         approved_plan = _TEAM_PLANS.pop(confirmed_id, None)
         if not approved_plan:
             raise HTTPException(
@@ -3288,7 +3337,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
             path,
             approved_plan["tasks"],
             max_concurrent=parallel,
-            timeout=float(body.get("timeout") or 180),
+            timeout=run_timeout,
             # The route path cleans up after itself: once a task's work is
             # integrated, its worktree is removed (unmerged branches are kept).
             # A test or debug caller still keeps its worktrees because it does
@@ -3312,9 +3361,10 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                                      "error": f"{type(exc).__name__}: {exc}"}
         return report
 
+    plan_timeout = float(body["plan_timeout"]) if body.get("plan_timeout") is not None else 120.0
     plan = await plan_from_goal(
         goal, repo=path, max_tasks=task_count,
-        timeout=float(body.get("plan_timeout") or 120))
+        timeout=plan_timeout)
     if not plan.get("ok"):
         # plan_from_goal already refused honestly (empty goal, no model, bad
         # graph). Surfacing its own reason is better than a generic message.
@@ -3339,6 +3389,21 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
     if decision == "CONFIRM":
         confirmation_id = str(gate.confirmation_id or "")
         if confirmation_id:
+            # The team gate is approval-ONLY: approving it must not execute a
+            # stray single-agent run. `resolve_confirmation` dispatches the tool
+            # the row names, so a `run_coding_agent` confirmation ran the whole
+            # goal as a single agent AND then the team ran it again when the view
+            # resumed (measured 2026-12-04: one approval, two executions).
+            # Re-target the pending row at a name no agent owns so `/confirm` only
+            # records the approval; the team resumes through this route. Tests use
+            # a toy policy without this method, so fall back silently there.
+            retarget = getattr(core.policy, "retarget_confirmation", None)
+            if callable(retarget):
+                try:
+                    retarget(confirmation_id, "team_plan",
+                             {"goal": goal, "path": path})
+                except Exception:  # noqa: BLE001 - a store that cannot edit is not fatal
+                    pass
             # Remember the plan the backend just derived, keyed by the approval
             # it belongs to, so an approval resumes THIS plan rather than
             # re-planning (which could differ, and would run unapproved work).

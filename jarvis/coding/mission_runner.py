@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List, Optional
 
-from .agent_team import AgentTeam, AgentTeamError
+from .agent_team import AgentTeam, AgentTeamError, MAX_TEAM_TASKS
 from .planning import plan_from_goal
 
 #: Stages a mission can fail at, in execution order. ``done`` is the only
@@ -92,7 +92,7 @@ async def run_mission_from_goal(
     *,
     planner: Any = None,
     team: Any = None,
-    max_tasks: int = 6,
+    max_tasks: int = MAX_TEAM_TASKS,
     budget: Optional[float] = None,
     plan_timeout: float = 120.0,
 ) -> Dict[str, Any]:

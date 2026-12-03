@@ -15,11 +15,15 @@ impact × verified risk. Statuses: **open** / **in progress** / **done** /
   at 3019 passed / 18 skipped / 0 failed with a backend running).
   Acceptance: full `pytest` run with 0 failures; every skip has a named
   external prerequisite; counts re-measured and recorded in PROJECT_STATUS.
-- **R0.3 Preserve the canonical Android tree** — **half closed 2026-10-27: the
-  decision is recorded below; the git-add itself remains the owner's.**
-  `android/` (native Compose, `com.vantage.companion`) is untracked by git.
-  Acceptance: it is intentionally reviewed and added to git (or a written
-  decision to keep it untracked is recorded). No `git clean` may ever remove it.
+- **R0.3 Preserve the canonical Android tree** — **DONE 2026-11-14.** The
+  `git add` the earlier decision deferred has happened: `android/` (native
+  Compose, `com.vantage.companion`) was committed in `32f7371` and is tracked
+  (`git ls-files android/ | wc -l` → **72** on 2026-12-04; `.autodev/tasks.json`
+  R0.3-android-tree is `completed`). Being in git protects it strictly better
+  than the untracked state the old note described. The standing **no
+  `git clean`** rule is retained; it is also a project-wide rule in `CLAUDE.md`.
+  What remains is unrelated to tracking: the client cannot be built on this
+  machine (no JDK / Android SDK).
 
   **Recorded decision (2026-10-27).** It stays untracked for now, deliberately:
   adding it is a commit, and the repository is 71 commits ahead of origin with

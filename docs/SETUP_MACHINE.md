@@ -90,7 +90,7 @@ Optional pieces, when you need them:
 .venv/bin/python build_app.py --dest ./dist
 
 # Native macOS app
-swift build -C macos/Vantage
+swift build --package-path macos/Vantage
 
 # Native Android companion (JDK 17 + ANDROID_HOME required)
 cd android && ./gradlew :app:assembleDebug && cd ..

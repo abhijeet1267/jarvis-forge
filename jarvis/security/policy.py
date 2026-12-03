@@ -511,6 +511,28 @@ class PermissionEngine:
         )
         return self._row_to_confirmation(rows[0]) if rows else None
 
+    def retarget_confirmation(self, confirmation_id: str, tool: str,
+                              params: Optional[Dict[str, Any]] = None) -> bool:
+        """Re-point a pending confirmation at a different (non-executable) tool.
+
+        The team gate is approval-only: approving it must record a decision, not
+        dispatch an agent. ``resolve_confirmation`` dispatches whatever tool the
+        row names, so the row is rewritten here to a name no agent owns — the
+        team then resumes through ``/coding/team`` on its own stored plan. Only a
+        still-pending row is retargeted; an answered one is left alone. Returns
+        whether a row was changed.
+        """
+        rows = self.db.query(
+            "SELECT state FROM confirmations WHERE confirmation_id = ?", (confirmation_id,)
+        )
+        if not rows or rows[0]["state"] != ConfirmationState.PENDING.value:
+            return False
+        self.db.execute(
+            "UPDATE confirmations SET tool = ?, params = ? WHERE confirmation_id = ?",
+            (tool, json.dumps(params or {}), confirmation_id),
+        )
+        return True
+
     # -- expiry --------------------------------------------------------------
     def _expiry_seconds(self) -> int:
         return max(1, int(self.settings.confirm_timeout))

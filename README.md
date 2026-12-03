@@ -535,7 +535,7 @@ open http://127.0.0.1:8765/dashboard
 ```
 
 The native apps are separate build units and are optional for the backend:
-`swift build -C macos/Vantage` for the macOS app, and
+`swift build --package-path macos/Vantage` for the macOS app, and
 `cd android && ./gradlew :app:assembleDebug` for the Android companion (needs JDK 17
 and `ANDROID_HOME`). Runtime state — the token, the local calendar/mail store, the
 audit chain — lives in `~/.jarvis-forge` and is **not** in the repository; a fresh
