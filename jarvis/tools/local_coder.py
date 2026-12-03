@@ -125,6 +125,26 @@ _CLOSE_LINE_RE = re.compile(
 SELECTION_TASK = "coding"
 
 
+def _forbidden_paths(task: str) -> set:
+    """Paths the task explicitly says NOT to touch.
+
+    Recognizes "do not modify X", "don't edit X", "leave X alone", "never change
+    X". Returns both the path as written and its basename, so the candidate
+    matcher can skip either form. A prohibition that mentions a file made that
+    file look like a target (measured 2026-12-03).
+    """
+    found = set()
+    for m in re.finditer(
+            r"(?:do not|don't|never|must not|leave)\s+"
+            r"(?:modify|edit|change|touch|alter|write)\s+(?:the\s+file\s+)?"
+            r"[\"'`]?([\w./\-]+\.[A-Za-z0-9_]+)",
+            task, re.IGNORECASE):
+        p = m.group(1).strip()
+        found.add(p)
+        found.add(Path(p).name)
+    return found
+
+
 def _parse_file_blocks(reply: str) -> Tuple[List[Tuple[str, str]], str]:
     """Parse ``=== FILE: path ===`` blocks tolerating benign delimiter variants.
 
@@ -455,12 +475,21 @@ class LocalCoder:
         # tests passed because they used a path that happened to already be
         # resolved.
         root_resolved = root.resolve()
+        # A path the task tells the model NOT to touch must never become a
+        # candidate. Measured 2026-12-03: a goal said "Do not modify
+        # tests/test_acceptance.py", the token matcher saw that path, and the
+        # model was offered the test file to edit -- then its edit was refused
+        # by the test-file guard, wasting the whole attempt. The mention of a
+        # path in a prohibition is not a request to edit it.
+        forbidden = _forbidden_paths(task)
         for token in re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", task):
             candidate = ((root / token) if not Path(token).is_absolute()
                          else Path(token)).resolve()
             try:
-                candidate.relative_to(root_resolved)
+                rel = candidate.relative_to(root_resolved)
             except ValueError:
+                continue
+            if str(rel) in forbidden or candidate.name in forbidden:
                 continue
             if candidate.is_file() and _is_text_file(candidate):
                 if candidate not in named:

@@ -371,3 +371,28 @@ def test_scoped_test_command_narrows_to_the_right_functions_in_one_file(tmp_path
     joined = " ".join(scoped)
     assert "test_acceptance.py::test_wrap" in joined
     assert "test_render" not in joined, "a sibling task's test was included"
+
+
+def test_a_path_the_task_forbids_is_never_a_candidate(tmp_path):
+    """A path named in a prohibition must not be offered to the model to edit.
+
+    Measured 2026-12-03: a goal said "Do not modify tests/test_acceptance.py",
+    and the path token became a candidate the model then tried to edit (and was
+    refused), wasting the attempt.
+    """
+    from jarvis.tools.local_coder import _forbidden_paths, LocalCoder
+
+    root = tmp_path / "proj"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_acceptance.py").write_text("def test_x(): pass\n")
+    (root / "wrap.py").write_text("def wrap(): ...\n")
+
+    task = ("Implement wrap.py. Do not modify tests/test_acceptance.py.")
+    forbidden = _forbidden_paths(task)
+    assert "tests/test_acceptance.py" in forbidden
+    assert "test_acceptance.py" in forbidden
+
+    cands = LocalCoder._candidate_files(root, task, 3)
+    names = {c.name for c in cands}
+    assert "test_acceptance.py" not in names, "a forbidden path became a candidate"
+    assert "wrap.py" in names
