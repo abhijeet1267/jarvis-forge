@@ -5922,7 +5922,7 @@ Accepting the green suite (5789 passed) as given; this pass was product work onl
 
 One honest note about that verification: my first attempt failed with `No module named 'uvicorn'` because I launched `run.py` directly. The app sets `PYTHONPATH` to `Resources/site-packages` (`BackendManager`), and with that — the way the app actually runs it — everything works. So the bundle is sound, but `--check` certifying `Resources/site-packages` is not the same as the interpreter finding them; the app is what supplies the path. Recorded rather than changed, because altering it would touch the launch path that was just proven.
 
-**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The current candidate is `67f7b4e`. It was **not** replaced — that needs explicit authorization.
+**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The candidate current as of this writing is the one named in the latest update at the bottom of this file (frozen candidate `ba1ea72`, successor being finalized on 2026-12-04). It was **not** replaced — that needs explicit authorization.
 
 ## 33. Workspace completion and release closure — 2026-11-26
 

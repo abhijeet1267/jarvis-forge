@@ -735,3 +735,44 @@ runtime behavior change beyond the clamp. `tests/test_developer_team_contract.py
 `tests/test_release_manifest_contract.py` pass (**19/19**) on this tree. A full
 suite run on the final candidate is recorded in the section below when it
 finishes.
+
+---
+
+# Campaign — parallel multi-agent completion pass (2026-12-04)
+
+Five independent read-only workers (backend, native, security, release, docs)
+audited the frozen candidate `ba1ea72` concurrently while the lead ran the
+full suite. Findings were integrated by the lead, each verified before an edit.
+
+## Genuine defects found and fixed
+
+| # | Severity | Defect | Fix | Verification |
+|---|---|---|---|---|
+| 1 | P1 | A **denied** confirmation still resumed and ran the stored team plan (`/coding/team` checked only that a plan existed, not the confirmation's state) | resume requires `get_confirmation(id)["state"] == "approved"` (403 otherwise), popping the plan only after the check | `test_a_denied_confirmation_does_not_run_the_team` |
+| 2 | P1 | **One approval, two executions**: `/confirm` dispatched the gated `run_coding_agent` as a stray single agent, then the view resumed the team | the team confirmation is re-targeted to an approval-only `team_plan` tool (`PermissionEngine.retarget_confirmation`), so `/confirm` records the decision and only the team runs | real-DB probe: `run_coding_agent` → `team_plan` persisted; retarget refused once answered |
+| 3 | P2 | `tasks:0` silently became `3` (0 is falsy, `or 3` fired) | explicit-`None` default; 0 clamps to the floor of 1 | `test_an_explicit_zero_task_count_is_rejected_not_turned_into_three` |
+| 4 | P2 | Team run died at a **90 s** transport cap while the backend kept working (a >90 s run never returned; a retry saw 410) | `timeoutIntervalForResource` raised to 340 to cover the 300 s run budget | Swift release build exit 0 |
+| 5 | P3 | `inf`/string counts and non-object bodies gave **500** | typed `_int_field` + `isinstance(body, dict)` → 422 | `test_non_integer_and_non_object_bodies_are_422_not_500` |
+| 6 | P3 | The native view decoded `files_changed` (a count) and never the `files` path list | decode both; show the paths the engine sent | Swift build exit 0 |
+| 7 | P3 | Plan-size default `6` duplicated in `planning.py`/`mission_runner.py` | both use `MAX_TEAM_TASKS` | 28 route/team tests pass |
+| 8 | low | The stale gate excused any `.png/.txt` **anywhere**, so a shipped `dashboard/*.png` or `requirements.txt` could change after the freeze unnoticed | inside the shipped roots only a doc prefix excuses a change; both directions pinned | `test_shipped_assets_are_not_excused_by_their_extension` |
+| 9 | low | `execute_palette_tests.py` drift guard let a shifted window compile *different* source | both boundary lines pinned; a shift now REFUSES | probe: shifted window → `REFUSED`, exit 1 |
+
+Also fixed: API description read a stale `v0.3` (now the real `__version__`);
+README/SETUP told readers to run the invalid `swift build -C` (now
+`--package-path`); roadmap R0.3 still claimed `android/` is untracked (it has
+been tracked since `32f7371`, 72 files).
+
+## Rated NOT a code defect (external / by design)
+
+- **XCTest cannot run**: only CommandLineTools is installed; it ships no XCTest.
+  The pure-logic palette tests execute via `execute_palette_tests.py` (5/5); the
+  other 16 XCTest files need a full Xcode install. (CLT *does* ship swift-testing,
+  which a future test target could use — noted, not migrated.)
+- **ad-hoc, unnotarized signing**: the DMG/app verify but Gatekeeper rejects a
+  downloaded copy (`spctl` exit 3). Real distribution needs a Developer ID +
+  notarization — an owner credential, not a code fix.
+- **Byte-for-byte reproducible DMG**: not achievable with the current
+  `swift build`/`codesign`/`hdiutil` pipeline (per-link Mach-O UUID, APFS volume
+  UUID, timestamps). Provenance-consistency (manifest + digest) is the honest
+  contract today.
