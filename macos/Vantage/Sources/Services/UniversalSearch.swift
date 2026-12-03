@@ -248,11 +248,25 @@ final class UniversalSearch: ObservableObject {
     /// visible title only — matching hidden identifiers would produce hits the
     /// user cannot see the reason for.
     static func matchScreens(_ query: String) -> [ScreenHit] {
-        guard !query.isEmpty else { return [] }
+        // An empty query shows a browsable set of primary destinations rather
+        // than nothing: the palette should let a person discover where they can
+        // go without already knowing the screen's name.
+        guard !query.isEmpty else {
+            let primaries: [NavItem] = [.home, .command, .missions, .developerTeam,
+                                        .research, .dataStudio, .devices,
+                                        .approvals, .settings]
+            return primaries.map { ScreenHit(item: $0, title: $0.title) }
+        }
         let lowered = query.lowercased()
+        // Match the title, and also the title's words so "dev" finds "Developer
+        // Studio" without typing the whole phrase.
         return NavItem.allCases
-            .filter { $0.title.lowercased().contains(lowered) }
-            .prefix(8)
+            .filter { item in
+                let title = item.title.lowercased()
+                return title.contains(lowered)
+                    || title.split(separator: " ").contains { $0.hasPrefix(lowered) }
+            }
+            .prefix(10)
             .map { ScreenHit(item: $0, title: $0.title) }
     }
 
