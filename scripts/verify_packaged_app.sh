@@ -23,7 +23,13 @@ while [ $# -gt 0 ]; do
 done
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP="$PROJECT_DIR/Vantage.app"
+# The build output is macos/Vantage/Vantage.app; a stale bundle may also sit at
+# the repo root. Prefer an explicit VANTAGE_FROZEN_BUNDLE, then the build output,
+# then the root -- so this never silently verifies an older app.
+APP="${VANTAGE_FROZEN_BUNDLE:-}"
+[ -n "$APP" ] || { [ -x "$PROJECT_DIR/macos/Vantage/Vantage.app/Contents/MacOS/Vantage" ] \
+    && APP="$PROJECT_DIR/macos/Vantage/Vantage.app"; }
+[ -n "$APP" ] || APP="$PROJECT_DIR/Vantage.app"
 BIN="$APP/Contents/MacOS/Vantage"
 HOME_DIR="$PROJECT_DIR/build/artifacts/g20-profile"
 LOG_DIR="$PROJECT_DIR/build/artifacts/g20"
