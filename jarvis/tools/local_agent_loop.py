@@ -422,7 +422,20 @@ def run_engineering_task(
             stopped = "max_seconds"
             break
 
-        rc, output = run(cmd, root, min(deadline - time.monotonic(), MAX_TEST_SECONDS))
+        # After an edit, judge it by the SCOPED tests first: the tests that
+        # exercise this task's own files. The full suite also contains sibling
+        # tasks' still-failing tests, and feeding that to the repair turn made a
+        # model fix the wrong thing -- measured 2026-12-03, a slug task's repair
+        # prompt quoted bytes_ test_one_kb, and the model's own h-e-l-l-o output
+        # was never the failure it was shown. Scoped first, full suite as the
+        # fallback when nothing scopes.
+        scoped_cmd = scoped_test_command(cmd, root, changed_all)
+        if scoped_cmd:
+            rc, output = run(scoped_cmd, root,
+                             min(deadline - time.monotonic(), MAX_TEST_SECONDS))
+        else:
+            rc, output = run(cmd, root,
+                            min(deadline - time.monotonic(), MAX_TEST_SECONDS))
         last_output = _truncate(output)
         if rc != 0:
             # Give the repair turn the failing TEST itself, read-only. The model
@@ -444,6 +457,13 @@ def run_engineering_task(
             # The only path to success: an actual test run exited 0.
             result["ok"] = True
             stopped = ""
+            if scoped_cmd:
+                # Record that the pass was the scoped one, so a report never
+                # implies the whole suite was green when it was not.
+                result["scoped_tests"] = list(scoped_cmd)
+                result["full_suite_passed"] = None
+            else:
+                result["full_suite_passed"] = True
             break
         # No progress: the same change produced the same failure twice running.
         if prev_diff is not None and this_diff == prev_diff and last_output == prev_output:

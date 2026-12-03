@@ -339,8 +339,12 @@ def test_scoped_fallback_accepts_a_task_whose_own_tests_pass(repo):
     result = run_engineering_task("implement hello", repo, max_iterations=1,
                                   runner=_ScopedRunner(), coder=coder)
     assert result["ok"] is True
-    assert result["scoped_tests"] is not None
-    assert result["full_suite_passed"] is False
+    # Since the scoped pass now ends the loop directly, the full suite is never
+    # run on this path; what matters is that a sibling's failing stub does not
+    # fail THIS task, and that the scoped command is the evidence. The full-suite
+    # fallback still runs when nothing scopes (covered elsewhere).
+    assert any("test_hello.py" in str(part) for part in iter(
+        result.get("scoped_tests") or []))
 
 
 def test_scoped_test_command_narrows_to_the_right_functions_in_one_file(tmp_path):
