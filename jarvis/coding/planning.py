@@ -99,16 +99,24 @@ def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]
     for index, item in enumerate(tasks_raw):
         if not isinstance(item, dict):
             return None, f"task #{index} is not an object"
-        unknown = set(item) - _TASK_FIELDS
+        unknown = set(item) - _TASK_FIELDS - {"goal"}
         if unknown:
             return None, f"task #{index} has undeclared field(s): {sorted(unknown)}"
 
-        tid = item.get("id")
-        if not isinstance(tid, str) or not tid.strip():
+        # Normalise benign variants a small model emits rather than discarding an
+        # otherwise-correct plan: a numeric id (1 vs "t1"), and `goal` used as a
+        # synonym for `description`. Measured 2026-12-03: a local model produced
+        # a perfectly good four-task graph with {"id": 1, "goal": ...,
+        # "depends_on": [1]} and the strict validator threw the whole plan away.
+        raw_id = item.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            tid = f"t{raw_id}"
+        elif isinstance(raw_id, str) and raw_id.strip():
+            tid = raw_id.strip()
+        else:
             return None, f"task #{index} has no valid 'id'"
-        tid = tid.strip()
 
-        description = item.get("description")
+        description = item.get("description") or item.get("goal")
         if not isinstance(description, str) or not description.strip():
             return None, f"task {tid!r} has no 'description'"
         description = description.strip()
@@ -116,6 +124,9 @@ def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]
         depends_on = item.get("depends_on", [])
         if depends_on is None:
             depends_on = []
+        # Normalise numeric dependency ids the same way (1 -> "t1").
+        depends_on = [f"t{d}" if isinstance(d, int) and not isinstance(d, bool) else d
+                      for d in depends_on] if isinstance(depends_on, list) else depends_on
         if not isinstance(depends_on, list) or not all(
                 isinstance(d, str) and d.strip() for d in depends_on):
             return None, f"task {tid!r}: 'depends_on' must be a list of task ids"
