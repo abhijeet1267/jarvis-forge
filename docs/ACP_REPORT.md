@@ -482,3 +482,17 @@ Classification: **AUTONOMOUS_ENGINEERING_CONDITIONAL** — the runtime works; th
 available local model does not complete a substantial multi-module project
 dependably. This is measured across three runs (108 s pass; 928 s 3/4; an earlier
 plan-stage failure), not asserted.
+
+## Startup optimization — measured
+
+Profiled the backend startup path. Core import + `JarvisCore()` construction is
+**~0.5 s**; the rest of the packaged gap was optional work awaited on the
+readiness path. The **companion gateway** (separate TLS process + cert) was
+awaited synchronously in the lifespan though its state is served live by
+`/companion/status`. Deferring it to a background task brought **cold server
+readiness to 1.45 s** and the gateway still comes up (`running: true`) seconds
+later — verified against a disposable profile. 69 companion-gateway tests pass.
+
+The packaged native app's warm-to-identity (~4.3 s in the last measurement)
+carries the Swift UI launch plus the bundled-Python boot; the backend itself is
+now ready in under 2 s.
