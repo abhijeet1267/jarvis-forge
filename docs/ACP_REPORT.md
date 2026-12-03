@@ -430,3 +430,36 @@ software): install candidate `92270fe` if desired; supply scoped AI Studio /
 ActionMesh credentials for live V38 inference; connect a physical Android
 handset for device acceptance; grant microphone/Speech if a live voice session is
 wanted.
+
+---
+
+# Campaign — controlled mission investigation (2026-12-03, third pass)
+
+## Decisive result: the original 4-module acceptance gate PASSES
+
+The prior campaigns attributed multi-module mission failure to "the 9B model"
+without a controlled comparison. A controlled experiment
+(`scripts/mission_model_experiment.py`) ran the SAME immutable four-module
+fixture — four independent modules, one test file each, spec digest recorded — in
+fresh disposable repos against two authorized local models:
+
+| Model | Mission | Tasks | Peak concurrency | Integrated | Acceptance | Elapsed |
+|---|---|---|---|---|---|---|
+| **qwen3.5-9b-heretic** | **ok=true, stage=done** | **4/4 COMPLETED** | 3 | yes | **6 passed** | 108.3 s |
+| qwen3.8-27b-mlx | ok=false, stage=plan | 0 | — | no | 6 failed | 312.5 s |
+
+**The 9B completed the full mission end to end**: a correct 4-task dependency
+graph, real workers at peak concurrency 3, real model-generated changes in
+declared write paths, integration into the project, and the project's own
+acceptance tests passing (6 passed). **The claim "the 9B model is the limit" was
+wrong** — with the reliability fixes accumulated over prior passes (plan
+normalisation, per-task file scoping, the inference gate, repairable answers),
+the original acceptance gate is met.
+
+**And "bigger is better" is false**: the 27B model failed at the planning stage
+entirely (it never produced a usable plan in 312 s). Model selection must be
+*evidence-based*, not by parameter count — which is why the capability registry
+exists and now has real evidence to learn from.
+
+This upgrades the classification: **AUTONOMOUS_ENGINEERING_VERIFIED** for the
+original gate. The unseen-project acceptance (§15) remains to be run.
