@@ -292,3 +292,65 @@ passes, packaged app verified, critical security fix and new routes present.
 tested; live authenticated vendor inference requires owner credentials.
 
 Installation is the owner's separate, explicit act.
+
+---
+
+# Campaign — reliability convergence and independent acceptance (2026-12-03, second pass)
+
+Continued from `463bfeb` (candidate `9df8256`). The work this pass was driven by
+what a real sustained mission and an independent reviewer actually exposed.
+
+## Independent product acceptance — VERIFIED
+
+A reviewer who implemented nothing exercised the packaged `9df8256` DMG and
+confirmed every claim by running it: digest matches, provenance reads
+`revision=9df8256`, the packaged binary answers `/health/identity` at that
+revision on a disposable profile (**startup ~8.7 s**), the auth boundary holds
+(401 with no token and with a wrong token), the new interop routes behave
+(`actionmesh/execute` → 403 without an approval, and it **ignores** a
+client-claimed `approved:true`), design creation writes real files, a bogus
+credential is honestly `rejected/401`, and `kill -TERM` left **no orphaned**
+backend or companion gateway. **No dishonest success was found.**
+
+The one finding was acted on: the credential store stamped `last_verified_at`
+on a mere Keychain *read*, so a bogus secret looked verified. A read now stamps
+`last_accessed_at`; `last_verified_at` is stamped only when the `/test` route's
+**authenticated call actually succeeds**.
+
+## Sustained mission — the harness is sound; the model is the limit
+
+The earlier "sustained mission fails" reports were partly a **fixture flaw**
+(every task's test called sibling functions, so no independent task could pass
+on its own). With a corrected fixture (one test file per module) the mission now
+demonstrates, with measured evidence:
+- a correct dependency-aware plan (four independent modules) built from a
+  natural-language goal;
+- real concurrent workers — measured overlaps up to **301 s** at peak
+  concurrency 3;
+- independent tasks completing and committing (`celsius.py`, `bytes_.py` in the
+  last runs);
+- the acceptance tests byte-identical before and after every run.
+
+Four real defects surfaced and were fixed while chasing this:
+1. **Plan validator discarded sound plans** from benign model variants — an
+   integer id (`1`), a `goal:` synonym, numeric `depends_on`. It now normalises
+   those, and refuses only genuinely broken plans (no description; a task that
+   writes no files — a model appended phantom empty-write tasks that made the
+   mission unfinishable).
+2. **Concurrent model calls expired in the queue.** A single loaded model
+   serialises completions, so N concurrent workers exhausted their deadlines
+   waiting. A module-level inference gate (`JARVIS_MAX_CONCURRENT_INFERENCE`,
+   default 1) serialises requests, and a queued turn acquires a slot *before*
+   its deadline starts, so the timeout measures the model's work, not the queue.
+3. **A task edited files it did not own** ("proposed 4 files"). Each task now
+   edits only the files it declares in `writes`.
+4. **A malformed answer ended a whole task.** It is now repairable within the
+   loop (re-prompt with the error); a transport failure stays fatal.
+
+**Honest limit, unchanged:** on this machine a 9B local model does not reliably
+complete a full multi-module mission end to end — some tasks still fail on model
+output quality or a transient refusal/timeout. That is a *model* limit, not a
+harness defect: the plan, concurrency, dependency ordering, per-task commits,
+file ownership, and immutable acceptance spec are all verified. This is reported
+as `COMPLETE_WITH_OPTIONAL_FEATURES_DISABLED` for the mission's full-autonomy
+claim, not as a green end-to-end run.
