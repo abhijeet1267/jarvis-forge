@@ -395,26 +395,27 @@ private struct VantageSidebar: View {
                     // still here — this is a re-grouping, not a cull. Screens a
                     // person opens only when auditing stay in Diagnostics rather
                     // than being removed.
-                    group("Workspace", [.today, .home, .briefing])
-                    group("Command Centre", [.command, .voiceOperator, .planner])
-                    group("Projects & Missions", [.developerTeam, .codingWorkflow, .workspaces, .doctor,
-                                                  .missions, .approvals, .attentionCenter,
-                                                  .steer])
-                    group("Intelligence", [.memory, .research, .artifacts, .browser,
-                                           .capture, .documents])
-                    group("Mac Operator", [.control, .desktop, .desktopOperator, .reality,
-                                           .smartfiles, .parallelworld, .tower,
-                                           .safety, .autonomy])
-                    group("Productivity", [.createStudio, .dataStudio, .clipboard, .work, .people, .activity,
-                                           .automation, .flows, .studio, .skills, .goals])
-                    group("System", [.providers, .capabilities, .devices, .connections,
-                                     .google, .mcp, .interop, .preferences, .settings])
-
-                    // Not part of the daily workflow: internals a person opens
-                    // when something is wrong or when they want to audit.
-                    group("Diagnostics", [.vantageDoctor, .assurance, .undo, .egress, .recovery,
-                                          .evolution, .passports, .shadow, .operator_,
-                                          .ownerAcceptance])
+                    // Converged 10-primary grouping: every one of the 59 screens
+                    // is placed exactly once, so nothing is lost, but the
+                    // sidebar reads as the product's shape (Home through
+                    // Settings) rather than as a flat feature list.
+                    group("Home", [.home, .today, .briefing])
+                    group("Intelligence", [.command, .voiceOperator, .memory, .planner])
+                    group("Projects", [.workspaces, .work, .people])
+                    group("Developer Studio", [.developerTeam, .codingWorkflow, .doctor,
+                                               .parallelworld])
+                    group("Mission Control", [.missions, .steer, .shadow, .tower,
+                                              .assurance, .undo, .goals])
+                    group("Research & Data", [.research, .dataStudio, .documents,
+                                              .artifacts, .capture, .browser, .createStudio])
+                    group("Automations", [.flows, .studio, .automation, .skills, .evolution])
+                    group("Devices", [.devices, .control, .desktop, .desktopOperator,
+                                      .reality, .operator_, .interop, .smartfiles, .clipboard])
+                    group("Approvals", [.approvals, .attentionCenter, .safety, .autonomy,
+                                        .egress, .recovery, .passports])
+                    group("Settings", [.settings, .preferences, .providers, .capabilities,
+                                       .connections, .google, .mcp, .vantageDoctor,
+                                       .ownerAcceptance, .activity])
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)

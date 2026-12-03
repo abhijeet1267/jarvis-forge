@@ -182,13 +182,12 @@ def test_p5_unknown_verifier_is_unknown_not_verified():
 def test_p6_navbar_groups_and_case_count():
     """Record the sidebar's actual size; flag overload beyond a sane bar.
 
-    Measured: 56 NavItem cases in 8 groups. The review question was whether it
-    is overloaded: 56 top-level destinations is more than one navigation bar
-    should carry, even grouped. This test documents the count and keeps the
-    groups well-formed instead of silently regressing.
+    Converged to 10 primary groups (Home through Settings) covering all 59
+    NavItem cases exactly once. This keeps the groups well-formed and pinned
+    rather than silently regressing.
     """
     groups = _groups()
-    assert len(groups) == 8, f"expected 8 sidebar groups, got {len(groups)}"
+    assert len(groups) == 10, f"expected 10 sidebar groups, got {len(groups)}"
     for title, items in groups:
         assert re.findall(r"\.\w+", items), f"group {title!r} is empty"
     total_in_groups = sum(len(re.findall(r"\.\w+", items)) for _, items in groups)
