@@ -51,7 +51,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 #: which is where this machine's "AI Studio" (``Server: StudioAPI``) is observed
 #: to listen. 1234 is LM Studio's default. None of these are trusted by number —
 #: the classifier identifies each by response.
-DEFAULT_PORTS: Tuple[int, ...] = (1234, 8080, 5000, 8000, 11434, 1337, 3000, 17801)
+DEFAULT_PORTS: Tuple[int, ...] = (1234, 8080, 5000, 8000, 11434, 1337, 3000, 17801, 57121)
 
 #: LM Studio's native model entries carry these fields; generic OpenAI
 #: ``/v1/models`` entries carry only ``id``/``object``/``owned_by``. Requiring a
@@ -155,7 +155,6 @@ def _ollama(tags: Optional[ProbeResult]) -> bool:
 
 
 def _ai_studio(root: Optional[ProbeResult], guarded: Optional[ProbeResult]) -> bool:
-    # Self-naming server header is the strongest signal and appears on every
     # response, including authenticated 401s.
     for result in (root, guarded):
         if "studioapi" in _hdr(result, "server").lower():
@@ -163,6 +162,27 @@ def _ai_studio(root: Optional[ProbeResult], guarded: Optional[ProbeResult]) -> b
     # The root HTML page titles itself "Local AI Studio".
     if root is not None and root.status == 200 and "local ai studio" in root.body.lower():
         return True
+    return False
+
+
+def _actionmesh(guarded: Optional[ProbeResult], root: Optional[ProbeResult]) -> bool:
+    """Identify an ActionMesh instance by content, never by port number.
+
+    ActionMesh speaks its own ``AMP/1.0`` action protocol and names itself in a
+    ``/health`` body and a ``Server`` header. Keying on that (the same signal
+    the live test uses) means a different service that happens to answer on
+    57121 is not mistaken for ActionMesh, and ActionMesh on another port is
+    still found.
+    """
+    for result in (guarded, root):
+        if result is None:
+            continue
+        server = _hdr(result, "server").lower()
+        body = (result.body or "").lower()
+        if "amp/1.0" in body or "actionmesh" in body:
+            return True
+        if "amp" in server and "mesh" in server:
+            return True
     return False
 
 
@@ -216,6 +236,8 @@ def _classify(port: int, probes: Dict[str, Optional[ProbeResult]]) -> Tuple[str,
         kind = "lm_studio"
     elif _ai_studio(root, guarded):
         kind = "ai_studio"
+    elif _actionmesh(guarded, root):
+        kind = "actionmesh"
     elif _ollama(tags):
         kind = "ollama"
     elif _vllm([root, v1, guarded]):

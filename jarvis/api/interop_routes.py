@@ -383,4 +383,112 @@ def build_router(require_auth) -> APIRouter:
         get_credential_store().delete_credential(connection_id)
         return {"ok": True, "revoked": connection_id}
 
+    @router.post("/connections/{connection_id}/test")
+    async def test_connection(connection_id: str) -> Dict[str, Any]:
+        """Use a stored credential against its service, over a real request.
+
+        This is the proof a stored credential is not a *verified* one: it makes
+        the actual authenticated call (discover + list models) the client will
+        make, so a wrong or revoked secret shows up here rather than silently at
+        first real use. The endpoint is taken from the stored record and must be
+        loopback — a stored credential can never be sent off the machine through
+        this route.
+        """
+        from ..interop import ai_studio
+        from ..security.credential_store import get_credential_store
+
+        store = get_credential_store()
+        record = next((r for r in store.list_connections()
+                       if r.connection_id == connection_id), None)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"no connection {connection_id!r}")
+        if record.revoked:
+            return {"ok": False, "status": "REVOKED",
+                    "detail": "this connection was revoked; store a new one"}
+        parsed = urlparse(record.endpoint)
+        if parsed.hostname is None or parsed.hostname.lower() not in _LOOPBACK_HOSTS:
+            return {"ok": False, "status": "REFUSED",
+                    "detail": "the stored endpoint is not loopback; a credential will "
+                              "not be sent off this machine"}
+
+        client = ai_studio.AiStudioClient(
+            base_url=record.endpoint, connection_id=connection_id,
+            credential_store=store)
+        discovery = client.discover()
+        available = discovery.available
+        result: Dict[str, Any] = {
+            "ok": available,
+            "status": discovery.state.value,
+            "service": record.service,
+            "endpoint": record.endpoint,
+            "detail": discovery.detail,
+            "capabilities": list(discovery.capabilities or ()),
+        }
+        if available:
+            models = client.list_models()
+            result["models_status"] = models.status.value
+            result["models"] = [m.id for m in (models.models or ())]
+        return result
+
+    @router.post("/actionmesh/execute")
+    async def actionmesh_execute(body: dict = Body(None)) -> Dict[str, Any]:
+        """Execute one consequential action, but only with a genuine approval.
+
+        The confirmation is verified against the permission engine here -- the
+        client cannot do it, because the client must not import core policy. A
+        ``confirmation_id`` that is missing, unknown, unapproved, expired, or for
+        a different tool is refused BEFORE any request is sent. This is the check
+        the agent's audit found missing: ``ActionMeshClient.execute`` only
+        required a non-empty string.
+        """
+        from .app import get_core
+        from ..interop import actionmesh
+        from ..security.credential_store import get_credential_store
+
+        body = body or {}
+        action = str(body.get("action") or "").strip()
+        confirmation_id = str(body.get("confirmation_id") or "").strip()
+        params = body.get("params")
+        connection_id = str(body.get("connection_id") or "").strip()
+        if not action:
+            raise HTTPException(status_code=422, detail="an action is required")
+        if not confirmation_id:
+            raise HTTPException(
+                status_code=403,
+                detail="a consequential execution needs an approval; none was given")
+
+        policy = get_core().policy
+        record = policy.get_confirmation(confirmation_id)
+        if record is None:
+            raise HTTPException(status_code=404,
+                                detail=f"no confirmation {confirmation_id!r}")
+        state = str(record.get("state") or "").lower()
+        if state != "approved":
+            raise HTTPException(
+                status_code=403,
+                detail=f"the confirmation is {state or 'unknown'}, not approved; "
+                       "nothing was executed")
+        if policy.is_expired(record):
+            raise HTTPException(status_code=403,
+                                detail="the approval has expired; nothing was executed")
+        approved_tool = str(record.get("tool") or "")
+        if approved_tool and approved_tool not in (action, "actionmesh_execute"):
+            raise HTTPException(
+                status_code=403,
+                detail=f"the approval was for {approved_tool!r}, not {action!r}")
+
+        store = get_credential_store()
+        rec = next((r for r in store.list_connections() if r.connection_id == connection_id), None)
+        base_url = rec.endpoint if rec is not None else ""
+        client = actionmesh.ActionMeshClient(
+            base_url=base_url, connection_id=connection_id, credential_store=store)
+        outcome = client.execute(action, params=params, confirmation_id=confirmation_id)
+        return {
+            "ok": outcome.status.value == "SUCCEEDED",
+            "status": outcome.status.value,
+            "outcome_unknown": outcome.outcome_unknown,
+            "receipt": (outcome.receipt.as_dict() if outcome.receipt else None),
+            "detail": outcome.detail,
+        }
+
     return router
