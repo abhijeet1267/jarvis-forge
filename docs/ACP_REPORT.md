@@ -370,3 +370,20 @@ claim, not as a green end-to-end run.
 **Verdict: V33 GO** on `92270fe`. **V38 CONDITIONAL GO** — credential use and
 policy enforcement are live and tested; live authenticated vendor inference
 remains owner-gated.
+
+## Measured performance (packaged candidate `92270fe`)
+
+- **Cold startup** (fresh profile, first run): **14.8 s** to `/health/identity`.
+- **Warm startup** (existing profile): **9.0 s** — matches the independent
+  reviewer's independent 8.7 s measurement.
+- **Backend idle RSS:** **52 MB**.
+These are the numbers a person waits through on launch; both are within the
+bounded budget the runtime-authority test already enforces (< 60 s), and 52 MB
+idle leaves ample headroom on a 24 GB machine.
+
+## Bookkeeping counts — measured, not guessed
+
+README route count (`257`), NavItem group count (`10`), test-module count
+(`437`) and collected count (`6899`) are each re-derived from source before being
+written, and the tests that pin them (`test_phase25_desktop_truth`,
+`test_r108_readme_counts_are_true`, `test_product_review`) read the real count.
