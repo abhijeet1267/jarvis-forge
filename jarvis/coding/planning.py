@@ -137,6 +137,11 @@ def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]
         if not isinstance(writes, list) or not all(
                 isinstance(w, str) and w.strip() for w in writes):
             return None, f"task {tid!r}: 'writes' must be a list of file paths"
+        if not writes:
+            # A task that writes nothing has no artefact to judge or integrate;
+            # measured 2026-12-03, a model appended four empty-write tasks that
+            # only depended on the real ones, so the mission could never finish.
+            return None, f"task {tid!r} writes no files, so it has no result to verify"
 
         tasks.append({
             "id": tid,

@@ -39,3 +39,18 @@ def test_a_duplicate_writer_is_still_refused_at_the_team_boundary():
     ]
     with pytest.raises(AgentTeamError):
         AgentTeam().plan(tasks)
+
+
+def test_a_task_that_writes_nothing_is_refused():
+    """An empty-write task has no artefact; it must not survive into the plan.
+
+    Measured 2026-12-03: a model appended phantom tasks with `writes: []` that
+    only depended on the real ones, so the mission could never complete.
+    """
+    from jarvis.coding.planning import _clean_plan
+    raw = {"tasks": [
+        {"id": "t1", "description": "real", "writes": ["a.py"]},
+        {"id": "t2", "description": "phantom", "depends_on": ["t1"], "writes": []},
+    ]}
+    tasks, err = _clean_plan(raw, max_tasks=8)
+    assert tasks is None and "writes no files" in err, (tasks, err)
