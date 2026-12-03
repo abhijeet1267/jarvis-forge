@@ -430,7 +430,7 @@ def test_a_transport_error_is_still_fatal(repo):
     from jarvis.tools.local_agent_loop import run_engineering_task
 
     coder = _FakeCoder([
-        {"ok": False, "error": "model request failed: DeadlineExceeded: unreachable"},
+        {"ok": False, "error": "model request failed: ConnectionRefused: unreachable"},
         {"ok": True, "changed": ["hello.py"], "_body": 'def hello(): pass\n'},
     ])
 
@@ -443,6 +443,32 @@ def test_a_transport_error_is_still_fatal(repo):
     result = run_engineering_task("x", repo, max_iterations=3, runner=_Never(), coder=coder)
     assert result["ok"] is False
     assert result["iterations"] == 1, "a transport error must not consume more turns"
+
+
+def test_a_slow_turn_is_retried_while_budget_remains(repo):
+    """A single DeadlineExceeded is a budget fact, not a broken model.
+
+    Measured 2026-12-03: the bytes_ module needed a second, reasoning-heavy turn
+    that exceeded the 120 s per-call cap; the loop declared "model error" with
+    most of the task budget unused. A slow call must consume a turn and continue
+    while time remains -- and the loop must still stop when the budget is gone.
+    """
+    from jarvis.tools.local_agent_loop import run_engineering_task
+
+    coder = _FakeCoder([
+        {"ok": False, "error": "model request failed: DeadlineExceeded: the local "
+                               "model kept the connection open without finishing"},
+        {"ok": True, "changed": ["hello.py"], "_body": 'def hello(): pass\n'},
+    ])
+
+    class _Passes:
+        def __call__(self, cmd, workdir, timeout):
+            return (0, "1 passed")
+
+    result = run_engineering_task("x", repo, max_iterations=3, runner=_Passes(),
+                                  coder=coder, max_seconds=600)
+    assert result["ok"] is True, result["error"]
+    assert coder.calls == 2, "the slow turn must have been followed by another"
 
 
 def test_scoping_follows_imported_symbols_not_just_the_module_name(tmp_path):

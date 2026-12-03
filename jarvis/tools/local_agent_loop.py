@@ -236,6 +236,18 @@ def _repair_task(task: str, failure: str) -> str:
     )
 
 
+#: A model call stopped by the wall clock (not by a refusal or a parse error).
+#: Measured 2026-12-03: the ``bytes_`` module needed a second, reasoning-heavy
+#: repair turn that exceeded the per-call cap; the decoded failure ("DeadlineExceeded")
+#: was treated as fatal even though most of the task budget was unused.
+_SLOW_CALL_MARKERS = ("deadline", "timeout", "timed out", "kept the connection open")
+
+
+def _is_slow_call(message: str) -> bool:
+    low = (message or "").lower()
+    return any(s in low for s in _SLOW_CALL_MARKERS)
+
+
 def _is_repairable_edit_error(message: str) -> bool:
     """Whether a failed edit is worth another attempt with the error attached.
 
@@ -359,6 +371,13 @@ def run_engineering_task(
                 prev_output = err_text
                 last_output = err_text
                 continue
+            # A single slow turn is a budget fact, not evidence the model cannot
+            # do the task: keep going while time remains, and only report the
+            # slow call if the loop then exhausts its real budget.
+            if _is_slow_call(err_text) and iteration < int(max_iterations):
+                if deadline - time.monotonic() > 30.0:
+                    last_output = err_text
+                    continue
             stopped = "model error"
             break
         for path in edit.get("changed") or []:

@@ -180,6 +180,7 @@ async def main() -> int:
                               REPO / "build/artifacts/c8-mission-experiment.json"))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(records, indent=2, default=str))
+    Path(str(out) + ".done").write_text("done")
     print(f"\nevidence: {out}")
     return 0
 
