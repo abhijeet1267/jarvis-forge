@@ -275,6 +275,7 @@ def run_engineering_task(
     max_seconds: float = 300,
     runner: Optional[Runner] = None,
     coder: Optional[LocalCoder] = None,
+    max_files: int = 3,
 ) -> Dict[str, Any]:
     """Edit, test, and repair ``task`` in ``workdir`` under hard bounds.
 
@@ -332,7 +333,7 @@ def run_engineering_task(
 
         prompt = task if iteration == 1 else _repair_task(task, last_output)
         edit = editor.plan_and_edit(
-            prompt, root, max_files=3,
+            prompt, root, max_files=max_files,
             timeout=min(deadline - time.monotonic(), MAX_MODEL_SECONDS),
         )
         this_diff = edit.get("diff") or ""

@@ -209,7 +209,17 @@ async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: flo
     # project source on this machine, and the user's privacy settings do not
     # have to be consulted to prefer it.
     prompt_text = str(task.get("goal") or "").strip()
-    local_outcome = await _try_local_coder(prompt_text, worktree_path, timeout)
+    # A task owns exactly the files it declares in `writes`. Pass that scope so
+    # the coder edits only those files: measured 2026-12-03, an unscoped task
+    # rewrote sibling modules it did not own ("the model proposed 4 files"),
+    # which the guard correctly refused. Naming the files is the same principle
+    # as the worktree, one level finer.
+    writes = [w for w in (task.get("writes") or []) if isinstance(w, str) and w.strip()]
+    if writes:
+        prompt_text = (prompt_text + "\n\nEdit ONLY these file(s): "
+                       + ", ".join(writes) + ". Do not change any other file.")
+    local_outcome = await _try_local_coder(prompt_text, worktree_path, timeout,
+                                           max_files=max(1, len(writes)) if writes else 3)
     if local_outcome is not None:
         return local_outcome
 
@@ -249,7 +259,7 @@ async def _default_worker(task: Dict[str, Any], worktree_path: str, timeout: flo
 
 
 async def _try_local_coder(prompt: str, worktree_path: str,
-                           timeout: float) -> Optional[Dict[str, Any]]:
+                           timeout: float, max_files: int = 3) -> Optional[Dict[str, Any]]:
     """Run the task with the local model adapter, or None if it cannot run.
 
     Returns a result dict when the local adapter is AVAILABLE -- including an
@@ -316,6 +326,7 @@ async def _try_local_coder(prompt: str, worktree_path: str,
                 # while merely waiting. Scale with the concurrency allowance.
                 max_seconds=max(180.0, timeout * 3.0),
                 coder=coder,
+                max_files=max(1, max_files),
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"the engineering loop raised: {type(exc).__name__}: {exc}"}

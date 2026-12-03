@@ -102,6 +102,7 @@ class ConnectionRecord:
     verified_identity: str = ""
     created_at: float = 0.0
     last_verified_at: float = 0.0
+    last_accessed_at: float = 0.0
     revoked: bool = False
 
     def as_public_dict(self) -> dict:
@@ -114,6 +115,7 @@ class ConnectionRecord:
             "verified_identity": self.verified_identity,
             "created_at": self.created_at,
             "last_verified_at": self.last_verified_at,
+            "last_accessed_at": self.last_accessed_at,
             "revoked": self.revoked,
         }
 
@@ -176,6 +178,8 @@ class CredentialStore:
             data = json.loads(self._index_path.read_text(encoding="utf-8"))
             out: Dict[str, ConnectionRecord] = {}
             for rec in data.get("connections", []):
+                # Older indexes predate last_accessed_at; tolerate the missing key.
+                rec.setdefault("last_accessed_at", 0.0)
                 cr = ConnectionRecord(**rec)
                 out[cr.connection_id] = cr
             return out
@@ -189,6 +193,7 @@ class CredentialStore:
              "endpoint": r.endpoint, "scope": r.scope,
              "verified_identity": r.verified_identity,
              "created_at": r.created_at, "last_verified_at": r.last_verified_at,
+             "last_accessed_at": getattr(r, "last_accessed_at", 0.0),
              "revoked": r.revoked}
             for r in index.values()
         ]}
@@ -264,8 +269,12 @@ class CredentialStore:
         secret = proc.stdout.strip()
         if not secret:
             raise CredentialError(f"the keychain returned no secret for {connection_id!r}")
-        # Touch last-verified on a successful release.
-        rec.last_verified_at = time.time()
+        # This stamps last_ACCESSED (the secret was released). It does NOT mean
+        # the credential is verified: a real authenticated call is what proves
+        # that. Measured 2026-12-03: stamping a "verified" time on a mere
+        # Keychain read made a bogus secret look verified. A successful
+        # authenticated call (the /test route) stamps last_verified_at.
+        rec.last_accessed_at = time.time()
         index = self._load_index()
         index[connection_id] = rec
         self._save_index(index)
@@ -274,6 +283,19 @@ class CredentialStore:
 
     def list_connections(self) -> List[ConnectionRecord]:
         return list(self._load_index().values())
+
+    def mark_verified(self, connection_id: str) -> None:
+        """Stamp that a real authenticated call succeeded (not merely a read).
+
+        The /test route calls this only after the service answered with the
+        credential, so `last_verified_at` means what its name says. A Keychain
+        read alone stamps `last_accessed_at`, which is a weaker fact.
+        """
+        index = self._load_index()
+        rec = index.get(connection_id)
+        if rec is not None:
+            rec.last_verified_at = time.time()
+            self._save_index(index)
 
 
 _STORE: Optional[CredentialStore] = None

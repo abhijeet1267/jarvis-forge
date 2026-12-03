@@ -428,6 +428,12 @@ def build_router(require_auth) -> APIRouter:
             models = client.list_models()
             result["models_status"] = models.status.value
             result["models"] = [m.id for m in (models.models or ())]
+            if models.status.value == "succeeded":
+                # A real authenticated call succeeded -- it is now verified.
+                try:
+                    store.mark_verified(connection_id)
+                except Exception:  # noqa: BLE001 - audit metadata is best-effort
+                    pass
         return result
 
     @router.post("/actionmesh/execute")
