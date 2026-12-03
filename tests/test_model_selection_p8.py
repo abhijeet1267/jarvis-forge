@@ -196,6 +196,30 @@ def test_an_unloaded_model_is_re_resolved_and_retried_once(install_fake, repo):
     assert (repo / "m.py").read_text() == "VALUE = 2\n"
 
 
+def test_a_missing_end_marker_between_blocks_is_recovered():
+    """A block that runs into the next opener keeps its complete body.
+
+    Measured 2026-12-03: the model omitted "=== END FILE ===" between two files
+    and the whole answer was refused, discarding every complete block. A body
+    that ends where the next file starts is exactly a missing-closer slip.
+    """
+    from jarvis.tools.local_coder import _parse_file_blocks, _OPEN_LINE_RE  # noqa: F401
+
+    reply = ("=== FILE: a.py ===\nX = 1\n"
+             "=== FILE: b.py ===\nY = 2\n=== END FILE ===")
+    blocks, problem = _parse_file_blocks(reply)
+    assert problem == ""
+    assert blocks == [("a.py", "X = 1"), ("b.py", "Y = 2")]
+
+
+def test_a_closer_that_names_another_file_is_still_refused():
+    from jarvis.tools.local_coder import _parse_file_blocks
+
+    reply = "=== FILE: a.py ===\nX = 1\n=== END FILE: b.py ==="
+    blocks, problem = _parse_file_blocks(reply)
+    assert problem, "a mismatched closer must not be silently accepted"
+
+
 def test_an_out_of_scope_block_is_ignored_not_refused(install_fake, repo):
     """A task scoped to one file keeps that file's fix when the model adds another.
 

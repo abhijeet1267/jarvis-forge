@@ -222,18 +222,33 @@ def _parse_file_blocks(reply: str) -> Tuple[List[Tuple[str, str]], str]:
         body: List[str] = []
         closer = None
         cursor = index + 1
+        next_opener = None
         while cursor < len(lines):
             if _OPEN_LINE_RE.match(lines[cursor]):
-                return blocks, (f"a new file block starts on line {cursor + 1} "
-                                f"before the block for {path!r} was closed")
+                # A new opener before the closer: the content so far is the
+                # whole of this block's body (a model that omits the END marker
+                # but starts the next file cleanly). Measured 2026-12-03: the
+                # contracted closer is the single most-skipped line, and
+                # refusing the whole reply discarded every complete block.
+                next_opener = cursor
+                break
             closer = _CLOSE_LINE_RE.match(lines[cursor])
             if closer is not None:
                 break
             body.append(lines[cursor])
             cursor += 1
         if closer is None:
-            return blocks, (f"the block for {path!r} has no closing 'END FILE' "
-                            "marker")
+            if next_opener is not None:
+                # Recoverable: this block's body ended where the next one starts.
+                blocks.append((path, "\n".join(body)))
+                index = next_opener
+                continue
+            # End of reply with no closer: the last block was truncated and has
+            # no content after it; recover only if it has a body.
+            if body:
+                blocks.append((path, "\n".join(body)))
+            index = cursor
+            continue
         named = (closer.group("path") or "").strip().strip("`'\"")
         if named and named != path.strip("`'\""):
             return blocks, (f"the closing marker names {named!r} but the block "
