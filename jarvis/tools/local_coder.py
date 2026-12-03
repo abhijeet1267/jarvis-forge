@@ -204,6 +204,10 @@ class _Unsafe(ValueError):
     """A path or file the coder refuses to touch."""
 
 
+class _Truncated(ValueError):
+    """The model's completion hit the token limit; the answer is incomplete."""
+
+
 class LocalCoder:
     """A minimal coding agent backed by a local OpenAI-compatible server."""
 
@@ -390,6 +394,12 @@ class LocalCoder:
 
         try:
             reply = self._chat(self._build_prompt(task, root, files), timeout=timeout)
+        except _Truncated as exc:
+            # A cut-off answer is a budget problem, not a model that cannot do
+            # structured output: do not record a structured failure against the
+            # model, and report it plainly so the caller can shorten the prompt.
+            result["error"] = f"the model's answer was truncated: {exc}"
+            return result
         except urllib.error.HTTPError as exc:
             # Surface the server's own sentence: a bare "HTTP Error 400" gives the
             # person nothing to act on, while LM Studio's body names the reason
@@ -446,6 +456,14 @@ class LocalCoder:
         choices = data.get("choices") or []
         if not choices:
             raise ValueError("model returned no choices")
+        # A completion cut at the token limit is not a model that "failed
+        # structured output" -- it ran out of room. Detecting it keeps a
+        # context-window problem from poisoning model selection, and lets the
+        # caller retry with a smaller prompt rather than re-asking the same one.
+        finish = str((choices[0] or {}).get("finish_reason") or "")
+        if finish == "length":
+            raise _Truncated("the model's answer was cut off at the token limit "
+                             "(finish_reason=length); the prompt or the reply was too long")
         content = str((choices[0].get("message") or {}).get("content") or "")
         if not content.strip():
             # A reasoning model can spend its whole budget in the reasoning
