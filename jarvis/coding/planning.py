@@ -33,6 +33,7 @@ task is allowed to run remains the job of the permission engine downstream.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from .agent_team import AgentTeam, AgentTeamError
@@ -84,6 +85,34 @@ def _looks_like_test_path(path: str) -> bool:
                                                     ".spec.js", ".test.ts", ".spec.ts")):
             return True
     return False
+
+
+def _resolve_writes(repo: Path, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Correct a declared write path to the real file it names, when unambiguous.
+
+    Only an unambiguous match by basename is corrected; anything else is left
+    untouched. Never invents a file: a path that matches nothing stays as-is.
+    """
+    if not repo.is_dir():
+        return tasks
+    by_name: Dict[str, List[str]] = {}
+    try:
+        for path in repo.rglob("*"):
+            if path.is_file() and ".git" not in path.parts:
+                by_name.setdefault(path.name, []).append(
+                    str(path.relative_to(repo)).replace("\\", "/"))
+    except OSError:
+        return tasks
+    for task in tasks:
+        resolved: List[str] = []
+        for written in task.get("writes") or []:
+            if (repo / written).is_file():
+                resolved.append(written)
+                continue
+            matches = by_name.get(Path(written).name) or []
+            resolved.append(matches[0] if len(matches) == 1 else written)
+        task["writes"] = resolved
+    return tasks
 
 
 def _clean_plan(raw: Any, max_tasks: int) -> Tuple[Optional[List[Dict[str, Any]]], str]:
@@ -276,6 +305,15 @@ async def plan_from_goal(
         if tasks is None:
             return {"ok": False, "goal": clean_goal,
                     "error": f"{problem} (after one correction attempt)"}
+
+    # Resolve each declared write against the real project. Measured 2026-12-03:
+    # the planner wrote "units/celsius.py" for a repo whose celsius.py sits at
+    # the root, so the worker was offered no matching file, edited nothing, and
+    # the task could only fail. A path that does not exist but whose basename
+    # does is corrected to the real file; a path that matches nothing is left
+    # as written (it may be a genuine new file) and the team reports it.
+    if isinstance(repo, str) and repo.strip():
+        tasks = _resolve_writes(Path(repo).expanduser(), tasks)
 
     # Graph-level validation reuses the team's own rules: cycles, unknown
     # dependencies, duplicate ids and overlapping writers are all refused there.

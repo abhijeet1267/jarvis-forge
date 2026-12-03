@@ -111,6 +111,10 @@ class _TaskRecord:
     committed: bool = False
     test_output: str = ""
     adapter: str = ""
+    #: Per-iteration evidence from the engineering loop (discover/edit/test
+    #: steps and their errors). Kept so a failed task can be diagnosed from the
+    #: report instead of a bare "max_iterations".
+    evidence: List[Dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -127,6 +131,7 @@ class _TaskRecord:
             "committed": self.committed,
             "test_output": self.test_output,
             "adapter": self.adapter,
+            "evidence": list(self.evidence),
         }
 
 
@@ -486,6 +491,7 @@ class AgentTeam:
                                 or "worker reported failure")
             rec.test_output = str(result.get("test_output") or "")
             rec.adapter = str(result.get("adapter") or "")
+            rec.evidence = list(result.get("evidence") or [])
 
         async def _launch(task: Dict[str, Any]) -> None:
             tid = task["id"]

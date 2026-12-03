@@ -122,3 +122,33 @@ class TestTestPathsAreNotWrites:
                                             max_tasks=2))
         assert result["ok"] is False
         assert "writes no files" in result["error"]
+
+
+class TestWritesResolveToRealFiles:
+    def test_a_wrong_directory_prefix_is_corrected_to_the_real_file(self, tmp_path):
+        # Measured 2026-12-03: the planner wrote "units/celsius.py" for a repo
+        # whose file is celsius.py at the root; the worker was offered nothing
+        # and the task could only fail.
+        (tmp_path / "celsius.py").write_text("X = 1\n")
+        plan = {"tasks": [
+            {"id": "t1", "description": "do celsius", "depends_on": [],
+             "writes": ["units/celsius.py"]},
+        ]}
+        model = _Scripted(plan)
+        result = asyncio.run(plan_from_goal("goal naming celsius.py", repo=str(tmp_path),
+                                            planner=model, max_tasks=2))
+        assert result["ok"] is True
+        assert result["tasks"][0]["writes"] == ["celsius.py"]
+
+    def test_a_genuinely_new_file_is_left_as_written(self, tmp_path):
+        (tmp_path / "existing.py").write_text("X = 1\n")
+        plan = {"tasks": [
+            {"id": "t1", "description": "add a helper", "depends_on": [],
+             "writes": ["helpers/new.py"]},
+        ]}
+        model = _Scripted(plan)
+        result = asyncio.run(plan_from_goal("add helpers/new.py to existing.py",
+                                            repo=str(tmp_path), planner=model,
+                                            max_tasks=2))
+        assert result["ok"] is True
+        assert result["tasks"][0]["writes"] == ["helpers/new.py"]
