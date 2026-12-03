@@ -237,6 +237,31 @@ def remove_worktree(project: Any, path: Any, *, force: bool = False) -> Dict[str
     args = ["worktree", "remove"]
     if force:
         args.append("--force")
+
+    branch = match.get("branch") or ""
+    # Check mergeability BEFORE removing the worktree. `git branch -d` refuses
+    # an unmerged branch, but it runs after the worktree is already gone -- so a
+    # task with unmerged commits would lose its checkout and strand its branch.
+    # Cleanup must never do that, so an unmerged, prefixed branch blocks the
+    # removal entirely (the worktree is kept and the reason reported).
+    unmerged: Optional[str] = None
+    if branch and branch.startswith(BRANCH_PREFIX) and not force:
+        merged = _git(root, "branch", "--merged", "HEAD")
+        # `git branch` prefixes: `* ` current, `+ ` checked out in another
+        # worktree, `  ` otherwise. All three must be stripped or a branch that
+        # IS merged reads as unmerged just because a worktree holds it.
+        merged_names = {line.strip().lstrip("*+").strip()
+                        for line in (merged.stdout or "").splitlines() if line.strip()}
+        if branch not in merged_names:
+            unmerged = (f"branch {branch!r} holds commits not merged into HEAD; "
+                        "the worktree is kept so that work is not lost")
+
+    if unmerged is not None:
+        _git(root, "worktree", "prune")
+        return {"removed": "", "project": str(root), "branch": branch,
+                "branch_deleted": False, "note": unmerged, "kept": True,
+                "path": str(destination)}
+
     removed = _git(root, *args, str(destination))
     if removed.returncode != 0:
         raise WorktreeError(
@@ -244,7 +269,6 @@ def remove_worktree(project: Any, path: Any, *, force: bool = False) -> Dict[str
             f"{(removed.stderr or removed.stdout).strip()}"
         )
 
-    branch = match.get("branch") or ""
     branch_deleted = False
     note = ""
     if branch and branch.startswith(BRANCH_PREFIX):

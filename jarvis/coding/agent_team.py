@@ -549,8 +549,11 @@ def _cleanup_worktrees(project: Any, worktrees: Dict[str, Optional[str]],
         if not path:
             continue
         try:
-            remove_worktree(project, path)
-            removed.append(tid)
+            outcome = remove_worktree(project, path)
+            if outcome.get("kept"):
+                kept[tid] = str(outcome.get("note") or "kept")
+            else:
+                removed.append(tid)
         except Exception as exc:  # noqa: BLE001 - a kept worktree is reported, not fatal
             kept[tid] = f"{type(exc).__name__}: {exc}"
     return {"removed": removed, "kept": kept}

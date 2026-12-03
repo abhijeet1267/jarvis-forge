@@ -342,3 +342,48 @@ class TestTheProductionPathUsesTheLocalCoder:
         assert "a + b" in diff, f"the diff does not contain the fix:\n{diff}"
         assert "a - b" in (project / "calc.py").read_text(), (
             "the project directory was modified; isolation failed")
+
+
+# ---------------------------------------------------------------------------
+# 8. opt-in worktree cleanup
+# ---------------------------------------------------------------------------
+
+def test_cleanup_removes_a_worktree_only_after_its_branch_is_merged(repo):
+    """cleanup=True tidies worktrees whose work is integrated, keeps the rest.
+
+    A worker here makes an UNMERGED commit on its branch, so cleanup must keep
+    that worktree (and its branch); a worker that changes nothing leaves a
+    branch with no extra commits, which cleanup removes. This pins that cleanup
+    can never throw away unmerged work.
+    """
+    from jarvis.coding.agent_team import AgentTeam
+    from jarvis.coding.worktrees import list_worktrees
+
+    async def worker(task, path):
+        if task["id"] == "t1":
+            (Path(path) / "out.txt").write_text("change\n", encoding="utf-8")
+            _git(Path(path), "add", "out.txt")
+            _git(Path(path), "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "-qm", "t1 work")
+        return {"ok": True}
+
+    team = AgentTeam()
+    result = asyncio.run(team.run(
+        str(repo), [_task("t1"), _task("t2")],
+        worker=worker, max_concurrent=1, cleanup=True))
+
+    cleanup = result.get("cleanup") or {}
+    removed = set(cleanup.get("removed") or [])
+    kept = cleanup.get("kept") or {}
+    # t1's branch holds an unmerged commit: it must be KEPT, not removed.
+    assert "t1" not in removed, "cleanup removed a worktree with unmerged work"
+    assert "t1" in kept, "unmerged work was neither removed nor reported kept"
+    # t2 made no change: its worktree is clean to remove.
+    assert "t2" in removed, "a no-change worktree was not cleaned up"
+    # The surviving worktree is still registered with git: t1's branch was kept,
+    # so its checkout must still exist. Branches are named wt/<project>-<hash>,
+    # not by task id, so identify it by the task's own reported path.
+    remaining_paths = {str(Path(w.get("path") or "")) for w in list_worktrees(str(repo))}
+    t1_path = _by_id(result, "t1").get("path")
+    assert t1_path and str(Path(t1_path)) in remaining_paths, (
+        "t1's worktree was lost even though its branch is unmerged")
