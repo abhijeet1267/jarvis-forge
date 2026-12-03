@@ -98,11 +98,15 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
 
     A mission runs several tasks against one project, and a task's change is
     judged by the tests it affects -- not by tests for work another task has
-    not done yet. Without this, a task in a dependency graph can never pass:
-    measured 2026-12-02, three sibling tasks each failed "tests did not pass"
-    because the project's whole suite still failed on a stub a LATER task was
-    assigned. Returns ``None`` when no test file mentions the changed modules,
-    in which case the caller keeps the full command rather than guessing.
+    not done yet. Returns ``None`` when nothing scopes, so the caller keeps the
+    full command rather than guessing.
+
+    Scoping is by TEST FUNCTION, not just by file. Measured 2026-12-03: a
+    multi-task mission kept one ``tests/test_acceptance.py`` holding every
+    task's test, so scoping to the whole file still ran a sibling task's test
+    that failed on its un-implemented stub -- and the task could never pass.
+    Each ``def test_*`` whose body mentions a changed module becomes a pytest
+    node id (``tests/x.py::test_name``), so only that task's tests run.
     """
     if len(cmd) < 2 or "pytest" not in " ".join(cmd):
         return None
@@ -112,6 +116,12 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
     stems.discard("")
     if not stems:
         return None
+
+    import re
+    # `def test_foo(...):` at any indent, plus the body up to the next top-level
+    # def. Bodies are compared by whether they name a changed module.
+    def_re = re.compile(r"^(\s*)def (test_\w+)\s*\(", re.M)
+
     matches: List[str] = []
     try:
         for base in scan_dirs:
@@ -120,16 +130,22 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
                     text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                if any(stem in text for stem in stems):
-                    matches.append(str(path.relative_to(root)))
+                defs = list(def_re.finditer(text))
+                rel = str(path.relative_to(root))
+                for i, m in enumerate(defs):
+                    start = m.start()
+                    end = defs[i + 1].start() if i + 1 < len(defs) else len(text)
+                    body = text[start:end]
+                    if any(stem in body for stem in stems):
+                        matches.append(f"{rel}::{m.group(2)}")
+                if not defs and any(stem in text for stem in stems):
+                    # A test module with no function defs still names a module
+                    # (e.g. a docstring-only or import-only file); keep the file.
+                    matches.append(rel)
     except OSError:
         return None
     if not matches:
         return None
-    # Rebuild by keeping the interpreter + module invocation, then appending the
-    # matched test paths. Filtering the command for non-dashed parts was wrong:
-    # it dropped the "-m" that `python -m pytest` needs and left the value of a
-    # `-p no:cacheprovider` pair as a bare argument.
     if len(cmd) >= 3 and cmd[1] == "-m":
         base_cmd = [cmd[0], "-m", cmd[2]]
     else:

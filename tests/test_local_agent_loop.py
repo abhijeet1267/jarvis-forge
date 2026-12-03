@@ -341,3 +341,33 @@ def test_scoped_fallback_accepts_a_task_whose_own_tests_pass(repo):
     assert result["ok"] is True
     assert result["scoped_tests"] is not None
     assert result["full_suite_passed"] is False
+
+
+def test_scoped_test_command_narrows_to_the_right_functions_in_one_file(tmp_path):
+    """One test FILE holding several tasks' tests must scope by function.
+
+    Measured 2026-12-03: a multi-task mission kept all tasks' tests in one
+    test_acceptance.py, so scoping to the whole file still ran a sibling task's
+    test and the task could never pass. Scoping must produce per-function node
+    ids naming only the tests that touch the changed module.
+    """
+    from jarvis.tools.local_agent_loop import scoped_test_command
+
+    root = tmp_path / "proj"
+    (root / "tests").mkdir(parents=True)
+    (root / "wrap.py").write_text("def wrap(): ...\n")
+    (root / "render.py").write_text("def render(): ...\n")
+    (root / "tests" / "test_acceptance.py").write_text(
+        "import sys, pathlib\n"
+        "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\n"
+        "from wrap import wrap\n"
+        "from render import render\n"
+        "def test_wrap():\n    assert wrap() is None\n"
+        "def test_render():\n    assert render() is None\n")
+
+    cmd = [sys.executable, "-m", "pytest", "-q"]
+    scoped = scoped_test_command(cmd, root, ["wrap.py"])
+    assert scoped is not None
+    joined = " ".join(scoped)
+    assert "test_acceptance.py::test_wrap" in joined
+    assert "test_render" not in joined, "a sibling task's test was included"
