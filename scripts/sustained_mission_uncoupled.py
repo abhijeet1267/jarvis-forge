@@ -136,7 +136,12 @@ async def main() -> int:
     print(f"peak_concurrent: {results.get('peak_concurrent')}  "
           f"overlaps: {results.get('overlaps')}")
 
-    if result.get("ok"):
+    # Integrate the tasks that DID complete, even if the whole mission did not.
+    # A partial mission's completed work is real and should not be discarded
+    # because one unrelated task's model call failed.
+    completed_any = any(t.get("state") == "COMPLETED"
+                        for t in (results.get("tasks") or []))
+    if completed_any:
         from jarvis.coding import integration as ig
         plan_i = ig.plan_integration(str(proj), results)
         integ = ig.apply_integration(str(proj), plan_i, approve=True)
