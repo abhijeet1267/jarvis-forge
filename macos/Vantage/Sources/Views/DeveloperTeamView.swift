@@ -433,6 +433,7 @@ private struct TeamTask: Decodable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, state, start, finish, diff, error
         case files_changed
+        case files
     }
 
     init(from decoder: Decoder) throws {
@@ -444,16 +445,17 @@ private struct TeamTask: Decodable, Identifiable {
         diff = try c.decodeIfPresent(String.self, forKey: .diff) ?? ""
         error = try c.decodeIfPresent(String.self, forKey: .error)
 
-        if let paths = try? c.decode([String].self, forKey: .files_changed) {
-            changedFiles = paths
-            changedCount = paths.count
-        } else if let count = try? c.decode(Int.self, forKey: .files_changed) {
-            changedFiles = []
-            changedCount = count
-        } else {
-            changedFiles = []
-            changedCount = 0
-        }
+        // The engine sends `files_changed` as a COUNT and `files` as the path
+        // list (agent_team.py). The old decode read the count from
+        // `files_changed` and never read `files`, so the paths it was sent were
+        // discarded. Read both; a legacy list under `files_changed` still works.
+        let paths = try c.decodeIfPresent([String].self, forKey: .files)
+            ?? (try? c.decode([String].self, forKey: .files_changed))
+            ?? []
+        let count = try c.decodeIfPresent(Int.self, forKey: .files_changed)
+            ?? paths.count
+        changedFiles = paths
+        changedCount = max(count, paths.count)
     }
 
     /// Seconds the task held a slot, once it has both endpoints.

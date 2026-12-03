@@ -23,12 +23,14 @@ final class APIClient: ObservableObject {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 8
         // The resource timeout is the overall cap for one task and cannot be
-        // overridden per request. It has to sit above the longest request this
-        // app deliberately makes -- a conversation turn, whose own budget is
-        // 60s (the server's chat budget is 30s, and a cold route can approach
-        // it). Ordinary requests still fail at the 8s request timeout, so
-        // raising this cap changes nothing for them.
-        config.timeoutIntervalForResource = 90
+        // overridden per request (a per-request `timeoutInterval` only sets the
+        // request timeout, not this ceiling). It has to sit above the longest
+        // request this app deliberately makes: a Developer Team run, whose own
+        // budget is 300s (three sequential rounds), and a conversation turn
+        // (60s). Measured 2026-12-04: this was 90, so a team run past 90s died at
+        // the transport while the backend kept working. Ordinary requests still
+        // fail at the 8s request timeout, so raising this changes nothing for them.
+        config.timeoutIntervalForResource = 340
         session = URLSession(configuration: config)
 
         let home = ProcessInfo.processInfo.environment["JARVIS_HOME"]
