@@ -732,9 +732,9 @@ Conditions (not release blockers):
 scripts, the team-route constants and clamp, and one view's stepper bounds — no
 runtime behavior change beyond the clamp. `tests/test_developer_team_contract.py`,
 `tests/test_coding_team_route_p9.py`, `tests/test_release_pipeline.py` and
-`tests/test_release_manifest_contract.py` pass (**19/19**) on this tree. A full
-suite run on the final candidate is recorded in the section below when it
-finishes.
+`tests/test_release_manifest_contract.py` pass (**19/19**) on this tree. (A
+full run on the final candidate appears in the completion-pass section below,
+which supersedes this note.)
 
 ---
 
