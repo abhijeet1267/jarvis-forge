@@ -3192,13 +3192,15 @@
         "candidate d91f116 built, signed, manifest clean, packaged acceptance PASS (DMG sha256 49959d4e...)",
         "independent review: 5 findings all disproven against code; ownership re-verified (tests/test_integration.py:228)",
         "startup: 0.55 s server, 1.59 s median packaged launch (inside targets)",
-        "docs/ACP_REPORT.md final decision: CONDITIONAL GO on d91f116"
+        "docs/ACP_REPORT.md final decision: CONDITIONAL GO on d91f116",
+        "candidate rebuilt at fd5d4c5 after scripts/ changes staled d91f116; manifest 9/9, packaged acceptance PASS, DMG sha256 6b7e1621...50517, packaged launch 1.26 s median"
       ],
       "remaining": [
         "live AI Studio/ActionMesh credentials (owner)",
         "UI task-count clamp: Tasks 1...10 vs route cap 6",
         "capability registry is in-process only (not persisted)",
-        "installation/push remains the owner's explicit act"
+        "installation/push remains the owner's explicit act",
+        "new source change requires a candidate rebuild (manifest guard)"
       ]
     }
   }

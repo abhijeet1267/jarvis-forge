@@ -10127,7 +10127,16 @@ disproven (e.g. "test paths can be modified" is the inverse of the strip; the
 planner correction is one bounded attempt). The file-ownership guarantee was
 re-verified directly instead: `plan_integration` flags any diff outside declared
 `writes` and `apply_integration` refuses such a task (`tests/test_integration.py:228`).
-**Final decision: CONDITIONAL GO on `d91f116`** — conditions are the owner's
+
+**Candidate rebuilt at `fd5d4c5`** (the `d91f116` artifact went stale when two
+later commits touched `scripts/`, a shipped path — the manifest guard correctly
+flagged it). Provenance `fd5d4c5 (clean)`, manifest contract **9/9**, packaged
+acceptance **PASS** (`code.stale=false`, dashboard 200), vault record
+`releases/v33/fd5d4c5/6b7e1621…` mirrored, DMG sha256
+`6b7e1621322920998d4f0e9afe049c6dfeef58bcb9b38bbafd1a0fbcabb05017`, packaged
+launch **1.26 s median**.
+
+**Final decision: CONDITIONAL GO on `fd5d4c5`** — conditions are the owner's
 live credentials for AI Studio/ActionMesh, the UI task-count/route-cap mismatch
 (`Tasks: 1...10` vs clamp to 6), in-process-only registry evidence, and
 installation/push remaining the owner's explicit act.

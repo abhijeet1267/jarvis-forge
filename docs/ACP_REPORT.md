@@ -681,15 +681,22 @@ declared `writes`, and `apply_integration` refuses (skips) such a task before
 merging (`integration.py:199-208`, `304-307`), pinned by
 `tests/test_integration.py:228`.
 
-## Final release decision — candidate `d91f116`
+## Final release decision — candidate `fd5d4c5`
 
-**CONDITIONAL GO.** The capability and correctness bar is met: the original
-four-module autonomous gate passes 3/3 through the HTTP API on the shipped
-code, the package answers as `d91f116` with `code.stale=false`, provenance is
-clean, the manifest contract is 9/9, the full suite is green except for the one
-guard the rebuild resolves, and startup is within target (0.55 s server /
-1.59 s median packaged launch). Conditions (not release blockers, no source
-change allowed without a rebuild):
+**CONDITIONAL GO.** The candidate was rebuilt once more from the current HEAD
+`fd5d4c5` after two commits that touched `scripts/` (a shipped path) landed
+after `d91f116` — the manifest contract correctly reported the older artifact
+stale. Build sequence on `fd5d4c5` (clean tree): `swift build -c release` →
+`assemble_app.sh release` (provenance `fd5d4c5 (clean)`, codesign ok) →
+`build_dmg.sh --from-app` → `write_release_manifest.sh` (contract **9/9**) →
+`verify_packaged_app.sh` **PASS** (answers as `fd5d4c5`, `code.stale=false`,
+dashboard 200) → vault record `releases/v33/fd5d4c5/6b7e1621…` mirrored and
+digest-verified. DMG sha256
+`6b7e1621322920998d4f0e9afe049c6dfeef58bcb9b38bbafd1a0fbcabb05017`.
+The packaged app launches to identity in **1.26 s median** (2 trials, inside
+the 3 s warm target); the server number (0.55 s cold / 0.53 s warm) is unchanged
+because no backend source changed. The original four-module autonomous gate
+passes 3/3 through the HTTP API on this code. Conditions (not release blockers):
 
 1. Live authenticated AI Studio / ActionMesh inference still needs the owner's
    scoped credentials — external, unchanged from V38.
