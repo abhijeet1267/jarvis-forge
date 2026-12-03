@@ -88,7 +88,16 @@ async def run_command(
     exit code as proof.
     """
     child_env = dict(env) if env is not None else scrubbed_child_env(cwd or Path.cwd())
-    log.info("exec", extra_fields={"argv": args, "detach": detach})
+    # argv can carry project content (the coding team passes the task goal on the
+    # command line) and a token can appear in a URL or flag. Mask credential-shaped
+    # text so it is not persisted to logs the dashboard reads; the rest of the
+    # argv stays visible for debugging. Measured 2026-12-04.
+    try:
+        from ..security.privacy import redact as _redact
+        logged_argv = [_redact(str(a)) for a in args]
+    except Exception:  # noqa: BLE001 - logging must never break an exec
+        logged_argv = args
+    log.info("exec", extra_fields={"argv": logged_argv, "detach": detach})
     if detach:
         try:
             await asyncio.create_subprocess_exec(

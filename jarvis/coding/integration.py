@@ -206,6 +206,7 @@ def plan_integration(project: Any, report: Dict[str, Any]) -> Dict[str, Any]:
                 "files": files,
                 "conflicts": [],
                 "out_of_scope": out_of_scope,
+                "worktree": str(task.get("path") or task.get("worktree") or ""),
             })
             continue
         steps.append({
@@ -213,6 +214,7 @@ def plan_integration(project: Any, report: Dict[str, Any]) -> Dict[str, Any]:
             "branch": branch,
             "files": files,
             "conflicts": [],
+            "worktree": str(task.get("path") or task.get("worktree") or ""),
         })
 
     # Path -> the tasks that touch it. Two owners of one path is a conflict.
@@ -331,6 +333,19 @@ def apply_integration(project: Any, plan: Dict[str, Any], *,
             continue
 
         applied.append(branch)
+        # The branch is now merged into the project. Remove its worktree here,
+        # where the merge has actually happened: AgentTeam cleans up BEFORE this
+        # runs, so at that moment no branch is merged yet and every productive
+        # worktree is "kept" -- the documented cleanup never occurred (measured
+        # 2026-12-04). `remove_worktree` is branch-safe (keeps an unmerged branch),
+        # so a no-op here is harmless; a failure never fails the integration.
+        wt = step.get("worktree")
+        if wt:
+            try:
+                from .worktrees import remove_worktree
+                remove_worktree(root, wt)
+            except Exception:  # noqa: BLE001 - cleanup is best-effort
+                pass
 
     ok = error is None and not conflict_blocked
     if ok is False and error is None:

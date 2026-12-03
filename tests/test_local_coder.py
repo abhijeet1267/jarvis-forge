@@ -416,3 +416,71 @@ def test_concurrent_model_calls_are_gated_to_one_server(monkeypatch):
         t.join()
     assert peak["max"] <= lc.MAX_CONCURRENT_INFERENCE, (
         f"{peak['max']} chats ran at once; the gate allows {lc.MAX_CONCURRENT_INFERENCE}")
+
+class TestAGitQuotedPathCannotHideItsRealTarget:
+    """P0 found by the independent security audit, 2026-12-04, and reproduced.
+
+    `git apply` DECODES a C-quoted path in a diff header, so
+    ``"b/t\\145sts/t\\145st_x.py"`` writes ``tests/test_x.py``. The old
+    ``_diff_targets`` only stripped a leading ``b/`` from the literal, so the
+    safety checks validated a harmless ``t\\145sts/...`` while the write landed
+    on the test file — a model-grades-itself bypass, and the same trick wrote into
+    a dependency tree and, with a ``writes`` scope, an out-of-scope file.
+    """
+
+    def _repo(self, tmp_path):
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        for cmd in (["git", "config", "user.email", "t@t"], ["git", "config", "user.name", "t"]):
+            subprocess.run(cmd, cwd=tmp_path, check=True)
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_x.py").write_text("orig\n")
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp_path, check=True)
+        return tmp_path
+
+    def test_a_quoted_octal_path_to_a_test_file_is_refused(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        diff = ('--- "a/t\\145sts/t\\145st_x.py"\n'
+                '+++ "b/t\\145sts/t\\145st_x.py"\n'
+                '@@ -1 +1 @@\n-orig\n+MODEL\n')
+        import pytest
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert (repo / "tests" / "test_x.py").read_text() == "orig\n", \
+            "a quoted path bypassed the test-file guard and rewrote the test"
+
+    def test_a_plain_diff_still_applies(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder
+        repo = self._repo(tmp_path)
+        diff = ("--- a/mod.py\n+++ b/mod.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n")
+        changed = LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert changed == ["mod.py"]
+        assert (repo / "mod.py").read_text() == "x = 2\n"
+
+class TestASymlinkCannotPullAHostFileIntoThePrompt:
+    """P1: the read side had no containment, found 2026-12-04.
+
+    A symlink inside the workspace pointing at a host file passed the resolved
+    `relative_to` check, so the file's contents were read into the model prompt
+    -- and off-machine if the model endpoint is remote. The write side already
+    refused through symlinks; this pins the read side.
+    """
+
+    def test_a_symlink_to_a_file_outside_the_workspace_is_not_offered(self, tmp_path):
+        from jarvis.tools.local_coder import LocalCoder
+        secret = tmp_path / "outside.txt"
+        secret.write_text("SUPER-SECRET-HOST-CONTENT\n")
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "app.py").write_text("x = 1\n")
+        (ws / "data.txt").symlink_to(secret)
+
+        found = LocalCoder._candidate_files(ws, "read data.txt and edit app.py", max_files=3)
+        prompt = LocalCoder._build_prompt("t", ws, found)
+        blob = "\n".join(m.get("content", "") for m in prompt)
+        assert "SUPER-SECRET-HOST-CONTENT" not in blob, \
+            "a symlinked host file's content reached the model prompt"
+        assert "data.txt" not in [p.name for p in found]

@@ -3198,7 +3198,10 @@
         "palette screen-match executed 5/5 via scripts/execute_palette_tests.py (no XCTest in CLT SDK)",
         "final candidate ba1ea72: manifest 9/9, packaged acceptance PASS, launch 1.63 s median",
         "completion pass (5 parallel workers): denied-confirmation-run, double-execution, tasks:0, 90s cap, 422 parsing fixed with tests",
-        "stale-gate shipped-asset hole closed; palette extractor refuses on line drift"
+        "stale-gate shipped-asset hole closed; palette extractor refuses on line drift",
+        "security audit: P0 git-quoted-path write bypass fixed (+ before/after diff guard) with regression",
+        "security audit: P1 symlink read exfiltration, P1 broken-code-reported-completed fixed with regressions",
+        "P2 scope-widen fallthrough, argv logging, collection message, worktree cleanup-after-merge fixed"
       ],
       "remaining": [
         "new candidate rebuild from final tree + full suite on it (in progress)",

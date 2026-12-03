@@ -529,3 +529,23 @@ def test_scoping_follows_imported_symbols_not_just_the_module_name(tmp_path):
     joined = " ".join(scoped or [])
     assert "test_item" in joined
     assert "test_value" not in joined, "matched a test that only uses another module"
+
+def test_a_collection_failure_naming_the_changed_module_is_not_excused():
+    """P1: a task that leaves its own module un-collectible must not be COMPLETED.
+
+    Measured 2026-12-04: a model changed model.py to `def make_item(:`, the scoped
+    tests could not collect, and the loop marked ok=True with collection_skipped,
+    so the team reported COMPLETED and merged the branch. A collection error is
+    only excusable from a module this task did NOT touch.
+    """
+    from jarvis.tools.local_agent_loop import _collection_error_names_a_changed_module
+
+    own = ('ERROR collecting model.py\n'
+           '  File "/ws/model.py", line 1\n    def make_item(:\n'
+           'SyntaxError: invalid syntax')
+    assert _collection_error_names_a_changed_module(own, ["model.py"]), \
+        "a SyntaxError in the task's own module was excused"
+
+    sibling = "ERROR tests/test_km.py - ModuleNotFoundError: No module named 'km'"
+    assert not _collection_error_names_a_changed_module(sibling, ["model.py"]), \
+        "a sibling stub's missing module wrongly condemned the task"

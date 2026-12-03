@@ -758,6 +758,20 @@ full suite. Findings were integrated by the lead, each verified before an edit.
 | 8 | low | The stale gate excused any `.png/.txt` **anywhere**, so a shipped `dashboard/*.png` or `requirements.txt` could change after the freeze unnoticed | inside the shipped roots only a doc prefix excuses a change; both directions pinned | `test_shipped_assets_are_not_excused_by_their_extension` |
 | 9 | low | `execute_palette_tests.py` drift guard let a shifted window compile *different* source | both boundary lines pinned; a shift now REFUSES | probe: shifted window → `REFUSED`, exit 1 |
 
+### Security defects from the independent audit (Worker D)
+
+These came from the security review and are the most serious of the pass; each
+was reproduced before the fix and is pinned by a regression test.
+
+| # | Severity | Defect | Fix | Verification |
+|---|---|---|---|---|
+| S1 | **P0** | `git apply` **decodes** a C-quoted diff header, so `"b/t\145sts/t\145st_x.py"` writes `tests/test_x.py`, while the textual `_diff_targets` validated a harmless literal — a model-grades-itself bypass (also reached dependency trees and out-of-`writes` files) | decode the quoted path the way git does (`_unquote_git_path`) **before** any validation; plus a `git status` before/after the apply that reverts and refuses any path the validated targets did not name | reproduced the apply rewriting `tests/test_x.py`; `test_a_quoted_octal_path_to_a_test_file_is_refused` now refuses |
+| S2 | **P1** | the read side had no containment: a symlink in the workspace to a host file (`data.txt -> /etc/passwd`) put that file's content into the model prompt, and off-machine on a remote endpoint | discovery refuses a candidate/symlink that resolves outside the root (both the named and the fallback branch) | `test_a_symlink_to_a_file_outside_the_workspace_is_not_offered` |
+| S3 | **P1** | a task that left its own module un-collectible (a `SyntaxError` it introduced) was reported **COMPLETED** and its branch merged | a collection error is excused only when it does not name a module the task changed | `test_a_collection_failure_naming_the_changed_module_is_not_excused` |
+| S4 | P2 | when the `writes` scope matched no block, the code fell through and applied **every** block — an out-of-scope write | refuse instead of widening to the original set | reviewed; scope refusal path |
+| S5 | P2 | the shared executor logged model-authored argv verbatim, persisting project content to dashboard-readable logs | argv elements pass through the existing `redact()` (secrets masked, context kept) | reviewed |
+| S6 | P3 | a `collection_skipped` outcome was described as "tests pass after N iterations" | the message now states tests did not run a passing set | reviewed |
+
 Also fixed: API description read a stale `v0.3` (now the real `__version__`);
 README/SETUP told readers to run the invalid `swift build -C` (now
 `--package-path`); roadmap R0.3 still claimed `android/` is untracked (it has

@@ -311,6 +311,28 @@ def _is_collection_error(output: str) -> bool:
         "no module named", "failed: syntaxerror"))
 
 
+def _collection_error_names_a_changed_module(output: str, changed: list) -> bool:
+    """Whether a collection failure is THIS task's own broken output.
+
+    A collection error is only excusable when it comes from a module the task did
+    not touch (a sibling stub, not yet written). If the traceback names a module
+    the task changed -- e.g. the model left ``def make_item(:`` in ``model.py`` --
+    the code is broken because of this task, and marking it ok would report
+    COMPLETED over a syntax error. Measured 2026-12-04.
+    """
+    low = (output or "").lower()
+    for path in changed or []:
+        stem = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if not stem:
+            continue
+        # Match the traceback's file references only: "model.py:", "/model.py",
+        # 'File "...model.py"'. A bare substring of a short name would false-hit.
+        if f"{stem}:" in low or f"/{stem}" in low or f"file \"{stem}" in low \
+                or f"'{stem}'" in low or f"“{stem}" in low:
+            return True
+    return False
+
+
 def run_engineering_task(
     task: str,
     workdir: Path,
@@ -493,12 +515,16 @@ def run_engineering_task(
                 result["scoped_tests"] = list(scoped)
                 result["full_suite_passed"] = False
                 stopped = ""
-            elif _is_collection_error(sout):
+            elif _is_collection_error(sout) and not _collection_error_names_a_changed_module(sout, changed_all):
                 # The scoped node ids could not even be COLLECTED -- usually
                 # because the shared test module imports a sibling stub that a
                 # later task has not written yet. That is not this task's work
-                # being wrong, so it must not condemn the task. The integration
-                # stage's full run is the final judge. Recorded, never hidden.
+                # being wrong, so it must not condemn the task. But a collection
+                # failure naming a module THIS task changed is its own broken
+                # output (a syntax error it introduced) and must NOT be excused --
+                # measured 2026-12-04: a task that left `model.py` un-collectible
+                # was reported COMPLETED and its branch merged. Recorded, never
+                # hidden.
                 result["ok"] = True
                 result["collection_skipped"] = True
                 result["full_suite_passed"] = False

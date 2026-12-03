@@ -350,8 +350,16 @@ async def _try_local_coder(prompt: str, worktree_path: str,
             return {"ok": False, "error": f"the engineering loop raised: {type(exc).__name__}: {exc}"}
         evidence = outcome.get("evidence") or []
         if outcome.get("ok"):
+            if outcome.get("collection_skipped"):
+                # Tests never actually ran a passing set; say so instead of the
+                # flat "tests pass" claim (measured 2026-12-04).
+                message = ("the scoped tests could not be collected (a sibling "
+                           "module is not written yet); the change was applied "
+                           "without a passing test run")
+            else:
+                message = f"tests pass after {outcome.get('iterations')} iteration(s)"
             return {"ok": True,
-                    "message": f"tests pass after {outcome.get('iterations')} iteration(s)",
+                    "message": message,
                     "changed": outcome.get("changed") or [],
                     "diff": outcome.get("diff") or "",
                     "test_output": (outcome.get("test_output") or "")[-1500:],

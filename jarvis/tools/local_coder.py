@@ -615,9 +615,21 @@ class LocalCoder:
         # by the test-file guard, wasting the whole attempt. The mention of a
         # path in a prohibition is not a request to edit it.
         forbidden = _forbidden_paths(task)
+
+        def _contained(candidate: Path) -> bool:
+            # A symlink inside the workspace can point ANYWHERE on the host; reading
+            # it into the prompt ships that file to the model endpoint (measured
+            # 2026-12-04: `data.txt -> /etc/passwd` put its content in the prompt).
+            # The write side already refuses through symlinks; the read side must
+            # too. `.resolve()` follows links, so an out-of-tree result is refused
+            # here before it is ever offered as a candidate.
+            return candidate == root_resolved or root_resolved in candidate.parents
+
         for token in re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", task):
             candidate = ((root / token) if not Path(token).is_absolute()
                          else Path(token)).resolve()
+            if not _contained(candidate):
+                continue
             try:
                 rel = candidate.relative_to(root_resolved)
             except ValueError:
@@ -660,6 +672,12 @@ class LocalCoder:
             except OSError:
                 continue
             if 0 < size <= MAX_FILE_BYTES and _is_text_file(path):
+                # Refuse a symlink that escapes the workspace (see _contained above).
+                try:
+                    if root_resolved not in path.resolve().parents:
+                        continue
+                except OSError:
+                    continue
                 found.append((size, str(path.relative_to(root)), path))
         # Prefer SOURCE over tests. The smallest file is often the test, and a
         # run that edits the test instead of the code can make a failing suite
@@ -713,6 +731,16 @@ class LocalCoder:
                     if _norm_rel(name) in only]
             if kept:
                 replacements = kept
+            else:
+                # NOTHING matched the scope. Falling through to the original
+                # `replacements` applied every block -- an out-of-scope write the
+                # task never asked for (measured 2026-12-04: a block for b.py
+                # landed with only={"a.py"}). A repair turn appends text that
+                # drops the "Edit ONLY ..." sentence, so this is reachable. Refuse.
+                names = ", ".join(sorted(n for n, _ in replacements)[:5])
+                raise _ApplyError(
+                    "the model edited files outside the task's scope "
+                    f"({names}); nothing in scope was produced")
         if replacements and problem:
             # A reply can carry one good block and one broken one. Applying the
             # good one would report ok=True while silently dropping the other,
@@ -774,6 +802,26 @@ class LocalCoder:
             if path.exists() and path.stat().st_size > MAX_FILE_BYTES:
                 raise _Unsafe(f"{target} is over the {MAX_FILE_BYTES} byte limit")
             resolved.append(str(path.relative_to(root.resolve())))
+        # Defense in depth: the decoded targets above are what git apply SHOULD
+        # touch, but a header form we misparse would still slip through. Take a
+        # real `git diff` before and after and refuse if any changed path was not
+        # among the validated targets -- a write the checks did not see is unsafe.
+        def _changed() -> set:
+            code, out, _ = _run_git(
+                root, ["status", "--porcelain", "--untracked-files=all"])
+            if code != 0:
+                return set()
+            # "XY path" -> path; a rename shows "old -> new", keep the new side.
+            paths = set()
+            for row in out.splitlines():
+                p = row[3:] if len(row) > 3 else ""
+                if " -> " in p:
+                    p = p.split(" -> ", 1)[1]
+                if p:
+                    paths.add(p)
+            return paths
+
+        before = _changed()
         # Apply the patch through `git apply` with an explicit argv file argument
         # -- never `sh -c`, so model output is data, not a command line.
         with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False,
@@ -790,6 +838,24 @@ class LocalCoder:
         if code != 0:
             raise _ApplyError(f"`git apply` rejected the model's diff: "
                               f"{(err or out).strip()[:400]}")
+
+        def _revert(path: str) -> None:
+            # Tracked -> restore from HEAD; untracked -> delete the written file.
+            if _run_git(root, ["ls-files", "--error-unmatch", "--", path])[0] == 0:
+                _run_git(root, ["checkout", "--", path])
+            else:
+                try:
+                    (root / path).unlink()
+                except OSError:
+                    pass
+
+        sneaked = sorted(_changed() - before - set(resolved))
+        if sneaked:
+            # A file changed that no validated target named: undo and refuse.
+            for path in sneaked:
+                _revert(path)
+            raise _Unsafe("the applied diff changed a file outside the validated "
+                          f"targets, so it was reverted: {', '.join(sneaked[:5])}")
         return resolved
 
     # -- evidence -----------------------------------------------------------
@@ -914,12 +980,62 @@ def _looks_like_test(parts) -> bool:
     return False
 
 
+def _unquote_git_path(raw: str) -> str:
+    """Decode a path header the way git itself does, or return it unchanged.
+
+    git C-quotes a path when it contains non-ASCII or control bytes:
+    ``"b/t\\145sts/t\\145st_x.py"``. ``git apply`` DECODES that and writes
+    ``tests/test_x.py``, while a textual reader that only strips ``b/`` validates a
+    harmless literal ``t\\145sts/...`` -- so the safety checks and the write
+    disagree and the write wins. Measured 2026-12-04: the quoted form applied and
+    rewrote ``tests/test_x.py``. Decode BEFORE any validation.
+    """
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        body = text[1:-1]
+        out: List[str] = []
+        i = 0
+        simple = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\",
+                  "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+        while i < len(body):
+            ch = body[i]
+            if ch != "\\":
+                out.append(ch)
+                i += 1
+                continue
+            i += 1
+            if i >= len(body):
+                break
+            esc = body[i]
+            if esc in simple:
+                out.append(simple[esc])
+                i += 1
+            elif esc in "01234567":
+                digits = ""
+                while i < len(body) and len(digits) < 3 and body[i] in "01234567":
+                    digits += body[i]
+                    i += 1
+                try:
+                    out.append(chr(int(digits, 8)))
+                except ValueError:
+                    out.append(digits)
+            else:
+                out.append(esc)
+                i += 1
+        return "".join(out)
+    return text
+
+
 def _diff_targets(diff: str) -> List[str]:
-    """Unique post-image paths named by a unified diff (``+++ b/<path>``)."""
+    """Unique post-image paths named by a unified diff (``+++ b/<path>``).
+
+    Each header is decoded with :func:`_unquote_git_path` first, so the path this
+    validates is the path ``git apply`` will actually write.
+    """
     targets: List[str] = []
     for line in diff.splitlines():
         if line.startswith("+++ ") or line.startswith("--- "):
-            raw = line[4:].strip()
+            raw = _unquote_git_path(line[4:])
             if raw in ("/dev/null", "") or raw.startswith("/dev/null"):
                 continue
             if raw.startswith(("a/", "b/")):
