@@ -396,3 +396,50 @@ def test_a_path_the_task_forbids_is_never_a_candidate(tmp_path):
     names = {c.name for c in cands}
     assert "test_acceptance.py" not in names, "a forbidden path became a candidate"
     assert "wrap.py" in names
+
+
+def test_a_malformed_answer_is_repaired_not_fatal(repo):
+    """A bad delimiter on the first turn must not end the task.
+
+    Measured 2026-12-03: a mission task died on one malformed block instead of
+    letting the loop re-prompt. A repairable edit error now continues with the
+    error as feedback.
+    """
+    from jarvis.tools.local_agent_loop import run_engineering_task
+
+    coder = _FakeCoder([
+        {"ok": False, "error": "the model's answer had malformed file blocks: no closer"},
+        {"ok": True, "changed": ["hello.py"], "_body": 'def hello():\n    return "hi"\n'},
+    ])
+
+    class _Pass:
+        calls = 0
+        def __call__(self, cmd, workdir, timeout):
+            _Pass.calls += 1
+            return (0, "1 passed")
+
+    result = run_engineering_task("make hello nicer", repo, max_iterations=3,
+                                  runner=_Pass(), coder=coder)
+    assert result["ok"] is True
+    assert result["iterations"] >= 2
+    assert _Pass.calls >= 1
+
+
+def test_a_transport_error_is_still_fatal(repo):
+    """A dead server is not repaired by re-prompting; the loop must stop."""
+    from jarvis.tools.local_agent_loop import run_engineering_task
+
+    coder = _FakeCoder([
+        {"ok": False, "error": "model request failed: DeadlineExceeded: unreachable"},
+        {"ok": True, "changed": ["hello.py"], "_body": 'def hello(): pass\n'},
+    ])
+
+    class _Never:
+        calls = 0
+        def __call__(self, cmd, workdir, timeout):
+            _Never.calls += 1
+            return (1, "fail")
+
+    result = run_engineering_task("x", repo, max_iterations=3, runner=_Never(), coder=coder)
+    assert result["ok"] is False
+    assert result["iterations"] == 1, "a transport error must not consume more turns"

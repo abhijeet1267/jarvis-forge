@@ -216,13 +216,29 @@ def _run_tests_default(cmd: Sequence[str], workdir: Path, timeout: float) -> Tup
 
 
 def _repair_task(task: str, failure: str) -> str:
-    """The follow-up task for a repair: the original request plus the failure."""
     return (
         f"{task.strip()}\n\n"
         "Your previous change did not make the tests pass. The test output was:\n\n"
         f"{failure}\n\n"
         "Fix the code so those tests pass. Return the corrected file(s)."
     )
+
+
+def _is_repairable_edit_error(message: str) -> bool:
+    """Whether a failed edit is worth another attempt with the error attached.
+
+    A malformed/partial/truncated answer, or a diff git could not apply, is a
+    repairable mistake: telling the model exactly what was wrong and giving it
+    another turn often fixes it. A transport failure (the server did not answer)
+    is not something re-prompting helps, so it stays fatal.
+    """
+    low = (message or "").lower()
+    if any(s in low for s in ("deadline", "timeout", "refused", "unreachable",
+                              "connection", "http error", "no model", "empty answer")):
+        return False
+    return any(s in low for s in ("malformed", "no closing", "file block",
+                                  "git apply", "patch", "diff", "unappliable",
+                                  "no '=== file", "truncat"))
 
 
 def run_engineering_task(
@@ -301,7 +317,21 @@ def run_engineering_task(
             "error": edit.get("error", ""),
         })
         if not edit.get("ok"):
-            result["error"] = edit.get("error") or "the model produced no change"
+            err_text = edit.get("error") or "the model produced no change"
+            result["error"] = err_text
+            # A malformed or truncated answer is REPAIRABLE: the next iteration
+            # is told exactly what was wrong and given another turn. Treating it
+            # as a fatal "model error" ended the whole task on one bad delimiter,
+            # which is the dominant recoverable failure (measured 2026-12-03).
+            # Only a repeated, identical error -- or a non-parse failure such as
+            # a transport error -- stops the loop.
+            if _is_repairable_edit_error(err_text) and iteration < int(max_iterations):
+                if err_text == prev_output:
+                    stopped = "no progress"
+                    break
+                prev_output = err_text
+                last_output = err_text
+                continue
             stopped = "model error"
             break
         for path in edit.get("changed") or []:
