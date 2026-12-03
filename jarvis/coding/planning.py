@@ -32,6 +32,7 @@ task is allowed to run remains the job of the permission engine downstream.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from .agent_team import AgentTeam, AgentTeamError
@@ -202,9 +203,20 @@ async def plan_from_goal(
     context = repo.strip() if isinstance(repo, str) and repo.strip() else "(not specified)"
     user_prompt = f"Repo: {context}\nGoal: {clean_goal}"
 
+    # Cap the task count at the number of distinct file paths the goal names.
+    # A local model over-decomposes: measured 2026-12-03, for a four-module goal
+    # it planned eight tasks (duplicating each module), half of which could only
+    # fail. A plan cannot have more independently-writable targets than the goal
+    # names files, so this is a safe upper bound -- never tighter than the goal.
+    named_files = {tok for tok in re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", clean_goal)
+                   if not tok.lower().startswith("test")}
+    effective_max = max_tasks
+    if len(named_files) >= 2:
+        effective_max = min(max_tasks, len(named_files))
+
     try:
         raw = await active_planner(
-            _system_prompt(max_tasks), user_prompt,
+            _system_prompt(effective_max), user_prompt,
             task_type="planning", timeout=timeout,
         )
     except Exception as exc:  # noqa: BLE001 - a planner failure is a reportable result
@@ -215,7 +227,7 @@ async def plan_from_goal(
         return {"ok": False, "goal": clean_goal,
                 "error": "the planner did not produce a plan"}
 
-    tasks, problem = _clean_plan(raw, max_tasks)
+    tasks, problem = _clean_plan(raw, effective_max)
     if tasks is None:
         return {"ok": False, "goal": clean_goal, "error": problem}
 
