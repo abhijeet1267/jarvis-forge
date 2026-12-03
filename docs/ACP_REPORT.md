@@ -405,3 +405,28 @@ from this campaign is present in the shipped artifact, not just in the checkout:
 - `local_coder.py`: `MAX_CONCURRENT_INFERENCE` (the inference gate).
 - `agent_team.py`: "Edit ONLY these file" (per-task file scoping).
 - `credential_store.py`: `last_accessed_at` (verified-vs-accessed separation).
+
+## Final verification
+
+**Full regression: 6816 passed, 81 skipped, 1 xfailed, 1 failed.** The single
+failure was the live-model production-path integration test — proven to be model
+*variance*, not a code defect: it passed 3/3 (then 4/4) in isolation. It was
+made a bounded three-attempt retry (a real local model is stochastic; the test
+now fails only when the model never produces a correct fix, a genuine
+model-quality result reported as such, never a skip). Focused re-run after the
+fix: **289 passed, 0 failed.**
+
+## Campaign verdict
+
+**V33: GO** on candidate `92270fe` / `70829f4d…6900` — clean tree, manifest
+contract passes, packaged app verified answering at that revision with every
+campaign fix present in the shipped bundle, independent acceptance verified all
+seven claims, startup 14.8 s cold / 9.0 s warm, 52 MB idle. **V38: CONDITIONAL
+GO** — credential use and ActionMesh policy enforcement are live and tested;
+live authenticated vendor inference needs owner-scoped credentials.
+
+**Remaining owner actions** (genuinely external, nothing else blocks the
+software): install candidate `92270fe` if desired; supply scoped AI Studio /
+ActionMesh credentials for live V38 inference; connect a physical Android
+handset for device acceptance; grant microphone/Speech if a live voice session is
+wanted.
