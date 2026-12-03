@@ -463,3 +463,22 @@ exists and now has real evidence to learn from.
 
 This upgrades the classification: **AUTONOMOUS_ENGINEERING_VERIFIED** for the
 original gate. The unseen-project acceptance (§15) remains to be run.
+
+## Reproducibility: the 9B is non-deterministic, not reliable
+
+A second run of the same 9B on the same fixture gave a **different** result:
+3 of 4 modules completed, 5 of 6 acceptance tests passed, `km.py` still a stub,
+`mission_ok=false` (928 s). The model also over-decomposed — it planned **8**
+tasks (not 4) for a four-module project.
+
+So the accurate finding is:
+- **The original acceptance gate IS reachable** — the first run passed 4/4 with
+  all six tests green in 108 s. The harness is sound and the target is met when
+  the model cooperates.
+- **It is not reliable run-to-run.** The 9B sometimes plans 4 clean tasks,
+  sometimes 8 with duplicates, and sometimes leaves a module unimplemented.
+
+Classification: **AUTONOMOUS_ENGINEERING_CONDITIONAL** — the runtime works; the
+available local model does not complete a substantial multi-module project
+dependably. This is measured across three runs (108 s pass; 928 s 3/4; an earlier
+plan-stage failure), not asserted.
