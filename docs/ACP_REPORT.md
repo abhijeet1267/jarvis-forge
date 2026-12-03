@@ -354,3 +354,19 @@ harness defect: the plan, concurrency, dependency ordering, per-task commits,
 file ownership, and immutable acceptance spec are all verified. This is reported
 as `COMPLETE_WITH_OPTIONAL_FEATURES_DISABLED` for the mission's full-autonomy
 claim, not as a green end-to-end run.
+
+## Final state after this campaign
+
+- **HEAD:** `1e6ae57`; working tree clean.
+- **Candidate:** `92270fe` / `70829f4d8eb509360ed4375175ac032dd5aa3262f8ea1bddce39d1ac659e6900`,
+  built from a clean tree, packaged app verified answering `/health/identity` at
+  `92270fe` and 403-ing `actionmesh/execute` without approval. Vaulted and
+  mirrored; 26 release-contract tests pass.
+- **Independent acceptance:** all seven claims VERIFIED on the packaged DMG by a
+  reviewer who implemented nothing; one honest naming issue found and fixed
+  (`last_verified_at` no longer stamped on a mere Keychain read).
+- **Production `8e8108a`:** untouched. Nothing installed or pushed.
+
+**Verdict: V33 GO** on `92270fe`. **V38 CONDITIONAL GO** — credential use and
+policy enforcement are live and tested; live authenticated vendor inference
+remains owner-gated.
