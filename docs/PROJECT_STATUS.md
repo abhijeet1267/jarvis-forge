@@ -10062,3 +10062,52 @@ remaining items are owner-held (scoped AI Studio/ActionMesh credentials, live
 interactive voice seat, production-schema migration authorization, interactive
 acceptance). Production `8e8108a` untouched. Nothing installed or pushed.
 Full report: `docs/CAMPAIGN8_REPORT.md`.
+
+---
+
+## Update — 2026-12-03 (autonomous engineering root-cause and reproducible gate)
+
+**The central finding corrects earlier conclusions.** Three separate defects
+compounded to make multi-module missions look like "the model is too small":
+
+1. **A measurement defect in the experiments.** They set `JARVIS_LLM_PROVIDER`,
+   but the setting is `JARVIS_AI_PROVIDER`; `llm_enabled` stayed false and every
+   planner call returned `None` in 0.0 s. Several "model failures" were
+   measurement failures. The harness now refuses to measure in that state.
+
+2. **Five real product defects**, each fixed with a regression test:
+   - a wrapped/repeated JSON answer was not tolerated (`_json_object` now takes
+     the first balanced object);
+   - an unusable plan had no second chance (one bounded correction that states
+     the specific problem);
+   - the planner put `tests/` files in `writes`, which then consumed the edit
+     budget and failed every task (test paths are dropped and never budgeted);
+   - a planned write path could not resolve (`units/celsius.py` vs the real
+     `celsius.py`; now resolved by unambiguous basename);
+   - a repair turn was shown a *sibling* task's failing test (each edit is now
+     judged by its own scoped tests first).
+
+3. **Shared-server resilience**: a model unloaded/swapped mid-mission now triggers
+   one re-resolve and retry; a missing `END FILE` marker is recovered.
+
+**Result: the original four-module acceptance gate passes 3/3** through
+Vantage's own HTTP API (4/4 tasks, integrated, spec intact, 6 tests green; 15.0 s
+/ 12.3 s / 23.2 s). Evidence: `build/artifacts/original-gate-summary.json`.
+
+**Model routing is evidence-based now.** Planning routes to the `reasoning`
+role; measured on the gate goal, `qwen3.8-9b-distill` plans in 6.4 s while
+`qwen3.5-9b-heretic` monologues (32 k chars, no object) and `gemma-4-12b` fails.
+Mission and worker outcomes feed the capability registry.
+
+**Unseen, dependency-aware project** (`scripts/sustained_mission_acceptance.py`):
+the graph, ordering, concurrency overlap, dependency blocking, spec integrity
+and partial integration all verify; the project does not finish because it needs
+a stronger local model than is resident. Classification remains
+**AUTONOMOUS_ENGINEERING_CONDITIONAL**.
+
+**Startup measured on a real server**: 0.55 s cold, 0.53 s warm
+(`build/artifacts/server-startup-measurement.json`), inside both targets.
+
+**Environment note**: the LM Studio server exits with `Channel Error` under
+sustained load (its own log). Restart and pin one resident model; do not read it
+as product behaviour.
