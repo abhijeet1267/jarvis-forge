@@ -68,8 +68,8 @@ def test_folder_picker_and_run_button_are_real_controls():
     # is the real check -- the label can sit far above the function it calls.
     assert '"Run team"' in src, "expected a control labelled 'Run team'"
     assert "await runTeam()" in src, "the 'Run team' button must call runTeam()"
-    func_start = src.find("func runTeam()")
-    assert func_start != -1, "expected a runTeam() function"
+    func_start = src.find("func runTeam(")
+    assert func_start != -1, "expected a runTeam(...) function"
     func_body = src[func_start: func_start + 1200]
     assert 'api.post("/coding/team"' in func_body, (
         "runTeam() does not POST to /coding/team; the button may do nothing")
