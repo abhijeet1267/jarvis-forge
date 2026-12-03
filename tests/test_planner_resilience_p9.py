@@ -80,6 +80,17 @@ class TestTolerantJsonExtraction:
     def test_prose_around_the_object_is_tolerated(self):
         assert self._parse('Here is the plan: {"tasks": []} done.') == {"tasks": []}
 
+    def test_a_repeated_answer_uses_the_first_object(self):
+        # Measured 2026-12-03: the planning model emitted the same plan twice,
+        # so the outermost {..} span held two objects and did not parse.
+        body = '{"tasks": [{"id": "t1", "writes": ["a.py"]}]}'
+        assert self._parse(body + "\n" + body) == {
+            "tasks": [{"id": "t1", "writes": ["a.py"]}]}
+
+    def test_a_brace_inside_a_string_does_not_close_the_object(self):
+        assert self._parse('{"note": "use {curly} braces", "ok": true}') == {
+            "note": "use {curly} braces", "ok": True}
+
     def test_a_non_object_is_none(self):
         assert self._parse("[1, 2, 3]") is None
         assert self._parse("no json here") is None

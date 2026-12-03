@@ -66,14 +66,39 @@ def _json_object(raw: str) -> Optional[Dict[str, Any]]:
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
         pass
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
+    # Take the FIRST balanced object, not everything between the first "{" and
+    # the last "}". Measured 2026-12-03: the planning model repeated its answer,
+    # so the outermost span contained two objects and failed to parse even
+    # though the first copy was a perfectly valid plan.
+    start = text.find("{")
+    if start == -1:
         return None
-    try:
-        parsed = json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        ch = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    parsed = json.loads(text[start:index + 1])
+                except json.JSONDecodeError:
+                    return None
+                return parsed if isinstance(parsed, dict) else None
+    return None
 
 
 class ModelRouter:
