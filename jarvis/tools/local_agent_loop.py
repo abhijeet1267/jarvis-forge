@@ -165,6 +165,38 @@ def scoped_test_command(cmd: Sequence[str], root: Path,
     return base_cmd + ["-q", "-p", "no:cacheprovider", *matches]
 
 
+def _failing_spec(root: Path, output: str, limit: int = 2500) -> str:
+    """The test file(s) named in pytest's failure output, as read-only context."""
+    import re as _re
+    names = _re.findall(r"([\w./\-]+\.py)::", output or "")
+    chunks: List[str] = []
+    seen = set()
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = (root / name).resolve()
+        try:
+            path.relative_to(root.resolve())
+        except ValueError:
+            continue
+        if not path.is_file() or not _is_test_path(path):
+            continue
+        try:
+            chunks.append(f"--- {name} ---\n{path.read_text(encoding='utf-8', errors='replace')}")
+        except OSError:
+            continue
+        if sum(len(c) for c in chunks) >= limit:
+            break
+    text = "\n\n".join(chunks)
+    return text[:limit]
+
+
+def _is_test_path(path: Path) -> bool:
+    return any(part.lower() in ("tests", "test", "__tests__", "spec", "specs")
+               or part.lower().startswith("test_") for part in path.parts)
+
+
 def _truncate(text: str, limit: int = MAX_TEST_OUTPUT) -> str:
     """Keep the head and tail of an over-long output within ``limit`` chars."""
     text = text or ""
@@ -392,6 +424,16 @@ def run_engineering_task(
 
         rc, output = run(cmd, root, min(deadline - time.monotonic(), MAX_TEST_SECONDS))
         last_output = _truncate(output)
+        if rc != 0:
+            # Give the repair turn the failing TEST itself, read-only. The model
+            # already sees pytest's assertion text, but measured 2026-12-03 a
+            # module that needed "1.0 KB" kept producing "1.0KB" because the
+            # exact expectation lived only in a file it was never shown. Test
+            # files are still never editable (the write guard refuses them);
+            # this is context, not a licence to rewrite the spec.
+            spec = _failing_spec(root, last_output)
+            if spec:
+                last_output = f"{last_output}\n\nRelevant test (read-only):\n{spec}"
         result["test_output"] = last_output
         passed = rc == 0
         evidence.append({

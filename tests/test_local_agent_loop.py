@@ -445,6 +445,37 @@ def test_a_transport_error_is_still_fatal(repo):
     assert result["iterations"] == 1, "a transport error must not consume more turns"
 
 
+def test_the_repair_turn_is_shown_the_failing_test_but_cannot_edit_it(repo, tmp_path):
+    """A repair turn gets the failing test as read-only context.
+
+    Measured 2026-12-03: a module that had to return "1.0 KB" kept producing
+    "1.0KB"; the exact expectation lived only in a test the model was never
+    shown. The spec is added to the repair prompt, and stays non-editable.
+    """
+    from jarvis.tools.local_agent_loop import run_engineering_task, _failing_spec
+
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_x.py").write_text(
+        "def test_x():\n    assert human(1024) == '1.0 KB'\n")
+    output = ("FAILED tests/test_x.py::test_x - AssertionError: "
+              "assert '1.0KB' == '1.0 KB'")
+    spec = _failing_spec(repo, output)
+    assert "human(1024) == '1.0 KB'" in spec
+
+    coder = _FakeCoder([
+        {"ok": True, "changed": ["hello.py"], "_body": "def hello(): pass\n"},
+        {"ok": True, "changed": ["hello.py"], "_body": "def hello(): return 1\n"},
+    ])
+
+    class _Fails:
+        def __call__(self, cmd, workdir, timeout):
+            return (1, output)
+
+    run_engineering_task("x", repo, max_iterations=2, runner=_Fails(), coder=coder)
+    assert "Relevant test (read-only)" in coder.prompts[1]
+    assert "human(1024) == '1.0 KB'" in coder.prompts[1]
+
+
 def test_a_slow_turn_is_retried_while_budget_remains(repo):
     """A single DeadlineExceeded is a budget fact, not a broken model.
 
