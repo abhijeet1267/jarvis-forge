@@ -151,23 +151,38 @@ them (all committed, all tested):
   patched `file_workspace` — fixed by closing the registry in the path fixtures.
   The `-k path` selection went from 4 failures to 0.
 
-**Candidate rebuilt** to `96af92d` / `f198bb7f…b251` because the isolation fix is
-shipped Swift code; the packaged binary was verified to answer at that revision
-and serve `/interop/connections`. 23 release-contract tests pass; targeted
-regression over every touched area: 1342 passed / 0 failed.
+**Candidate rebuilt** to `c216eb8` / `f198bb7f…` → `c216eb8` /
+`fd0c273e4b2f79ff5aa9a735a4b0fd64f268dbdd4fa97a99cf8af27d79db8082`, because the
+isolation fix, the push-to-talk gesture and the worktree-cleanup safety fix are
+all shipped code. The packaged binary was verified to answer at that revision;
+24 release-contract tests pass.
 
-**Release decision (updated):** V33 **GO** on `96af92d` / `f198bb7f…b251`. V38
-**CONDITIONAL GO** — the native configuration screen and the credential routes
-are now live; live authenticated AI Studio/ActionMesh inference still needs the
-owner's scoped credentials.
+## Third pass — reliability and safety of the autonomous path
+
+- **Worktree cleanup would have stranded unmerged work.** `remove_worktree`
+  removed the worktree first and *then* ran `git branch -d`. A task whose branch
+  held unmerged commits lost its checkout and left the branch orphaned. It now
+  checks mergeability BEFORE removing and keeps the whole worktree when a branch
+  is unmerged, reporting why. It also strips git's `+ ` prefix (a branch checked
+  out in another worktree) in the merged-parse, or a merged branch read as
+  unmerged. A test pins both directions: an unmerged worktree is kept and stays
+  registered; a no-change worktree is removed.
+- **Push-to-talk**: press-and-hold on the microphone records while held and stops
+  on release, alongside the existing click-to-toggle.
+
+## Release decision (final)
+
+- **V33: GO** on `c216eb8` / `fd0c273e…8082`.
+- **V38: CONDITIONAL GO** — native configuration and the credential routes are
+  live; live authenticated AI Studio/ActionMesh inference needs owner credentials.
 
 ## Still remaining (honest)
 
 - **Live AI Studio / ActionMesh inference** and **ActionMesh policy
   enforcement** — need owner-scoped credentials and a running ActionMesh.
-- **Push-to-talk** is a toggle, not press-and-hold.
-- **The 9B local model's code quality** does not satisfy the acceptance mission;
-  the harness refuses bad output correctly, so V34's autonomous path is proven
-  but not yet reliable end to end on this machine's models.
+- **The local model's code quality**: the V34 autonomous path is proven
+  (real plan graph, measured concurrency, commits, integration, test-gated
+  completion) but a 9B model does not reliably satisfy an acceptance spec; the
+  harness refuses bad output, so failures are honest rather than silent.
 
 Production `8e8108a` untouched. Nothing installed or pushed.
