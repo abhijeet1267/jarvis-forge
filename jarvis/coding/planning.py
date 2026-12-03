@@ -208,8 +208,13 @@ async def plan_from_goal(
     # it planned eight tasks (duplicating each module), half of which could only
     # fail. A plan cannot have more independently-writable targets than the goal
     # names files, so this is a safe upper bound -- never tighter than the goal.
-    named_files = {tok for tok in re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", clean_goal)
-                   if not tok.lower().startswith("test")}
+    # Real source-file tokens only: require a known code/document extension so a
+    # decimal like 0.621371 or "e.g" is not mistaken for a file (measured: six
+    # such tokens inflated the cap to 7 and let an over-decomposed plan through).
+    _FILE_EXT = re.compile(r"[\w./\-]+\.(?:py|js|ts|tsx|jsx|swift|kt|java|go|rs|rb|c|cc|cpp|h|"
+                           r"sh|json|ya?ml|toml|md|txt|csv|sql|html|css)\b", re.IGNORECASE)
+    named_files = {m.group(0) for m in _FILE_EXT.finditer(clean_goal)
+                   if not m.group(0).lower().startswith("test")}
     effective_max = max_tasks
     if len(named_files) >= 2:
         effective_max = min(max_tasks, len(named_files))

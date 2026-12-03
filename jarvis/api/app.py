@@ -170,17 +170,27 @@ async def lifespan(_app: FastAPI):
     # owned by the backend so it cannot outlive it. Off unless LAN mode is on;
     # a failed start is logged + reported via /companion/status, never fatal to
     # the core (the backend is the product; the gateway is the bridge).
-    try:
-        from ..companion.server import get_companion_server
-        gw = get_companion_server(settings)
-        status = await asyncio.to_thread(gw.start)
-        if status.running:
-            print(f"Companion gateway  -> https://0.0.0.0:{status.port} (TLS)", flush=True)
-            log.info("companion gateway started", extra_fields={"port": status.port})
-        else:
-            log.info("companion gateway not running", extra_fields={"reason": status.detail})
-    except Exception as exc:  # optional bridge must not take down the core
-        log.warning("companion gateway start error", extra_fields={"error": str(exc)})
+    # Start it OFF the readiness path. The gateway is an optional TLS bridge and
+    # its state is served live by /companion/status, so blocking startup on it
+    # just delays /health/identity for a capability nothing needs yet. Measured
+    # 2026-12-03: the gateway's own startup (process spawn + TLS cert) is part of
+    # the packaged cold/warm gap. A background start reports its result through
+    # the same status route; a failure is still logged, never fatal.
+    async def _start_gateway() -> None:
+        try:
+            from ..companion.server import get_companion_server
+            gw = get_companion_server(settings)
+            status = await asyncio.to_thread(gw.start)
+            if status.running:
+                print(f"Companion gateway  -> https://0.0.0.0:{status.port} (TLS)", flush=True)
+                log.info("companion gateway started", extra_fields={"port": status.port})
+            else:
+                log.info("companion gateway not running", extra_fields={"reason": status.detail})
+        except Exception as exc:  # optional bridge must not take down the core
+            log.warning("companion gateway start error", extra_fields={"error": str(exc)})
+
+    _gateway_task = asyncio.create_task(_start_gateway())
+    _app.state.gateway_task = _gateway_task
 
     try:
         yield
