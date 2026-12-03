@@ -60,6 +60,15 @@ struct OwnerAcceptanceCenterView: View {
     // MARK: - Summary
 
     private func summaryStrip(_ report: AcceptanceReport) -> some View {
+        VStack(alignment: .leading, spacing: V.Space.s) {
+        // The backend's own sentence about the overall state; decoded before but
+        // never shown, so a person had to infer it from the pills.
+        if let summary = report.ownerSummary, !summary.isEmpty {
+            Text(summary)
+                .font(V.Font.caption)
+                .foregroundStyle(V.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         HStack(spacing: V.Space.m) {
             ForEach(report.counts.sorted(by: { $0.key < $1.key }), id: \.key) { key, value in
                 if value > 0 {
@@ -68,6 +77,7 @@ struct OwnerAcceptanceCenterView: View {
                 }
             }
             Spacer()
+        }
         }
         .padding(V.Space.m)
         .background(V.surface, in: RoundedRectangle(cornerRadius: V.Radius.card))

@@ -18,6 +18,8 @@ struct DataStudioView: View {
     @State private var isAnalyzing = false
     @State private var errorMessage: String?
     @State private var showImporter = false
+    @State private var isExporting = false
+    @State private var exportNote: String?
 
     private let api = APIClient.shared
 
@@ -158,6 +160,22 @@ struct DataStudioView: View {
                 Text("Filtered: \(r.rowsAfter ?? 0) of \(r.rowsBefore ?? 0) rows.")
                     .font(V.Font.caption).foregroundStyle(V.textSecondary)
             }
+            HStack(spacing: V.Space.s) {
+                Button {
+                    Task { await export(r) }
+                } label: {
+                    HStack(spacing: V.Space.xs) {
+                        if isExporting { ProgressView().controlSize(.small) }
+                        Label("Export workbook", systemImage: "square.and.arrow.down")
+                    }
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+                .disabled(isExporting)
+                Spacer()
+            }
+            if let note = exportNote {
+                Text(note).font(V.Font.caption).foregroundStyle(V.textSecondary)
+            }
         }
         .padding(V.Space.m)
         .background(V.surface, in: RoundedRectangle(cornerRadius: V.Radius.card))
@@ -193,6 +211,28 @@ struct DataStudioView: View {
             errorMessage = "Analysis failed: \(error.localizedDescription)"
         }
         isAnalyzing = false
+    }
+
+    /// Write the analyzed dataset to a real .xlsx on disk. The backend builds
+    /// the workbook (Data + Analysis sheets) and returns its path; nothing is
+    /// fabricated client-side.
+    private func export(_ r: DS.AnalyzeResult) async {
+        isExporting = true; errorMessage = nil; exportNote = nil
+        defer { isExporting = false }
+        guard let ds = dataset else { return }
+        do {
+            let reply = try await api.post("/data-studio/export",
+                                           body: DS.ExportRequest(dataset_id: ds.datasetId,
+                                                                  title: "Data Studio export"),
+                                           as: DS.ExportResult.self)
+            if reply.ok, let path = reply.path {
+                exportNote = "Wrote \(reply.asset?.filename ?? "workbook") to \(path)"
+            } else {
+                errorMessage = "Export did not produce a file."
+            }
+        } catch {
+            errorMessage = "Export failed: \(error.localizedDescription)"
+        }
     }
 }
 
@@ -234,6 +274,21 @@ enum DS {
         let column: String
     }
 
+    struct ExportRequest: Encodable {
+        let dataset_id: String
+        let title: String
+    }
+
+    struct ExportResult: Decodable {
+        let ok: Bool
+        let path: String?
+        let asset: ExportAsset?
+    }
+
+    struct ExportAsset: Decodable {
+        let filename: String?
+    }
+
     struct AnalyzeResult: Decodable {
         let column: String
         let stats: [String: DSAny]?
@@ -242,7 +297,11 @@ enum DS {
 
         enum CodingKeys: String, CodingKey {
             case column, stats
-            case rowsBefore = "rows_before", rowsAfter = "rows_after"
+            // The backend emits rows_total (before filtering) and rows_used
+            // (after). The view previously decoded rows_before/rows_after,
+            // which never arrived, so the "Filtered: X of Y" line could never
+            // display (measured 2026-12-03).
+            case rowsBefore = "rows_total", rowsAfter = "rows_used"
         }
 
         /// Flattened statistic rows for display, numeric values formatted.
