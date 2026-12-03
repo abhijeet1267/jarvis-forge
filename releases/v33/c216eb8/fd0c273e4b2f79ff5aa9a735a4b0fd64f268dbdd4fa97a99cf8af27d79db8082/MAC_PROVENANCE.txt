@@ -1,0 +1,3 @@
+version=0.2.0
+revision=c216eb8
+working_tree=clean
