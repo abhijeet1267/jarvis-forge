@@ -3193,14 +3193,16 @@
         "independent review: 5 findings all disproven against code; ownership re-verified (tests/test_integration.py:228)",
         "startup: 0.55 s server, 1.59 s median packaged launch (inside targets)",
         "docs/ACP_REPORT.md final decision: CONDITIONAL GO on d91f116",
-        "candidate rebuilt at fd5d4c5 after scripts/ changes staled d91f116; manifest 9/9, packaged acceptance PASS, DMG sha256 6b7e1621...50517, packaged launch 1.26 s median"
+        "candidate rebuilt at fd5d4c5 after scripts/ changes staled d91f116; manifest 9/9, packaged acceptance PASS, DMG sha256 6b7e1621...50517, packaged launch 1.26 s median",
+        "stepper/route cap mismatch fixed: MAX_TEAM_TASKS/MAX_TEAM_CONCURRENCY shared, drift tests added",
+        "palette screen-match executed 5/5 via scripts/execute_palette_tests.py (no XCTest in CLT SDK)",
+        "final candidate ba1ea72: manifest 9/9, packaged acceptance PASS, launch 1.63 s median"
       ],
       "remaining": [
         "live AI Studio/ActionMesh credentials (owner)",
-        "UI task-count clamp: Tasks 1...10 vs route cap 6",
+        "Xcode install to run the remaining 16 XCTest files",
         "capability registry is in-process only (not persisted)",
-        "installation/push remains the owner's explicit act",
-        "new source change requires a candidate rebuild (manifest guard)"
+        "installation/push remains the owner's explicit act"
       ]
     }
   }
