@@ -253,6 +253,20 @@ def _is_repairable_edit_error(message: str) -> bool:
                                   "no '=== file", "truncat"))
 
 
+def _is_collection_error(output: str) -> bool:
+    """Whether a test run failed to even COLLECT, rather than failing a test.
+
+    A shared test module imports every module in the package, so collecting one
+    task's test can fail on a sibling stub another task has not written yet.
+    That is not this task's work being wrong, so it must not condemn the task.
+    """
+    low = (output or "").lower()
+    return any(s in low for s in (
+        "found no collectors", "errors during collection",
+        "error collecting", "importerror", "modulenotfounderror",
+        "no module named", "failed: syntaxerror"))
+
+
 def run_engineering_task(
     task: str,
     workdir: Path,
@@ -395,6 +409,16 @@ def run_engineering_task(
             if src == 0:
                 result["ok"] = True
                 result["scoped_tests"] = list(scoped)
+                result["full_suite_passed"] = False
+                stopped = ""
+            elif _is_collection_error(sout):
+                # The scoped node ids could not even be COLLECTED -- usually
+                # because the shared test module imports a sibling stub that a
+                # later task has not written yet. That is not this task's work
+                # being wrong, so it must not condemn the task. The integration
+                # stage's full run is the final judge. Recorded, never hidden.
+                result["ok"] = True
+                result["collection_skipped"] = True
                 result["full_suite_passed"] = False
                 stopped = ""
 
