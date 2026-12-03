@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,6 +153,48 @@ def test_failure_is_not_cached_and_a_later_reply_succeeds(install_fake, repo):
 # ---------------------------------------------------------------------------
 # 3. Model choice is a name-hint heuristic, and only names served models.
 # ---------------------------------------------------------------------------
+
+class _SwappingServer:
+    """Lists a resident model but kills the first POST, like an unloaded model.
+
+    Measured 2026-12-03: a shared LM Studio swapped qwen3.5-9b-heretic for
+    mist-8b mid-mission and answered ``{"error": "terminated"}`` with HTTP 400,
+    then 500. The coder must re-resolve the server's resident model and retry
+    once rather than fail every task.
+    """
+
+    def __init__(self):
+        self.posts = 0
+        self.gets = 0
+
+    def __call__(self, request, *, total, what="the server", gap=None):
+        method = request.get_method()
+        url = request.full_url
+        if method == "GET" and url.endswith("/models"):
+            self.gets += 1
+            return json.dumps({"data": [{"id": "mist-8b"}]}).encode()
+        if method == "POST" and url.endswith("/chat/completions"):
+            self.posts += 1
+            if self.posts == 1:
+                raise urllib.error.HTTPError(
+                    url, 400, "Bad Request", {},
+                    __import__("io").BytesIO(b'{"error":"terminated"}'))
+            return json.dumps(
+                {"choices": [{"message": {"role": "assistant",
+                                          "content": _GOOD_REPLY}}]}
+            ).encode()
+        raise AssertionError(f"unexpected request {method} {url}")
+
+def test_an_unloaded_model_is_re_resolved_and_retried_once(install_fake, repo):
+    server = install_fake(_SwappingServer())
+    coder = LocalCoder(base_url="http://127.0.0.1:1234/v1",
+                       model="qwen3.5-9b-heretic")
+    result = coder.plan_and_edit("change VALUE to 2", repo)
+    assert result["ok"] is True, result["error"]
+    assert server.posts == 2, "one failed call, one retry with the resident model"
+    assert coder._active_model == "mist-8b"
+    assert (repo / "m.py").read_text() == "VALUE = 2\n"
+
 
 def test_choose_model_prefers_a_code_hint_and_drops_embeddings():
     chosen = LocalCoder._choose_model(["mist-8b", "codestral-7b", "text-embedding-x"])

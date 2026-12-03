@@ -41,7 +41,10 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..logging_setup import get_logger
 from ..net import http_read
+
+log = get_logger("tools.local_coder")
 
 #: How many model requests may be in flight to ONE local server at once.
 #:
@@ -463,9 +466,54 @@ class LocalCoder:
         finally:
             _INFERENCE_GATE.release()
 
+    #: Statuses and phrases that mean "the server could not run THIS request",
+    #: not "the model reasoned and produced a bad answer". A shared local server
+    #: unloads/swaps models between calls, and LM Studio answers "terminated" or
+    #: a bare 500 when the requested model is no longer resident (measured
+    #: 2026-12-03: three of four mission tasks failed this way after the server
+    #: swapped qwen3.5-9b-heretic for mist-8b mid-run).
+    def _is_server_hiccup(self, code: int) -> bool:
+        return code in (400, 404, 409, 500, 503)
+
     def _chat_gated(self, messages: List[Dict[str, str]], *, timeout: float) -> str:
+        try:
+            return self._chat_once(messages, timeout=timeout,
+                                   model=self._active_model)
+        except urllib.error.HTTPError as exc:
+            if not self._is_server_hiccup(int(exc.code)):
+                raise
+            # The model this coder selected may have been unloaded. Ask the
+            # server what it has now and retry ONCE with a resident model; if
+            # nothing changed, let the original error stand rather than loop.
+            resident = self._pick_resident()
+            if not resident or resident == self._active_model:
+                raise
+            log.info("local coder model was unloaded; retrying with the resident one",
+                     extra_fields={"was": self._active_model, "now": resident})
+            self._active_model = resident
+            return self._chat_once(messages, timeout=timeout, model=resident)
+
+    def _pick_resident(self) -> str:
+        """A model the server currently lists (preferring a loaded one), or ""."""
+        for base in self._bases:
+            names, err = self._list_models(base)
+            if err or not names:
+                continue
+            self._active_base = base
+            # Prefer one whose id the requested role still matches, else the
+            # discovery heuristic. Resident-ness is not exposed on the OpenAI
+            # listing, so any listed, non-embedding model is a valid retry.
+            if self._requested_model and self._requested_model in names:
+                return self._requested_model
+            chosen = self._choose_model(names)
+            if chosen:
+                return chosen
+        return ""
+
+    def _chat_once(self, messages: List[Dict[str, str]], *, timeout: float,
+                   model: str) -> str:
         payload = {
-            "model": self._active_model,
+            "model": model,
             "messages": messages,
             "temperature": 0.1,
             "stream": False,
@@ -479,7 +527,7 @@ class LocalCoder:
         # A model that reasons can stay silent before its first token, so the
         # socket gap equals the whole budget: only the deadline may end the turn.
         raw = http_read(req, total=timeout, gap=timeout,
-                        what=f"the local model {self._active_model}")
+                        what=f"the local model {model}")
         data = json.loads(raw.decode("utf-8") or "{}")
         choices = data.get("choices") or []
         if not choices:

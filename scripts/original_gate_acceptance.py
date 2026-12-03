@@ -160,6 +160,14 @@ async def main() -> int:
     states = {t.get("id"): t.get("state") for t in body.get("tasks", [])}
     errors = {t.get("id"): t.get("error") for t in body.get("tasks", [])
               if t.get("state") != "COMPLETED"}
+    # Keep the evidence, not just the verdict: a bare "max_iterations" hides
+    # whether the model never changed a file, wrote broken code, or was cut off.
+    evidence = {t.get("id"): {
+        "test_output": (t.get("test_output") or "")[-800:],
+        "evidence": t.get("evidence") or [],
+        "adapter": t.get("adapter"),
+        "files": t.get("files"),
+    } for t in body.get("tasks", [])}
     completed = sum(1 for s in states.values() if s == "COMPLETED")
     integration = body.get("integration") or {}
     spec_after = digest(proj)
@@ -170,6 +178,7 @@ async def main() -> int:
         "plan_count": plan["plan"]["count"],
         "states": states,
         "errors": errors,
+        "evidence": evidence,
         "completed": completed,
         "run_ok": body.get("ok"),
         "integration_applied": integration.get("applied"),
