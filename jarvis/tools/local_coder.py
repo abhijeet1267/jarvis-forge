@@ -165,6 +165,29 @@ def _forbidden_paths(task: str) -> set:
     return found
 
 
+def _norm_rel(path: str) -> str:
+    return str(path).replace("\\", "/").lstrip("./").strip()
+
+
+def _named_targets(task: str, root: Path) -> Optional[set]:
+    """The set of files the task explicitly told the model to edit, or None.
+
+    Only the "Edit ONLY these file(s): ..." sentence (and explicit path tokens
+    that exist) count. None means "no scoping was asked for", so every
+    candidate stays eligible.
+    """
+    import re as _re
+    names: set = set()
+    only = _re.search(r"edit only these file\(s\):\s*(.+?)(?:\n\n|$)", task,
+                      _re.IGNORECASE | _re.DOTALL)
+    text = only.group(1) if only else task
+    for token in _re.findall(r"[\w./\-]+\.[A-Za-z0-9_]+", text):
+        rel = _norm_rel(token)
+        if (root / rel).is_file() and not _looks_like_test(Path(rel).parts):
+            names.add(rel)
+    return names or None
+
+
 def _parse_file_blocks(reply: str) -> Tuple[List[Tuple[str, str]], str]:
     """Parse ``=== FILE: path ===`` blocks tolerating benign delimiter variants.
 
@@ -436,7 +459,8 @@ class LocalCoder:
             return result
 
         try:
-            changed = self._apply(reply, root, max_files)
+            changed = self._apply(reply, root, max_files,
+                                  only=_named_targets(task, root))
         except _Unsafe as exc:
             result["error"] = f"refused: {exc}"
             return result
@@ -659,9 +683,21 @@ class LocalCoder:
             {"role": "user", "content": "\n\n".join(chunks)},
         ]
 
-    def _apply(self, reply: str, root: Path, max_files: int) -> List[str]:
+    def _apply(self, reply: str, root: Path, max_files: int,
+               only: Optional[set] = None) -> List[str]:
         """Turn the model's reply into on-disk changes, or raise without writing."""
         replacements, problem = _parse_file_blocks(reply)
+        if only is not None and replacements:
+            # When the task named the exact files to edit, ignore any block for
+            # another file instead of refusing the whole answer. Measured
+            # 2026-12-03: a task scoped to total.py was refused because the
+            # model helpfully also returned model.py, so the in-scope fix was
+            # thrown away over an out-of-scope extra. The block is dropped and
+            # recorded; the file is never written.
+            kept = [(name, body) for name, body in replacements
+                    if _norm_rel(name) in only]
+            if kept:
+                replacements = kept
         if replacements and problem:
             # A reply can carry one good block and one broken one. Applying the
             # good one would report ok=True while silently dropping the other,

@@ -196,6 +196,29 @@ def test_an_unloaded_model_is_re_resolved_and_retried_once(install_fake, repo):
     assert (repo / "m.py").read_text() == "VALUE = 2\n"
 
 
+def test_an_out_of_scope_block_is_ignored_not_refused(install_fake, repo):
+    """A task scoped to one file keeps that file's fix when the model adds another.
+
+    Measured 2026-12-03: a task scoped to total.py was refused with "the model
+    proposed 2 files, over the max_files cap of 1", throwing away the correct
+    in-scope fix over a helpful out-of-scope extra. The extra block is ignored
+    and the file it names is never written.
+    """
+    (repo / "other.py").write_text("VALUE = 1\n", encoding="utf-8")
+    before_other = (repo / "other.py").read_bytes()
+    reply = ("=== FILE: m.py ===\nVALUE = 2\n=== END FILE ===\n"
+             "=== FILE: other.py ===\nVALUE = 9\n=== END FILE ===")
+    install_fake(_FakeServer(reply=reply))
+    coder = LocalCoder(base_url="http://127.0.0.1:1234/v1")
+    result = coder.plan_and_edit("change VALUE to 2\n\nEdit ONLY these file(s): "
+                                 "m.py. Do not change any other file.", repo,
+                                 max_files=1)
+    assert result["ok"] is True, result["error"]
+    assert result["changed"] == ["m.py"]
+    assert (repo / "m.py").read_text() == "VALUE = 2\n"
+    assert (repo / "other.py").read_bytes() == before_other
+
+
 def test_choose_model_prefers_a_code_hint_and_drops_embeddings():
     chosen = LocalCoder._choose_model(["mist-8b", "codestral-7b", "text-embedding-x"])
     assert chosen == "codestral-7b", "a code-hinted model must win over a general one"
