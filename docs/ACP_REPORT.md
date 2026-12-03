@@ -387,3 +387,12 @@ README route count (`257`), NavItem group count (`10`), test-module count
 (`437`) and collected count (`6899`) are each re-derived from source before being
 written, and the tests that pin them (`test_phase25_desktop_truth`,
 `test_r108_readme_counts_are_true`, `test_product_review`) read the real count.
+
+## Android companion — preserved and green
+
+The native companion (`android/`, Kotlin/Compose, 72 tracked files) is untouched
+by this campaign's changes. Its unit suite re-ran offline against the on-disk
+toolchain: **148 tests, 0 failed**. The debug APK is present
+(`187250bba823a46fe7e22867b08dc9cff56461711d1d9563db180004b208ed2b`). Emulator
+and physical-device acceptance were verified in an earlier campaign; **physical
+handset acceptance remains an owner action** (connect an authorized device).
