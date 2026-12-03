@@ -496,3 +496,130 @@ later — verified against a disposable profile. 69 companion-gateway tests pass
 The packaged native app's warm-to-identity (~4.3 s in the last measurement)
 carries the Swift UI launch plus the bundled-Python boot; the backend itself is
 now ready in under 2 s.
+
+# Campaign — reliability root-cause and the gate made reproducible (2026-12-03, fourth pass)
+
+## The measurement defect that invalidated earlier conclusions
+
+The earlier campaigns — including the third pass above — ran their experiments
+with `JARVIS_LLM_PROVIDER` set, but the setting is `JARVIS_AI_PROVIDER`. The
+provider therefore stayed `openai`, `llm_enabled` was **false**, and every
+planner call short-circuited to `None` in 0.0 s. Some "model failures" were
+measurement failures. The harness now refuses to measure in that state
+(`scripts/mission_model_experiment.py`) rather than report a fake result.
+
+With the correct environment, the four-module goal could be planned and executed
+in 108 s, then failed in 730 s, then passed again — so the true cause was not a
+single "the model is too small" fact. Controlled re-measurement (same immutable
+fixture, fresh repo per run) isolated **five distinct product causes**, each
+fixed and covered by a regression test:
+
+1. **Nothing tolerated a wrapped/repeated JSON answer.** `complete_json` did a
+   straight `json.loads`, so a ```json fence, leading prose, or a model that
+   emitted its plan twice lost the whole plan. Fixed: first-balanced-object
+   extraction (`jarvis/gateway/router.py`).
+2. **No second chance for an unusable plan.** `plan_from_goal` gave up after one
+   malformed graph. Fixed: one bounded correction that states the specific
+   problem, matching the contract `ModelPlanner` already used.
+3. **The planner made test files write targets.** It put
+   `tests/test_<module>.py` in every task's `writes` despite the goal forbidding
+   it; the edit budget was sized to those writes, the model tried to rewrite a
+   test, the reply was refused, and *all four tasks* failed in 37 s. Fixed: test
+   paths are dropped from a plan's writes and never count toward the edit budget.
+4. **A planned write path could not resolve.** The planner wrote
+   `units/celsius.py` for a repo whose file is `celsius.py`; the worker was
+   offered no matching file and edited nothing. Fixed: a declared write that
+   does not exist but whose basename resolves to exactly one real file is
+   corrected to it; a genuine new file is left as written.
+5. **A repair turn was shown a sibling task's failure.** The full suite contains
+   other tasks' still-failing tests, so a slug task's repair prompt quoted
+   `bytes_` `test_one_kb` while its own `h-e-l-l-o` output was never shown. Fixed:
+   an edit is judged by the **scoped** tests first and the repair turn sees that
+   failure; a scoped pass is recorded as scoped, never implied to be a
+   whole-suite pass.
+
+Two further resilience fixes, both measured against a shared local server:
+
+- **Resident-model retry.** LM Studio unloaded the selected model mid-mission and
+  answered HTTP 400 `{"error":"terminated"}` / 500, failing three of four tasks.
+  The coder now re-resolves the server's listed model and retries once.
+- **Structural answer recovery.** The contracted `END FILE` marker is the line a
+  small model most often omits; the parser refused the entire reply. A block
+  whose body ends at the next opener is now taken as complete; a closer naming a
+  *different* file is still refused.
+
+## The original four-module acceptance gate — PASS, reproducibly
+
+Executed through **Vantage's own HTTP API** (`scripts/original_gate_acceptance.py`
+→ `POST /coding/team`: plan → `confirmation_id` → approved run → integration →
+the fixture's own pytest). Single model in both roles (`qwen3.8-9b-distill`),
+disposable profile, spec digest recorded before the run.
+
+| Run | Plan | Tasks | Integrated | Spec intact | Acceptance | Elapsed |
+|---|---|---|---|---|---|---|
+| 1 | 4 tasks | **4/4 COMPLETED** | yes | yes | **6 passed** | 15.0 s |
+| 2 | 4 tasks | **4/4 COMPLETED** | yes | yes | **6 passed** | 12.3 s |
+| 3 | 4 tasks | **4/4 COMPLETED** | yes | yes | **6 passed** | 23.2 s |
+
+Evidence: `build/artifacts/original-gate-summary.json`,
+`build/artifacts/original-gate-acceptance.json`. This is the gate the earlier
+campaigns named but never reached, and it now passes **3/3**.
+
+## Capability-driven routing — evidence, not parameter count
+
+Planning was measured directly on the gate goal against the available models:
+
+| Model | Plan result | Time |
+|---|---|---|
+| qwen3.8-9b-distill | **4 correct tasks** | 6.4 s |
+| qwen3.5-9b-heretic | monologue, no JSON object (32 k chars) | — |
+| gemma-4-12b-it-heretic | no plan | 184 s |
+
+Planning already routes to the `reasoning` role, separate from the worker's
+configured model, so the product can use the model that demonstrably plans. Mission
+and worker outcomes are now recorded into the capability registry
+(`mission:{stage}`, `mission:worker`), so selection learns from whole-mission
+evidence rather than only per-edit parses.
+
+## The unseen, dependency-aware project — partial, honestly
+
+`scripts/sustained_mission_acceptance.py` builds a different project (inventory:
+`model.py`/`total.py` independent, `report.py` after both, `cli.py` after
+`total.py`) and runs the whole goal through `run_mission_from_goal`. Verified:
+
+- the planner produced the **correct dependency graph** and order;
+- workers ran **concurrently** (peak 2, measured overlap);
+- dependent tasks **blocked** rather than running on a broken prerequisite — the
+  dependency rule holds under real execution;
+- the acceptance spec was never modified;
+- **partial integration landed the completed task's work**.
+
+It does not yet finish: one task needs the shared acceptance test to be satisfied
+by two modules together, and the local model does not reliably get there in three
+repair iterations. The classification stays **AUTONOMOUS_ENGINEERING_CONDITIONAL**
+— the runtime executes a substantial mission reproducibly when the graph is
+independent, and handles dependencies structurally, but a genuinely coupled
+project needs a stronger local model than is resident here.
+
+## Environmental fault measured, not inferred
+
+The LM Studio server repeatedly exited with `Channel Error` during sustained
+runs (its own server log). That is a local-server fault, not a Vantage defect,
+and was worked around by restarting and pinning a single loaded model. It is
+recorded here so a future session does not mistake it for product behaviour.
+
+## Startup targets — measured on a real server process (not TestClient)
+
+`scripts/measure_server_startup.py` starts the actual uvicorn backend against a
+disposable profile and times `/health/identity` over HTTP, three trials each:
+
+| Measurement | Trials (s) | Median |
+|---|---|---|
+| Cold | 0.66, 0.55, 0.51 | **0.55 s** |
+| Warm (bytecode cached) | 0.55, 0.53, 0.50 | **0.53 s** |
+
+Both are inside the release targets (cold < 7 s, warm < 3 s). In-process
+(TestClient) readiness is 0.38 s cold / 0.03 s warm, recorded in
+`build/artifacts/startup-measurement.json`. The packaged native app's
+warm-to-identity (~4.3 s) is the Swift UI launch plus the bundled-Python boot —
+a separate layer from the backend readiness measured here.
