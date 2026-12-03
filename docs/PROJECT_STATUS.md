@@ -10136,11 +10136,20 @@ acceptance **PASS** (`code.stale=false`, dashboard 200), vault record
 `6b7e1621322920998d4f0e9afe049c6dfeef58bcb9b38bbafd1a0fbcabb05017`, packaged
 launch **1.26 s median**.
 
-**Final decision: CONDITIONAL GO on `fd5d4c5`** — conditions are the owner's
-live credentials for AI Studio/ActionMesh, the UI task-count/route-cap mismatch
-(`Tasks: 1...10` vs clamp to 6), in-process-only registry evidence, and
-installation/push remaining the owner's explicit act. The 6835-test suite was
-last measured on `d91f116`; the only shipped-path changes since are two release
-tooling scripts (no runtime code), both exercised live, with
-`test_release_pipeline` + `test_release_manifest_contract` **7/7** on this tree.
-A full-suite re-run on `fd5d4c5` was not performed — the honest evidence boundary.
+**Two post-decision fixes, then the candidate rebuilt at `ba1ea72`:**
+(1) the Developer Team steppers offered 1...10 tasks / 1...5 workers while the
+route clamps to 6 / 4 — the caps now live once in `agent_team`
+(`MAX_TEAM_TASKS`, `MAX_TEAM_CONCURRENCY`), the steppers are bounded to them,
+and two tests fail on drift; (2) the Swift test target cannot build here — only
+CommandLineTools is installed and it ships **no XCTest** — so
+`scripts/execute_palette_tests.py` executes the real palette logic verbatim:
+**5/5 PASS**; the other 16 XCTest files need a full Xcode install and are
+authored-not-run. `ba1ea72` provenance clean, manifest **9/9**, packaged
+acceptance **PASS** as `ba1ea72`, vault `releases/v33/ba1ea72/f0d5702a…`
+mirrored, DMG sha256
+`f0d5702ac3a96174f563f11536555fc65761cbd948693978799b1655470fce43`.
+
+**Final decision: CONDITIONAL GO on `ba1ea72`** — conditions are the owner's
+live credentials for AI Studio/ActionMesh, in-process-only registry evidence,
+an Xcode install to run the remaining 16 XCTest files, and installation/push
+remaining the owner's explicit act.

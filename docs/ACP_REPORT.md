@@ -681,34 +681,57 @@ declared `writes`, and `apply_integration` refuses (skips) such a task before
 merging (`integration.py:199-208`, `304-307`), pinned by
 `tests/test_integration.py:228`.
 
-## Final release decision — candidate `fd5d4c5`
+## Final release decision — candidate `ba1ea72`
 
-**CONDITIONAL GO.** The candidate was rebuilt once more from the current HEAD
-`fd5d4c5` after two commits that touched `scripts/` (a shipped path) landed
-after `d91f116` — the manifest contract correctly reported the older artifact
-stale. Build sequence on `fd5d4c5` (clean tree): `swift build -c release` →
-`assemble_app.sh release` (provenance `fd5d4c5 (clean)`, codesign ok) →
-`build_dmg.sh --from-app` → `write_release_manifest.sh` (contract **9/9**) →
-`verify_packaged_app.sh` **PASS** (answers as `fd5d4c5`, `code.stale=false`,
-dashboard 200) → vault record `releases/v33/fd5d4c5/6b7e1621…` mirrored and
-digest-verified. DMG sha256
-`6b7e1621322920998d4f0e9afe049c6dfeef58bcb9b38bbafd1a0fbcabb05017`.
-The packaged app launches to identity in **1.26 s median** (2 trials, inside
-the 3 s warm target); the server number (0.55 s cold / 0.53 s warm) is unchanged
-because no backend source changed. The original four-module autonomous gate
-passes 3/3 through the HTTP API on this code. Conditions (not release blockers):
+**CONDITIONAL GO.** The candidate went through three rebuilds as changes landed;
+each one was refused forward, never waved through:
 
-1. Live authenticated AI Studio / ActionMesh inference still needs the owner's
-   scoped credentials — external, unchanged from V38.
-2. The UI `Tasks: 1...10` vs route cap of 6 mismatch above.
-3. Registry evidence is in-process only, not persisted across restarts.
-4. Installation, and any push/publish, remain the owner's explicit act.
+1. `d91f116` went stale when two commits touched `scripts/`, a shipped path —
+   the manifest contract correctly reported the artifact stale.
+2. `fd5d4c5` was built clean, verified and recorded (manifest 9/9, packaged
+   acceptance PASS, launch 1.26 s median). Two post-decision fixes then landed:
+   the stepper/route cap mismatch and the palette execution script.
+3. `ba1ea72` is the final candidate: `swift build -c release` →
+   `assemble_app.sh release` (provenance `ba1ea72 (clean)`, codesign ok) →
+   `build_dmg.sh --from-app` → `write_release_manifest.sh` (contract **9/9**) →
+   `verify_packaged_app.sh` **PASS** (answers as `ba1ea72`, `code.stale=false`,
+   dashboard 200) → vault record `releases/v33/ba1ea72/f0d5702a…` mirrored and
+   digest-verified. DMG sha256
+   `f0d5702ac3a96174f563f11536555fc65761cbd948693978799b1655470fce43`.
+   The packaged app launches to identity in **1.63 s median**, inside the 3 s
+   warm target. The original four-module autonomous gate passes 3/3 through the
+   HTTP API on this code.
 
-**Test-coverage note for this candidate.** The 6835-test suite was measured on
-`d91f116`. Since then the only shipped-path changes are two release tooling
-scripts (`scripts/measure_app_startup.py`, `scripts/verify_packaged_app.sh`);
-no runtime code changed. Both were exercised live in the build sequence (the
-verifier selected the fresh bundle and passed; the measurement produced 1.26 s),
-and `tests/test_release_pipeline.py` + `tests/test_release_manifest_contract.py`
-pass **7/7** on this tree. A full-suite re-run on `fd5d4c5` was not performed;
-that is the honest boundary of the evidence.
+Conditions (not release blockers):
+
+- Live authenticated AI Studio / ActionMesh inference still needs the owner's
+  scoped credentials — external, unchanged from V38.
+- Registry evidence is in-process only, not persisted across restarts.
+- Installation, and any push/publish, remain the owner's explicit act.
+
+**Post-decision fixes (then re-candidated at `ba1ea72`).** Two findings after the
+`fd5d4c5` decision were acted on, so the candidate was rebuilt once more:
+
+- The UI `Tasks: 1...10` / `Max concurrent: 1...5` ranges overstated what
+  `/coding/team` accepts (clamped to 6 and 4). The caps now live once in
+  `agent_team` (`MAX_TEAM_TASKS`, `MAX_TEAM_CONCURRENCY`), the route passes
+  them through, the steppers are bounded to them, and two tests fail if either
+  side drifts (`tests/test_developer_team_contract.py`,
+  `tests/test_coding_team_route_p9.py`).
+- The Swift test target cannot build on this machine: it has only the
+  CommandLineTools SDK, which ships **no XCTest** (`xcodebuild` refuses; no
+  `XCTest.framework` exists). This is environmental, not a code defect. The
+  palette (`UniversalSearchScreenTests`) is pure logic, so
+  `scripts/execute_palette_tests.py` extracts the real `NavItem` and
+  `matchScreens` verbatim (refusing on line drift) and executes the same five
+  assertions: **5/5 PASS**. The other 16 XCTest files remain authored-not-run
+  here; they need a full Xcode install.
+
+**Test-coverage note for this candidate.** The full suite was measured on
+`d91f116`. Since then the shipped-path changes are: two release-tooling
+scripts, the team-route constants and clamp, and one view's stepper bounds — no
+runtime behavior change beyond the clamp. `tests/test_developer_team_contract.py`,
+`tests/test_coding_team_route_p9.py`, `tests/test_release_pipeline.py` and
+`tests/test_release_manifest_contract.py` pass (**19/19**) on this tree. A full
+suite run on the final candidate is recorded in the section below when it
+finishes.
