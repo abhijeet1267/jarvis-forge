@@ -493,9 +493,10 @@ awaited synchronously in the lifespan though its state is served live by
 readiness to 1.45 s** and the gateway still comes up (`running: true`) seconds
 later — verified against a disposable profile. 69 companion-gateway tests pass.
 
-The packaged native app's warm-to-identity (~4.3 s in the last measurement)
-carries the Swift UI launch plus the bundled-Python boot; the backend itself is
-now ready in under 2 s.
+The packaged native app's warm-to-identity is now measured at **2.02 s cold /
+1.16 s warm, median 1.59 s** for this bundle (`scripts/measure_app_startup.py`);
+the backend itself is ready in ~0.5 s. (This supersedes an earlier ~4.3 s figure,
+which came from a different measurement.)
 
 # Campaign — reliability root-cause and the gate made reproducible (2026-12-03, fourth pass)
 
@@ -620,9 +621,7 @@ disposable profile and times `/health/identity` over HTTP, three trials each:
 
 Both are inside the release targets (cold < 7 s, warm < 3 s). In-process
 (TestClient) readiness is 0.38 s cold / 0.03 s warm, recorded in
-`build/artifacts/startup-measurement.json`. The packaged native app's
-warm-to-identity (~4.3 s) is the Swift UI launch plus the bundled-Python boot —
-a separate layer from the backend readiness measured here.
+`build/artifacts/startup-measurement.json`. 
 
 ### Limitation of the capability evidence (stated, not hidden)
 
@@ -631,3 +630,22 @@ outcomes now feed it, so selection learns within a long-running backend, but the
 evidence is not persisted across restarts. A future pass should persist it beside
 the profile so model choice improves over days, not just within one process
 lifetime.
+
+## Release candidate rebuilt from current HEAD
+
+The candidate `92270fe` had gone 30 commits stale (the manifest contract test
+`test_no_code_changed_between_the_manifest_and_head` correctly failed, naming the
+artifact stale). It was rebuilt from a clean tree:
+
+| Step | Result |
+|---|---|
+| `swift build -c release` + `assemble_app.sh release` | provenance **d91f116 (clean)**, codesign verify ok |
+| `build_dmg.sh --from-app macos/Vantage/Vantage.app` | `dist/Vantage-0.2.0.dmg`, 127 MB, signed |
+| `write_release_manifest.sh` | `source_revision=d91f116`, `working_tree=clean`, 9 contract tests pass |
+| `scripts/verify_packaged_app.sh` | **PASS**: answers as `d91f116`, `code.stale=false`, dashboard 200 |
+| vault record + `mirror_release_vault.sh` | `releases/v33/d91f116/49959d4e…`, mirrored and digest-verified |
+
+DMG sha256 `49959d4ee03de91578356cc9bfc219a2fac31292f1fa8422ba37a9e8ed673bff`.
+The full suite on this tree is **6835 passed, 83 skipped, 1 failed** — and that
+one failure was the stale-candidate guard above, which the rebuild resolves
+(`tests/test_release_manifest_contract.py` now 9 passed).
