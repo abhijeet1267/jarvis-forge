@@ -2887,6 +2887,10 @@ class JarvisCore:
                 # lets an artifact this action produced be recorded against the
                 # mission that asked for it.
                 mission_id=str(record.get("mission_id") or ""),
+                # The approval that opened this execution, so a tool that must
+                # re-check "was THIS call approved" can name it instead of trusting
+                # a static risk level.
+                confirmation_id=str(confirmation_id or ""),
             )
             agent = find_agent(self.agents, action.tool)
             if agent is None:

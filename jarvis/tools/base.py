@@ -44,6 +44,10 @@ class ToolContext:
     #: instance) instead of leaving the link to be guessed from a timestamp.
     #: Empty for a one-off command that never became a mission.
     mission_id: str = ""
+    #: The approval record this call is executing under, when it was approved.
+    #: A tool that must be sure *this* call was approved checks the engine's own
+    #: record (``confirmation_for_tool``) rather than trusting a static boolean.
+    confirmation_id: str = ""
     settings: Settings = field(default_factory=get_settings)
     apps: AppRegistry = field(default_factory=AppRegistry)
     devices: DeviceRegistry = field(default_factory=get_device_registry)

@@ -434,7 +434,12 @@ def test_the_sweep_is_measured_not_improvised(core):
     # the desktop/identity/web reads that carry no sentence route. The count
     # tracks the set; the categorization above is what proves each entry is a
     # deliberate gap rather than a hidden hole.
-    assert len(unreachable) == 50, sorted(unexplained)
+    #
+    # 49 (2026-12-04): `reschedule_unfinished` was registered twice in
+    # jarvis/tools/planner.py; the duplicate was removed, so the registry -- and
+    # this census -- is one smaller. Not a route: no capability left the ledger
+    # any other way.
+    assert len(unreachable) == 49, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

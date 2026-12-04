@@ -561,3 +561,70 @@ def test_the_audit_row_answers_a_status_question(monkeypatch):
     assert rows and rows[0]["correlation_id"] == result.correlation_id
     assert rows[0]["status"] == "succeeded"
     n8n_audit.clear()
+
+# ---------------------------------------------------------------------------
+# The handler's own approval check
+# ---------------------------------------------------------------------------
+def test_a_consequential_workflow_needs_an_approval_naming_it(monkeypatch):
+    """The handler used to pass the *static* risk level as `confirmed`.
+
+    Found by the tool audit (2026-12-04): ``_runner`` called
+    ``execute(..., confirmed=spec.risk.requires_confirmation)``, so a
+    consequential workflow ran with no approval of its own -- and with two
+    confirmations outstanding, one approval covered both. The handler must check
+    the engine for an approved record naming this tool.
+    """
+    import asyncio
+
+    from jarvis.tools import n8n_tools
+    from jarvis.tools.base import ToolContext
+
+    fake = FakeHTTP()
+    monkeypatch.setattr("jarvis.integrations.n8n_client.http_read", fake)
+
+    class _Engine:
+        def confirmation_for_tool(self, tool):
+            return None                       # this call was never approved
+
+    class _Core:
+        policy = _Engine()
+
+    class _Settings:
+        home = None
+
+    spec = mod.workflow("notify")             # requires_confirmation=True
+    assert spec.risk.requires_confirmation is True
+    handler = n8n_tools._runner(spec)
+    ctx = ToolContext(settings=_Settings(), core=_Core())
+
+    result = asyncio.run(handler(ctx, message="hi"))
+
+    assert result.ok is False
+    assert "approval" in result.error.lower()
+    assert fake.requests == [], "an unapproved external workflow reached n8n"
+
+def test_a_consequential_workflow_runs_with_an_approval_naming_it(monkeypatch):
+    import asyncio
+
+    from jarvis.tools import n8n_tools
+    from jarvis.tools.base import ToolContext
+
+    fake = FakeHTTP()
+    monkeypatch.setattr("jarvis.integrations.n8n_client.http_read", fake)
+    monkeypatch.setattr(n8n_tools, "client_from_settings",
+                        lambda settings: N8NClient(config()))
+
+    class _Engine:
+        def confirmation_for_tool(self, tool):
+            return {"state": "approved", "confirmation_id": "c-1", "tool": tool}
+
+    class _Core:
+        policy = _Engine()
+
+    spec = mod.workflow("notify")
+    handler = n8n_tools._runner(spec)
+    result = asyncio.run(handler(ToolContext(settings=object(), core=_Core()),
+                                 message="hi"))
+
+    assert result.ok is True
+    assert len(fake.requests) == 1, "the approved external workflow should have been sent"

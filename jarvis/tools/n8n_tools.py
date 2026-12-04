@@ -51,18 +51,49 @@ def _parameters(spec: n8n_mod.WorkflowSpec) -> Dict[str, str]:
             out[field.name] = "string"
     return out
 
+def _approval_for_this_call(ctx: ToolContext, tool: str) -> str:
+    """The id of an approval record that names this exact tool call, or "".
+
+    Inspected rather than trusted from a boolean: the approval has to be in the
+    engine's own store, be in state ``approved``, and name this tool. That is the
+    same record the orchestrator refuses to execute without, so checking it here
+    is a consistency check -- the two halves cannot disagree any more.
+    """
+    core = getattr(ctx, "core", None)
+    engine = getattr(core, "policy", None) if core is not None else None
+    finder = getattr(engine, "confirmation_for_tool", None)
+    if finder is None:
+        return ""
+    try:
+        record = finder(tool)
+    except Exception:  # noqa: BLE001 - a lookup failure must read as "no approval"
+        return ""
+    if not record or str(record.get("state") or "") != "approved":
+        return ""
+    return str(record.get("confirmation_id") or "")
+
 def _runner(spec: n8n_mod.WorkflowSpec):
     """A handler that runs one registered workflow through the adapter."""
 
     async def handler(ctx: ToolContext, **kwargs: Any) -> Any:
-        # A confirmation that already happened is the permission engine's; the
-        # adapter's own `confirmed` flag is about *leaving the machine*, and an
-        # approved tool call is exactly that. Everything a read workflow needs
-        # is validated inside `execute`.
+        # A consequential workflow needs a real approval, and they do not happen
+        # one after another: with two approvals outstanding (one for a read
+        # workflow, one for this external one) a static "this risk level needs a
+        # confirmation" flag would run the external workflow on the other
+        # approval. Found by the tool audit (2026-12-04).
+        if spec.risk.requires_confirmation and not _approval_for_this_call(
+                ctx, tool_name(spec.key)):
+            return fail(
+                tool_name(spec.key),
+                f"“{spec.title}” can affect things outside Vantage, so it needs "
+                "your approval. Nothing was sent.",
+                device=ctx.device_id,
+            )
+        # Everything a read workflow needs is validated inside `execute`.
         inputs = {k: v for k, v in kwargs.items() if v is not None}
         result = client_from_settings(ctx.settings).execute(
             spec.key, inputs,
-            confirmed=spec.risk.requires_confirmation)
+            confirmed=bool(spec.risk.requires_confirmation))
         return emit_execution(result, device=ctx.device_id)
 
     return handler

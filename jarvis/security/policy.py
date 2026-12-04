@@ -511,6 +511,20 @@ class PermissionEngine:
         )
         return self._row_to_confirmation(rows[0]) if rows else None
 
+    def confirmation_for_tool(self, tool: str) -> Optional[Dict[str, Any]]:
+        """The latest approval naming ``tool``, or None.
+
+        This is how a tool that runs *after* the orchestrator's approval check can
+        confirm an approval exists, instead of trusting a static "this risk level
+        needs a confirmation" boolean -- which over-approved when two confirmations
+        were outstanding at once (found by the tool audit, 2026-12-04).
+        """
+        rows = self.db.query(
+            "SELECT * FROM confirmations WHERE tool = ? AND state = 'approved' "
+            "ORDER BY created_at DESC LIMIT 1", (tool,)
+        )
+        return self._row_to_confirmation(rows[0]) if rows else None
+
     def retarget_confirmation(self, confirmation_id: str, tool: str,
                               params: Optional[Dict[str, Any]] = None) -> bool:
         """Re-point a pending confirmation at a different (non-executable) tool.
