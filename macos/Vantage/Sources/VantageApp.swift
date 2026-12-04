@@ -197,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // idempotent (`start` guards on its own flag), so a restored session that
         // calls this twice cannot double-register anything.
         AnywhereController.shared.start()
+        DesktopBotController.shared.start()
+        WakeWordService.shared.startIfPreviouslyEnabled()
         installMenuBarItem()
         installServicesProvider()
         installTerminationSignals()
@@ -255,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signal(number, SIG_IGN)          // stop the default "die now" behaviour
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
+                WakeWordService.shared.stop()
+                DesktopBotController.shared.stop()
                 BackendManager.shared.shutdown()
                 AnywhereController.shared.stop()
                 exit(0)
@@ -274,9 +278,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      accessibilityDescription: "Vantage")
         item.button?.image?.isTemplate = true
         let menu = NSMenu()
+        menu.addItem(withTitle: "Summon Floating Bot (Voice)",
+                     action: #selector(summonDesktopBotVoice), keyEquivalent: "")
+        menu.addItem(withTitle: "Show / Hide Desktop Floating Bot",
+                     action: #selector(toggleDesktopBot), keyEquivalent: "")
+        menu.addItem(withTitle: "Toggle \"Hey Vantage\" Wake Word",
+                     action: #selector(toggleWakeWord), keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Vantage Anywhere…  \u{2325}\u{2423}",
                      action: #selector(openAnywhere), keyEquivalent: "")
-        menu.addItem(withTitle: "Open Vantage", action: #selector(openMainWindow),
+        menu.addItem(withTitle: "Open Vantage Studio", action: #selector(openMainWindow),
                      keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Recent commands", action: nil, keyEquivalent: "")
@@ -305,6 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
     }
 
+    @objc private func summonDesktopBotVoice() { DesktopBotController.shared.summonByVoice() }
+    @objc private func toggleDesktopBot() { DesktopBotController.shared.toggleVisibility() }
+    @objc private func toggleWakeWord() { WakeWordService.shared.toggle() }
     @objc private func openAnywhere() { AnywhereController.shared.show() }
     @objc private func openMainWindow() { AnywhereController.shared.openMainWindow() }
 
@@ -363,6 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Release the Carbon hotkey and its handler before the process goes away,
         // so a relaunch cannot inherit a registration the old process still owns.
+        WakeWordService.shared.stop()
+        DesktopBotController.shared.stop()
         AnywhereController.shared.stop()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)

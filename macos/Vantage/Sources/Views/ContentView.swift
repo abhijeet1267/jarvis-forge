@@ -89,19 +89,11 @@ struct ContentView: View {
 
                 Rectangle().fill(V.divider).frame(height: 1)
 
-                ZStack(alignment: .bottomTrailing) {
+                ZStack {
                     AmbientAuroraBackground()
 
                     detailPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    FloatingBotCompanion(
-                        backend: backend,
-                        onNavigate: { destination in
-                            navigate(to: NavLocation(destination: destination))
-                        },
-                        onSearch: { AnywhereController.shared.show() }
-                    )
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -617,6 +609,8 @@ private struct VantageToolbar: View {
     let canGoForward: Bool
     @ObservedObject var backend: BackendManager
     @ObservedObject private var appearance = VantageAppearance.shared
+    @ObservedObject private var wake = WakeWordService.shared
+    @ObservedObject private var desktopBot = DesktopBotController.shared
     let onBack: () -> Void
     let onForward: () -> Void
     let onSearch: () -> Void
@@ -683,6 +677,47 @@ private struct VantageToolbar: View {
             .padding(.vertical, 3)
             .background(Capsule().fill(V.surfaceAlt))
             .overlay(Capsule().strokeBorder(V.border, lineWidth: 1))
+
+            // System-wide "Hey Vantage" wake-word toggle (Gemini / Siri style)
+            Button(action: { wake.toggle() }) {
+                HStack(spacing: 4) {
+                    Image(systemName: wake.isEnabled ? "ear.fill" : "ear")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(wake.isEnabled ? "Hey Vantage" : "Wake Off")
+                        .font(V.Font.caption.weight(.semibold))
+                }
+                .foregroundStyle(wake.isEnabled ? V.violet : V.textSecondary)
+                .padding(.horizontal, V.Space.s + 2)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .fill(wake.isEnabled ? V.violetSoft : V.surfaceAlt)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .strokeBorder(wake.isEnabled ? V.violet.opacity(0.4) : V.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle hands-free \"Hey Vantage\" voice summoning across your entire Mac")
+
+            // Desktop Floating Bot show/hide toggle
+            Button(action: { desktopBot.toggleVisibility() }) {
+                Image(systemName: desktopBot.isVisible ? "sparkles" : "sparkles.rectangle.stack")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(desktopBot.isVisible ? V.accent : V.textSecondary)
+                    .frame(width: 26, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                            .fill(desktopBot.isVisible ? V.accentSoft : V.surfaceAlt)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                            .strokeBorder(desktopBot.isVisible ? V.accent.opacity(0.35) : V.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(desktopBot.isVisible ? "Hide Desktop Floating Bot" : "Show Desktop Floating Bot on whole Mac screen")
 
             Button(action: { onFocus(.voiceOperator) }) {
                 HStack(spacing: 4) {
