@@ -84,11 +84,20 @@ struct AnywherePaletteView: View {
             destructive: false
         ) {
             if let draft = showDraft {
-                _ = flows.save(draft)
-                status = .done("Saved “\(draft.name)” with \(draft.steps.count) steps. "
-                               + "Run it from Flows, or say “run my \(draft.name) flow”.", true)
+                // A save that failed on disk must not be announced as saved: the
+                // person would leave believing the flow exists. (Found by the
+                // native UI audit, 2026-12-04 -- the Result was discarded.)
+                switch flows.save(draft) {
+                case .success:
+                    status = .done("Saved “\(draft.name)” with \(draft.steps.count) steps. "
+                                   + "Run it from Flows, or say “run my \(draft.name) flow”.", true)
+                    text = ""
+                case .failure(let error):
+                    status = .refused("Could not save “\(draft.name)”: "
+                                      + error.localizedDescription
+                                      + ". The flow was not created.")
+                }
                 showDraft = nil
-                text = ""
             }
         }
     }

@@ -422,20 +422,6 @@ SPECS = [
     ),
     (
         ToolSpec(
-            name="reschedule_unfinished",
-            description="Move timed, unfinished tasks into real free slots.",
-            agent="planner",
-            risk=RiskLevel.LOW,
-            requires_confirmation=False,
-            reversible=True,
-            allowed_devices=["laptop_main"],
-            parameters={"days": "int"},
-            tags=["planner"],
-        ),
-        reschedule_unfinished,
-    ),
-    (
-        ToolSpec(
             name="schedule_coding",
             description="Book a coding block into a real free slot as a planner task.",
             agent="planner",

@@ -268,8 +268,17 @@ struct BrowserView: View {
         await refreshPageInfo(announce: false)
     }
 
+    /// What one command produced. The UI must not claim an outcome the backend
+    /// did not report: a held or refused close used to clear the page anyway and
+    /// overwrite the warning with "the session is closed" (found by the native UI
+    /// audit, 2026-12-04).
+    private enum SendOutcome { case succeeded, held, refused, failed }
+
     private func close() async {
-        await send("close the browser page")
+        let outcome = await send("close the browser page")
+        // Only a command the backend accepted proves the session ended. A held or
+        // refused close keeps the page and keeps the warning `send` already showed.
+        guard outcome == .succeeded else { return }
         pageTitle = ""
         pageURL = ""
         pageText = ""
@@ -278,7 +287,7 @@ struct BrowserView: View {
 
     /// Send one sentence through the ordinary command path and show what the
     /// server said. Approval is surfaced, never decided here.
-    private func send(_ text: String) async {
+    private func send(_ text: String) async -> SendOutcome {
         isWorking = true
         awaitingApproval = false
         defer { isWorking = false }
@@ -296,20 +305,22 @@ struct BrowserView: View {
                     kind: .warning,
                     message: "That action is held for your approval, so the page "
                            + "has not changed yet.")
-                return
+                return .held
             }
             if let blocked = reply.blocked_reason, !blocked.isEmpty {
                 notice = NoticeState(kind: .warning,
                                      message: "Vantage refused that: \(blocked)")
-                return
+                return .refused
             }
             let said = (reply.reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !said.isEmpty {
                 notice = NoticeState(kind: .info, message: said)
             }
+            return .succeeded
         } catch {
             notice = NoticeState(kind: .warning,
                                  message: "That request failed: \(error.localizedDescription)")
+            return .failed
         }
     }
 

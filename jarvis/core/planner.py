@@ -2159,6 +2159,12 @@ class RulePlanner:
         return Intent("compress", tool="compress_path", params={"path": path})
 
     def _delete(self, text: str, raw: str) -> Optional[Intent]:
+        # "restore X from trash" / "undelete X" is the opposite of a delete: the
+        # word "trash" appears, but the request is to bring something back. Defer
+        # so the restore rule handles it (measured 2026-12-04: the probe routed
+        # "restore from trash /tmp/x" to delete_file).
+        if re.search(r"\b(restore|undelete|untrash)\b", text):
+            return None
         captured = self._match(r"\b(?:delete|remove|trash|get rid of)\b\s+(.+)", raw)
         if captured is None:
             return None
@@ -5109,6 +5115,12 @@ class RulePlanner:
 
     def _home(self, text: str, raw: str) -> Optional[Intent]:
         # --- routines ------------------------------------------------------
+        # "run home routine goodnight" names the specific tool; the routines the
+        # matcher below knows ("study mode", "leaving home", …) stay as they were.
+        named = self._match(r"\b(?:run|start|do)\s+(?:the\s+|my\s+)?home\s+routine\s+([a-z0-9_-]+)", text)
+        if named:
+            return Intent("home_routine", tool="run_home_routine",
+                          params={"routine": self._arg(named)})
         routine = self._match_home_routine(text)
         if routine:
             return Intent("home_routine", tool="run_home_routine", params={"routine": routine})
@@ -5449,6 +5461,12 @@ class RulePlanner:
         # "what trains run from mumbai to pune" became a request to execute a program
         # called `from`, and "how do I run a marathon" one called `a`. The allowlist gate
         # is what kept that harmless; a question should never reach an executor at all.
+        # "run home routine goodnight" is a home-system request, not a program
+        # called `home` (measured 2026-12-04: it became
+        # run_allowlisted_command(command="home")). The allowlist refused it, so
+        # nothing ran -- but the intended tool was never reached.
+        if re.search(r"\b(home|house)\s+routine\b", text):
+            return None
         match = re.match(
             r"^\s*(?:please\s+|can you\s+|could you\s+|now\s+)?run\b\s+([A-Za-z0-9_.-]+)\s*(.*)$",
             text, re.I)

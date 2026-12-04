@@ -702,3 +702,35 @@ def test_a_directory_listing_never_targets_the_process_cwd(planner, monkeypatch)
     path = plan.actions[0].params["path"]
     assert path, "list_directory was handed an empty path"
     assert path.startswith("/"), f"expected an absolute path, got {path!r}"
+
+def test_restore_from_trash_is_not_routed_to_delete(planner: RulePlanner) -> None:
+    """The delete rule matched the word "trash" inside "restore from trash".
+
+    Found by the tool audit (2026-12-04): the probe routed "restore from trash
+    /tmp/x" to ``delete_file`` -- the exact opposite of the request. The card the
+    user confirms would have said "delete".
+    """
+    plan = planner.parse("restore from trash /tmp/JarvisDemo/AMR_Report.pdf")
+    assert "delete" not in str(plan.intent), plan.intent
+    assert not any("delete" in a.tool for a in plan.actions), \
+        [(a.tool, a.params) for a in plan.actions]
+
+def test_a_plain_delete_is_still_a_delete(planner: RulePlanner) -> None:
+    plan = planner.parse("delete /tmp/JarvisDemo/AMR_Report.pdf")
+    assert "delete" in str(plan.intent)
+
+def test_run_home_routine_reaches_the_home_tool(planner: RulePlanner) -> None:
+    """"run home routine goodnight" must not become a program called `home`.
+
+    Found by the tool audit (2026-12-04): the anchored ``^run <word>`` rule ran
+    first, so the request became ``run_allowlisted_command(command="home")``.
+    The allowlist failed it closed, so nothing unsafe ran -- but the home tool it
+    named was never reached.
+    """
+    plan = planner.parse("run home routine goodnight")
+    assert first_tool(plan) == "run_home_routine"
+    assert plan.actions[0].params["routine"] == "goodnight"
+
+def test_an_ordinary_run_command_is_not_stolen_by_the_home_rule(planner: RulePlanner) -> None:
+    plan = planner.parse("run foo")
+    assert first_tool(plan) == "run_allowlisted_command"
