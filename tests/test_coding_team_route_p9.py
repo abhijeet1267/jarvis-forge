@@ -245,3 +245,41 @@ def test_non_integer_and_non_object_bodies_are_422_not_500(tmp_path, confirm_gat
         detail = str(caught.value)
         assert "422" in detail or "422" in detail.lower() or "Unprocessable" in detail, \
             f"{bad!r} produced {detail}"
+
+def test_a_resume_cannot_retarget_the_plan_at_a_different_project(
+        tmp_path, stub_planner, confirm_gate, monkeypatch):
+    """An approval authorises a plan for ONE project, not any directory.
+
+    Found by the orchestration audit (2026-12-04): the plan stored against the
+    confirmation did not name its directory, and the resume branch ran the plan
+    against whatever ``path`` the request carried -- so a plan derived for repo A
+    could run and auto-merge into repo B. The approval is bound to its project.
+    """
+    import asyncio
+    import jarvis.coding.agent_team as team_mod
+
+    plan_repo = tmp_path / "repo-a"
+    other_repo = tmp_path / "repo-b"
+    plan_repo.mkdir()
+    other_repo.mkdir()
+
+    ran_against = {}
+
+    async def fake_run(self, project, tasks, **kwargs):
+        ran_against["path"] = str(project)
+        return {"ok": True, "tasks": [], "peak_concurrent": 1}
+
+    monkeypatch.setattr(team_mod.AgentTeam, "run", fake_run)
+
+    # Plan the goal for repo A, recording the plan against the confirmation.
+    asyncio.run(_api_module().coding_team(
+        {"goal": "g", "path": str(plan_repo), "tasks": 3}, _=None))
+    # Resume while naming repo B -- the approved plan is for A.
+    with pytest.raises(Exception) as caught:
+        asyncio.run(_api_module().coding_team(
+            {"goal": "g", "path": str(other_repo),
+             "confirmation_id": "confirm-team-1"}, _=None))
+    assert "409" in str(caught.value), \
+        f"a plan for {plan_repo} ran against {other_repo}: {caught.value}"
+    assert "path" not in ran_against, "the team ran against a project it was not approved for"
+

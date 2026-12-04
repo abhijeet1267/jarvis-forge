@@ -3333,6 +3333,19 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                 status_code=410,
                 detail="That approval is no longer attached to a plan. Run the goal again.",
             )
+        # The approval authorises a plan for ONE project. The plan was derived
+        # against `approved_plan["path"]`; running it (and auto-merging it) against
+        # a different directory the resume request names would be a different
+        # operation than the person approved (measured 2026-12-04: a plan for repo
+        # A ran and integrated into repo B). Bind it: refuse a path change.
+        approved_path = approved_plan.get("path")
+        if approved_path is not None and str(approved_path) != str(path):
+            raise HTTPException(
+                status_code=409,
+                detail=("That plan was approved for a different project "
+                        f"({approved_path}); it will not run against {path}. "
+                        "Run the goal again for this project."),
+            )
         report = await AgentTeam().run(
             path,
             approved_plan["tasks"],
@@ -3407,8 +3420,11 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
             # Remember the plan the backend just derived, keyed by the approval
             # it belongs to, so an approval resumes THIS plan rather than
             # re-planning (which could differ, and would run unapproved work).
+            # `path` is part of the plan: the approval authorises work in THIS
+            # project, and the resume branch refuses to run it elsewhere.
             _TEAM_PLANS[confirmation_id] = {
                 "goal": goal, "tasks": plan["tasks"], "order": plan["order"],
+                "path": str(path),
             }
             while len(_TEAM_PLANS) > 32:
                 _TEAM_PLANS.pop(next(iter(_TEAM_PLANS)))
