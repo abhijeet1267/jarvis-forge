@@ -282,7 +282,7 @@
   </head>
   <body>
     <h1>Vantage on this laptop</h1>
-    <div class="sub" id="status">checking…</div>
+    <div class="sub" id="status" role="status" aria-live="polite">checking…</div>
 
     <div class="card">
       <div class="row">
@@ -295,7 +295,7 @@
       <div class="row">
         <button id="signout" class="ghost">Sign out on this phone</button>
       </div>
-      <div id="pairline" class="sub" style="margin: 10px 0 0"></div>
+      <div id="pairline" class="sub" role="status" aria-live="polite" style="margin: 10px 0 0"></div>
     </div>
 
     <div class="card">
@@ -305,7 +305,7 @@
         <span class="sub" style="margin: 0">loading tools…</span>
       </div>
       <div class="row">
-        <input id="cmd" placeholder="what is my battery?" autocomplete="off" />
+        <input id="cmd" aria-label="Command for Vantage" placeholder="what is my battery?" autocomplete="off" />
         <button id="send">Send</button>
       </div>
       <div class="row">
@@ -315,7 +315,7 @@
         <button id="stop" class="stop" aria-label="Emergency stop">
           Emergency stop
         </button>
-        <div class="sub micline" id="stopline">
+        <div class="sub micline" id="stopline" role="status" aria-live="polite">
           stops what is running now; asks nothing first
         </div>
       </div>
@@ -328,7 +328,7 @@
         >
           Mic
         </button>
-        <div class="sub micline" id="micline">
+        <div class="sub micline" id="micline" role="status" aria-live="polite">
           checking the laptop&rsquo;s microphone…
         </div>
       </div>
@@ -582,6 +582,12 @@
         }
         await refresh();
       }
+
+      const SLOT_ASK = {
+        site: "Which site? (opens in the browser)",
+        name: "What should I look for?",
+        subject: "Explain what? (one topic, up to 8 words)",
+      };
 
       // A tap asks for the word the button cannot know, then types the whole sentence and
       // sends it. An empty answer sends nothing: a literal "{site}" is not a site.
@@ -1032,27 +1038,6 @@
       });
       pollTimer = setInterval(refresh, 4000);
 
-      // The install path: a worker plus the manifest above is what makes the browser offer
-      // "Add to Home Screen". It caches the shell only, so a command never reads back a
-      // stored answer.
-      (function fillModelLine() {
-        const el = document.getElementById("modelline");
-        if (!el) return; // an older cached shell has no such element
-        let model = null;
-        try {
-          const node = document.getElementById("jarvis-model");
-          model = node ? JSON.parse(node.textContent || "{}") : null;
-        } catch (err) {
-          model = null; // unparseable data is reported, never guessed over
-        }
-        el.textContent = model
-          ? modelLine(model)
-          : "answers: unknown (this laptop sent no model state)";
-      })();
-
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.register("/sw.js").catch(() => {});
-      }
     </script>
   </body>
 </html>

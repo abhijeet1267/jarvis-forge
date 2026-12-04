@@ -53,6 +53,57 @@
         margin: 0;
         padding: 0;
       }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 4px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+        top: 8px;
+        background: var(--accent);
+        color: #fff;
+        padding: 6px 12px;
+        border-radius: var(--radius-sm);
+        font-weight: 600;
+        font-size: 12px;
+        text-decoration: none;
+        z-index: 10000;
+      }
+      .skip-link:focus {
+        left: 12px;
+      }
+      .tb-nav {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .tb-nav a {
+        color: var(--ink2);
+        text-decoration: none;
+        font-size: 12px;
+        padding: 4px 8px;
+        border-radius: var(--radius-sm);
+        white-space: nowrap;
+      }
+      .tb-nav a:hover {
+        background: var(--surface3);
+        color: var(--ink);
+      }
+      .tb-nav a[aria-current="page"] {
+        color: var(--accent);
+        font-weight: 600;
+        background: var(--surface2);
+      }
 
       body {
         background: var(--bg);
@@ -680,20 +731,31 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#chat-area">Skip to main content</a>
     <!-- Toast -->
-    <div id="toast"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
 
     <!-- Top Bar -->
-    <div id="topbar">
+    <header id="topbar">
       <div class="brand">
         <div class="brand-dot" id="health-dot" title="Connection health"></div>
         Mission Control
       </div>
       <div class="tb-sep"></div>
-      <select id="provider-select" title="AI Provider">
+      <nav class="tb-nav" aria-label="Primary">
+        <a href="/dashboard">Dashboard</a>
+        <a href="/planner">Planner</a>
+        <a href="/operator">Operator</a>
+        <a href="/work">Work</a>
+        <a href="/ai/chat">AI Chat</a>
+        <a href="/mission-control" aria-current="page">Mission Control</a>
+        <a href="/ai-connections">AI Providers</a>
+      </nav>
+      <div class="tb-sep"></div>
+      <select id="provider-select" title="AI Provider" aria-label="AI Provider">
         <option value="">Loading…</option>
       </select>
-      <select id="model-select" title="Model">
+      <select id="model-select" title="Model" aria-label="Model">
         <option value="">Auto</option>
       </select>
       <div class="tb-sep"></div>
@@ -702,12 +764,14 @@
         class="key-input"
         id="quick-key-input"
         placeholder="Paste API key…"
+        aria-label="Quick API key"
         style="width: 180px; height: 30px; font-size: 11px; display: none"
       />
       <button
         class="key-btn save"
         id="quick-key-save"
         title="Save key"
+        aria-label="Save key"
         style="display: none"
       >
         &#x2191;
@@ -717,7 +781,7 @@
         Console
       </button>
       <button class="tb-btn primary" id="new-chat-btn">+ New Chat</button>
-    </div>
+    </header>
 
     <!-- Main Layout -->
     <div id="main">
@@ -759,18 +823,19 @@
       </div>
 
       <!-- Chat Area -->
-      <div id="chat-area">
-        <div id="messages"></div>
+      <main id="chat-area">
+        <div id="messages" role="log" aria-live="polite" aria-label="Conversation messages"></div>
         <div id="input-area">
           <textarea
             id="msg-input"
             rows="1"
+            aria-label="Message for Mission Control"
             placeholder="Type a message… (Enter to send, Shift+Enter for new line)"
             disabled
           ></textarea>
-          <button id="send-btn" disabled title="Send message">&#x2191;</button>
+          <button id="send-btn" disabled title="Send message" aria-label="Send message">&#x2191;</button>
         </div>
-      </div>
+      </main>
 
       <!-- Console Panel -->
       <div id="console">
@@ -1297,31 +1362,42 @@
       // =========================================================================
       // Quick Actions
       // =========================================================================
+      const QA_COMMANDS = {
+        screenshot: "take a screenshot",
+        lock: "lock the screen",
+        "volume-up": "increase volume",
+        "volume-down": "decrease volume",
+        battery: "what is my battery",
+        sysinfo: "system status",
+      };
+
       $$(".qa-btn").forEach((b) => {
         b.onclick = async () => {
           const action = b.dataset.action;
-          clog(`[action] Running: ${action}`, "in");
+          const text = QA_COMMANDS[action] || action;
+          b.disabled = true;
+          clog(`[action] Running: ${text}`, "in");
           try {
             const r = await fetch("/command", {
               method: "POST",
               headers: authHeaders(),
-              body: JSON.stringify({ command: action }),
+              body: JSON.stringify({ text, source: "dashboard" }),
             });
-            if (!r.ok) throw new Error(`${r.status}`);
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
             const data = await r.json();
-            if (data.ok) {
-              clog(
-                `[action] ${action}: ${JSON.stringify(data.result || data)}`,
-                "out",
-              );
+            const reply = data.reply || "Done.";
+            if (data.needs_confirmation) {
+              clog(`[action] ${action}: needs approval — ${reply}`, "info");
+              toast("Needs approval — check Approvals on Dashboard", "");
             } else {
-              clog(
-                `[action] ${action} failed: ${data.error || "Unknown"}`,
-                "err",
-              );
+              clog(`[action] ${action}: ${reply}`, "out");
+              toast(reply.slice(0, 90), "ok");
             }
           } catch (e) {
             clog(`[action] ${action} error: ${e.message}`, "err");
+            toast(`Action failed: ${e.message}`, "err");
+          } finally {
+            b.disabled = false;
           }
         };
       });

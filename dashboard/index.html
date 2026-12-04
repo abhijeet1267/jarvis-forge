@@ -120,6 +120,27 @@
         outline-offset: 3px;
         border-radius: 4px;
       }
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+        top: 8px;
+        background: var(--accent);
+        color: var(--on-accent);
+        padding: 8px 14px;
+        border-radius: var(--radius-sm);
+        font-weight: 600;
+        font-size: 13px;
+        text-decoration: none;
+        z-index: 100;
+      }
+      .skip-link:focus {
+        left: 12px;
+      }
+      header nav a[aria-current="page"] {
+        background: var(--pill-bg);
+        color: var(--accent);
+        font-weight: 600;
+      }
       @media (prefers-reduced-motion: reduce) {
         *,
         *::before,
@@ -1025,10 +1046,13 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <header>
       <h1>Vantage</h1>
       <div
         id="stale-code"
+        role="status"
+        aria-live="polite"
         hidden
         style="
           margin: 8px 0;
@@ -1039,37 +1063,14 @@
           font-size: 12px;
         "
       ></div>
-      <nav style="display: flex; gap: 8px; align-items: center">
-        <a
-          href="/planner"
-          style="color: var(--accent); text-decoration: none; font-size: 12px"
-        >
-          Planner
-        </a>
-        <a
-          href="/operator"
-          style="color: var(--accent); text-decoration: none; font-size: 12px"
-        >
-          Operator
-        </a>
-        <a
-          href="/work"
-          style="color: var(--accent); text-decoration: none; font-size: 12px"
-        >
-          Work
-        </a>
-        <a
-          href="/ai/chat"
-          style="color: var(--accent); text-decoration: none; font-size: 12px"
-        >
-          AI Chat
-        </a>
-        <a
-          href="/ai-connections"
-          style="color: var(--accent); text-decoration: none; font-size: 12px"
-        >
-          Settings
-        </a>
+      <nav aria-label="Primary">
+        <a href="/dashboard" aria-current="page">Dashboard</a>
+        <a href="/planner">Planner</a>
+        <a href="/operator">Operator</a>
+        <a href="/work">Work</a>
+        <a href="/ai/chat">AI Chat</a>
+        <a href="/mission-control">Mission Control</a>
+        <a href="/ai-connections">AI Providers</a>
       </nav>
       <span class="pill" id="version">core</span>
       <span class="pill" id="llm">model: rules</span>
@@ -1077,7 +1078,7 @@
       <span class="muted" id="clock"></span>
     </header>
 
-    <div class="wrap">
+    <main class="wrap" id="main-content">
       <div class="cmdbar">
         <input
           id="cmd"
@@ -1214,6 +1215,7 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           <div id="providersList">
             <span class="muted loading">loading…</span>
           </div>
+          <p class="note muted" id="providerNote" role="status" aria-live="polite"></p>
         </div>
 
         <div class="card" style="grid-column: 1 / -1">
@@ -1230,7 +1232,7 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           <div id="tools"><span class="muted loading">loading…</span></div>
         </div>
       </div>
-    </div>
+    </main>
 
     <script>
       const API = "";
@@ -2780,15 +2782,28 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
         document.getElementById("addKeyBtn").style.display = "";
       }
 
+      function setProviderNote(text, tone) {
+        const el = document.getElementById("providerNote");
+        if (!el) return;
+        el.textContent = text || "";
+        el.className = "note " + (tone || "muted");
+      }
+
       async function storeKey() {
         const sel = document.getElementById("providerSelect");
         const inp = document.getElementById("keyInput");
+        const btn = document.getElementById("submitKeyBtn");
         const providerId = sel.value;
         const apiKey = inp.value.trim();
-        if (!providerId || !apiKey) return;
+        if (!providerId || !apiKey) {
+          setProviderNote("Select a provider and paste an API key first.", "warn");
+          return;
+        }
+        btn.disabled = true;
+        setProviderNote("Storing key for " + providerId + "…", "muted");
         try {
           const resp = await fetch(
-            API + "/ai/providers/" + providerId + "/store",
+            API + "/ai/providers/" + encodeURIComponent(providerId) + "/store",
             {
               method: "POST",
               headers: authHeaders({ "Content-Type": "application/json" }),
@@ -2797,22 +2812,26 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           );
           if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            alert("Store failed: " + (err.detail || resp.status));
+            setProviderNote("Store failed: " + (err.detail || resp.status), "bad");
             return;
           }
           inp.value = "";
           hideAddKeyForm();
+          setProviderNote("Stored key for " + providerId + ".", "ok");
           loadProviders();
         } catch (e) {
-          alert("Store failed: " + e.message);
+          setProviderNote("Store failed: " + e.message, "bad");
+        } finally {
+          btn.disabled = false;
         }
       }
 
       async function removeKey(providerId) {
         if (!confirm("Remove stored key for " + providerId + "?")) return;
+        setProviderNote("Removing key for " + providerId + "…", "muted");
         try {
           const resp = await fetch(
-            API + "/ai/providers/" + providerId + "/credentials",
+            API + "/ai/providers/" + encodeURIComponent(providerId) + "/credentials",
             {
               method: "DELETE",
               headers: authHeaders(),
@@ -2820,19 +2839,21 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           );
           if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            alert("Remove failed: " + (err.detail || resp.status));
+            setProviderNote("Remove failed: " + (err.detail || resp.status), "bad");
             return;
           }
+          setProviderNote("Removed stored key for " + providerId + ".", "ok");
           loadProviders();
         } catch (e) {
-          alert("Remove failed: " + e.message);
+          setProviderNote("Remove failed: " + e.message, "bad");
         }
       }
 
       async function testKey(providerId) {
+        setProviderNote("Testing " + providerId + "…", "muted");
         try {
           const resp = await fetch(
-            API + "/ai/providers/" + providerId + "/test",
+            API + "/ai/providers/" + encodeURIComponent(providerId) + "/test",
             {
               method: "POST",
               headers: authHeaders(),
@@ -2840,17 +2861,18 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           );
           const data = await resp.json().catch(() => ({}));
           if (resp.ok && data.success) {
-            alert(providerId + " test: OK — " + (data.message || "verified"));
+            setProviderNote(providerId + " verified: " + (data.message || "connection OK"), "ok");
           } else {
-            alert(
+            setProviderNote(
               providerId +
-                " test: FAILED — " +
+                " test failed: " +
                 (data.detail || data.message || resp.status),
+              "bad",
             );
           }
           loadProviders();
         } catch (e) {
-          alert("Test failed: " + e.message);
+          setProviderNote("Test failed: " + e.message, "bad");
         }
       }
 

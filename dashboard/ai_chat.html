@@ -38,6 +38,71 @@
       * {
         box-sizing: border-box;
       }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 4px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+        top: 8px;
+        background: var(--accent);
+        color: var(--on-accent);
+        padding: 8px 14px;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 13px;
+        text-decoration: none;
+        z-index: 100;
+      }
+      .skip-link:focus {
+        left: 12px;
+      }
+      header nav {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      header nav a {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 12.5px;
+        padding: 4px 9px;
+        border-radius: 6px;
+      }
+      header nav a:hover {
+        color: var(--ink);
+        background: var(--bg);
+      }
+      header nav a[aria-current="page"] {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .health-banner {
+        margin-bottom: 12px;
+        padding: 10px 14px;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        background: var(--panel);
+        font-size: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .health-banner[hidden] {
+        display: none;
+      }
       body {
         margin: 0;
         background: var(--bg);
@@ -489,12 +554,22 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <header>
       <div class="header-left">
         <h1>VANTAGE AI</h1>
+        <nav aria-label="Primary">
+          <a href="/dashboard">Dashboard</a>
+          <a href="/planner">Planner</a>
+          <a href="/operator">Operator</a>
+          <a href="/work">Work</a>
+          <a href="/ai/chat" aria-current="page">AI Chat</a>
+          <a href="/mission-control">Mission Control</a>
+          <a href="/ai-connections">AI Providers</a>
+        </nav>
       </div>
       <div style="display: flex; gap: 12px; align-items: center">
-        <span id="provider-status"></span>
+        <span id="provider-status" role="status" aria-live="polite"></span>
         <button
           id="history-btn"
           class="control-button"
@@ -519,11 +594,11 @@
       </ul>
     </div>
 
-    <main>
+    <main id="main-content">
       <div class="control-bar">
         <div class="select-wrapper">
           Provider:
-          <select id="provider-select">
+          <select id="provider-select" aria-label="Select AI provider">
             <option value="auto" selected>Auto (default)</option>
           </select>
         </div>
@@ -543,8 +618,13 @@
         </button>
       </div>
 
+      <div id="health-banner" class="health-banner" role="status" aria-live="polite" hidden>
+        <span id="health-banner-text"></span>
+        <button type="button" id="health-banner-close" class="control-button" aria-label="Dismiss connection health">Dismiss</button>
+      </div>
+
       <div class="conversation-container">
-        <div class="messages-area" id="messages-area">
+        <div class="messages-area" id="messages-area" role="log" aria-live="polite" aria-label="Chat messages">
           <div class="empty-state">
             Welcome to Vantage AI. Select a provider below or use Auto mode.<br />
             Connect providers in Settings → AI Connections first.
@@ -556,6 +636,7 @@
         <textarea
           class="composer-input"
           id="message-input"
+          aria-label="Message for Vantage AI"
           placeholder="Type your message..."
         ></textarea>
         <button class="send-button" id="send-button" disabled>Send</button>
@@ -581,7 +662,7 @@
         >
           Attach
         </button>
-        <div id="attachment-status" class="attachment-status"></div>
+        <div id="attachment-status" class="attachment-status" role="status" aria-live="polite"></div>
       </div>
 
       <div id="tool-request-area"></div>
@@ -1269,11 +1350,12 @@
         if (indicator) indicator.remove();
       }
 
-      // Enable/disable send button based on input
+      // Enable/disable send button based on input or staged attachments
       function toggleSendButton() {
         const input = document.getElementById("message-input");
         const sendBtn = document.getElementById("send-button");
-        sendBtn.disabled = input.value.trim().length === 0;
+        sendBtn.disabled =
+          input.value.trim().length === 0 && state.pendingFiles.length === 0;
       }
 
       // Handle send
@@ -1356,16 +1438,41 @@
         .getElementById("history-btn")
         .addEventListener("click", () => toggleHistory());
 
-      // Health check button
+      // Health check button (inline, non-blocking status banner)
+      document
+        .getElementById("health-banner-close")
+        .addEventListener("click", () => {
+          document.getElementById("health-banner").hidden = true;
+        });
       document
         .getElementById("health-btn")
         .addEventListener("click", async () => {
-          const response = await fetch("/ai/connection-health", authHeaders());
-          if (!response.ok) return;
-
-          const health = await response.json();
-          console.log("Connection Health:", health);
-          alert(JSON.stringify(health, null, 2));
+          const banner = document.getElementById("health-banner");
+          const text = document.getElementById("health-banner-text");
+          banner.hidden = false;
+          text.textContent = "Checking provider health…";
+          try {
+            const response = await fetch("/ai/connection-health", authHeaders());
+            if (!response.ok) {
+              text.textContent = `Could not read connection health (HTTP ${response.status}).`;
+              return;
+            }
+            const health = await response.json();
+            const providers = health.providers || {};
+            const entries = Object.entries(providers).map(([id, info]) => {
+              const stateWord = info.verified
+                ? "verified"
+                : info.configured
+                  ? "configured"
+                  : "not connected";
+              return `${id}: ${stateWord}`;
+            });
+            text.textContent = entries.length
+              ? "Connection health — " + entries.join(" · ")
+              : "No providers reported.";
+          } catch (err) {
+            text.textContent = "Connection health check failed: " + err.message;
+          }
         });
 
       // Initialize.
@@ -1416,6 +1523,7 @@
           state.pendingFiles = state.pendingFiles.concat(chosen);
           event.target.value = "";
           renderPendingFiles();
+          toggleSendButton();
         });
     </script>
   </body>
