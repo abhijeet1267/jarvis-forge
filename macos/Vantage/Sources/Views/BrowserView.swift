@@ -274,6 +274,18 @@ struct BrowserView: View {
     /// audit, 2026-12-04).
     private enum SendOutcome { case succeeded, held, refused, failed }
 
+    /// True only when this action did not report a failure.
+    ///
+    /// ``actions`` decodes as opaque ``AnyCodable``; the backend's
+    /// ``ActionResult`` carries ``ok``. An action with no readable ``ok`` is
+    /// treated as succeeded -- the caller only uses this to refuse a false
+    /// "that worked", so an older payload must not be called a failure.
+    private static func actionSucceeded(_ action: AnyCodable) -> Bool {
+        guard let fields = action.value as? [String: Any],
+              let raw = fields["ok"] as? Bool else { return true }
+        return raw
+    }
+
     private func close() async {
         let outcome = await send("close the browser page")
         // Only a command the backend accepted proves the session ended. A held or
@@ -315,6 +327,15 @@ struct BrowserView: View {
             let said = (reply.reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !said.isEmpty {
                 notice = NoticeState(kind: .info, message: said)
+            }
+            // A tool that answered ok:false is not a refusal and carries no
+            // blocked_reason -- it surfaces only as a failed action and its own
+            // prose. Treating that as success made a failed close claim the
+            // session had ended (independent review, 2026-12-04).
+            if (reply.actions ?? []).contains(where: {
+                Self.actionSucceeded($0)
+            }) == false && !(reply.actions ?? []).isEmpty {
+                return .failed
             }
             return .succeeded
         } catch {

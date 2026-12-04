@@ -628,3 +628,33 @@ def test_a_consequential_workflow_runs_with_an_approval_naming_it(monkeypatch):
 
     assert result.ok is True
     assert len(fake.requests) == 1, "the approved external workflow should have been sent"
+
+def test_the_run_route_refuses_a_body_flag_with_no_approval_record(monkeypatch):
+    """`POST /n8n/workflows/{key}/run` must need an engine approval, not a flag.
+
+    Found by the independent review (2026-12-04): the route took ``confirmed``
+    straight from the request body and called the adapter, so any same-origin
+    caller could run a consequential workflow with no approval record at all.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import jarvis.api.app as _pkg_attr  # noqa: F401  (imports the module)
+    import sys as _sys
+    app_mod = _sys.modules["jarvis.api.app"]
+
+    class _Engine:
+        def confirmation_for_tool(self, tool):
+            return None
+
+    class _Core:
+        policy = _Engine()
+
+    monkeypatch.setattr(app_mod, "get_core", lambda: _Core())
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(app_mod.n8n_run_workflow(
+            "notify", {"inputs": {"message": "hi"}, "confirmed": True}, _=None))
+    assert caught.value.status_code == 409
+    assert "approval" in str(caught.value.detail).lower()

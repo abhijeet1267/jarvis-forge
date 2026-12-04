@@ -9836,6 +9836,21 @@ async def n8n_run_workflow(key: str, body: dict = Body(None),
             status_code=409,
             detail=(f"“{spec.title}” can affect things outside Vantage. Send "
                     "confirmed: true once you have approved exactly what it will do."))
+    if spec.risk.requires_confirmation:
+        # `confirmed: true` in the body is a claim by the caller, and any
+        # same-origin caller can make it -- the body check above alone let a
+        # consequential workflow leave the machine with no approval record at all
+        # (independent review, 2026-12-04). The approval must exist in the
+        # permission engine and name this workflow, exactly as the tool handler
+        # requires (`n8n_tools._approval_for_this_call`).
+        from ..tools.n8n_tools import tool_name
+
+        record = get_core().policy.confirmation_for_tool(tool_name(spec.key))
+        if not record or str(record.get("state") or "") != "approved":
+            raise HTTPException(
+                status_code=409,
+                detail=(f"“{spec.title}” needs an approval in Vantage that names it; "
+                        "a confirmed flag alone is not an approval. Nothing was sent."))
     inputs = body.get("inputs") or {}
     if not isinstance(inputs, dict):
         raise HTTPException(status_code=422, detail="inputs must be an object.")
