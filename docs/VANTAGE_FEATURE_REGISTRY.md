@@ -86,6 +86,9 @@ report. Missions re-evaluate policy per step (`missions_routes.py:1074`).
 
 ### Fixed after this registry was first written
 
+- The companion gateway approved a prefix path and forwarded a different one:
+  `/missions/../openapi.json` passed the allowlist and arrived as
+  `/openapi.json` with the master token (`e4ba733`). Encoded forms too.
 - `ProvidersView.swift` was unreferenced dead UI — removed (`9bbfa3a`).
 - A cancelled/timed-out Developer Team run leaked its worktree and branch —
   cleanup now runs on that path (`57c65e1`).

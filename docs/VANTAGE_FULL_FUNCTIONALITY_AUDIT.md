@@ -48,6 +48,7 @@ GUI test harness on this machine).
 | 14 | P1 | `ProvidersView.swift` (598 lines) was referenced nowhere; two screens shared the title "AI Providers". | Removed; the build is clean without it. | `9bbfa3a` |
 | 15 | P2 | `dashboard/ai_settings.html` called a route that never existed; every call 404'd. | Deleted. | `ad8f359` |
 | 16 | P3 | `get_location_summary` returned `ok=True` with `verification=FAILED` and a message that could read as success. | Set `verification=FAILED` deliberately (the handler did complete — the same shape the car/home readings use) and the message says "is not available". An attempt to reword it to "could not read" was reverted because it broke the wording a Phase-15 acceptance test pins; the doc briefly claimed the reword had landed. | `a0ad58d` |
+| 17 | P0 | The companion gateway checked `PHONE_ALLOWED` against the raw path and forwarded that same string; httpx canonicalised `..` on the way out, so `/missions/../openapi.json` reached the backend as `/openapi.json` carrying the master token — any route, from a paired phone. | A path with a dot segment, encoded dot/slash, backslash, NUL or doubled slash is refused before the check; the checked and forwarded path are the same string. Real-socket repro now 403, backend saw nothing. | `e4ba733` |
 
 ## Verified working (PASS)
 

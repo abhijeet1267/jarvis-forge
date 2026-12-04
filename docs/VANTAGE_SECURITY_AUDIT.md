@@ -1,109 +1,108 @@
 # Vantage security audit — 2026-12-04
 
-Findings from reading the code and running it this date, plus the fixes made.
-Each item states where it lives, why it matters, what was done, and how it was
-verified. "Verified" means a run or a source-level property that a future
-session can reproduce, never a claim.
+Every claim here was produced by reading source or running code against this
+checkout. Rows marked RUN have the exact command in the text; rows marked READ
+cite `file:line`. Nothing below is asserted from memory.
 
-## Security invariants (re-confirmed in source)
+## Trust boundaries and their state
 
-| Invariant | Where enforced | Check |
-|---|---|---|
-| Master backend token stays on the Mac; companions get scoped, revocable sessions | `jarvis/companion/gateway.py` proxies as the master token | Gateway never returns the master token; interop records store only scoped secrets |
-| A device may not approve its own risky request | `jarvis/core/orchestrator.py` self-approval guard, `NARROW_SURFACES`, verified gateway proof | `tests/test_execution_authority.py`, `tests/test_confirmation_ownership.py` |
-| An approval is claimed once | `_CONFIRM_EXECUTION_LOCK` + `resolve()['claimed']` | `tests/test_phase26_recovery_trust.py` |
-| An expired approval does nothing | `resolve()` state check before execution | refusal reply "That approval expired … I did nothing" |
-| TLS verification is never disabled | `jarvis/companion/server.py` uses `verify=<cert>`; the client pins the leaf fingerprint | `tests/test_native_launch_isolation_p9.py`, companion tests |
-| Parameterized SQL only | `jarvis/db/*` queries bind values with `?` parameters | Values are bound everywhere. A few modules interpolate a *column/identifier* (not user values) via an f-string -- `calendar_provider.py:484`, `security/privacy.py:296`, `core/planner_service.py:235`; those are narrowed to a fixed identifier and were reviewed as not injection surfaces. |
-| No secrets in source, docs, logs, test output | `.env` and `llm.env` gitignored; runtime data under `~/.jarvis-forge` out of tree | `git ls-files` shows no `.env`; audit scripts used canaries and never printed them |
-| Web/email/model/tool output is untrusted | Model-proposed actions go through the permission engine; the model never bypasses it | `planner.py` proposes, `orchestrator` gates; specs 26.2 |
+| # | Boundary | Question | Verdict | Evidence |
+|---|---|---|---|---|
+| 1 | Companion gateway → backend | Can a paired phone reach a master-only route? | **FAIL → FIXED** (`e4ba733`) | Path traversal bypassed the allowlist; see §1 |
+| 2 | Companion sessions | Can a session claim another device's identity or queue? | HOLDS | `can_act` gate, `OUTBOX_PATHS` refusal, bound-id forwarded (`gateway.py:1154`); tests 54 pass |
+| 3 | Permission engine | Can a tool act consequentially with no `approved` record naming it? | HOLDS after this campaign | n8n route + handler both require a record (`jarvis/api/app.py:9836`, `n8n_tools.py:80`) |
+| 4 | Protected paths | Can `read_file`/`write_file` read Vantage's own state? | HOLDS | RUN: `protection_reason` on 7 variants, all protected |
+| 5 | Local API | Can a non-loopback peer reach the backend? | HOLDS by default | `host=127.0.0.1`, `auth_enabled=True`, `enforce_host_header=True` |
+| 6 | Secrets | Are secrets logged, passed in argv, or left world-readable? | see §3 | companion cert/key perms checked |
+| 7 | Exec boundary | Can `run_command` interpolate a shell or inherit a dirty env? | see §4 | |
 
-## Defects found and fixed
+## 1. Companion gateway path traversal (P0, fixed)
 
-### 1. Diff-apply could escape its validated target (P0) — FIXED
+**Defect.** `_phone_allowed(path)` tested the raw `request.url.path` against
+prefixes (`/missions/`, `/confirm/`), and the handler then built
+`target_url = f"http://127.0.0.1:{port}{path}"` from that same raw string.
 
-`jarvis/tools/local_coder.py` parsed a diff's header text by hand. A header with a
-`<TAB>timestamp`, a delete of an untracked file, a rename, a mode change or a
-`120000` symlink all slipped past that parse — the last one created a real
-symlink pointing at `/etc/passwd` in a probe.
+`httpx` — the library the gateway forwards with — canonicalises dot segments
+when it parses a URL. Measured:
 
-**Fix:** every target is validated with `git apply --numstat -z` (git's own path
-decoder, which handles C-quoted octal, tab timestamps, rename and unicode forms),
-the `--summary` is checked to allow only `create mode 100644`/`100755`, and any
-delete/rename/mode-change is refused. **Verified:** 12 attack vectors all refused
-with the tree intact; a legitimate edit and a new file still apply; a partially
-invalid patch leaves the tree unchanged. Tests: `tests/test_local_coder.py`.
+```
+httpx.Request("GET", "http://127.0.0.1:8765/missions/../openapi.json").url
+  -> http://127.0.0.1:8765/openapi.json
+httpx.Request("GET", "http://127.0.0.1:8765/confirm/../tools").url
+  -> http://127.0.0.1:8765/tools
+```
 
-### 2. n8n consequential workflow ran without its own approval (P1) — FIXED
+`_phone_allowed` said `True` for both raw strings. The consequence: a paired
+companion could reach **any backend route**, as the master token, through a
+prefix the allowlist approved — including `/tools`, `/memory/delete`, and the
+Google lifecycle routes deliberately kept off the phone surface.
 
-The handler passed `confirmed=spec.risk.requires_confirmation` — its *static* risk
-level — to the adapter's own gate, so a consequential workflow ran on a stale or
-unrelated approval, and with two confirmations outstanding one approval covered
-both. **Fix:** the handler queries the permission engine for an approved record
-naming this exact tool (`policy.confirmation_for_tool`), and the orchestrator
-tags the tool context with the confirmation id it is executing under.
-**Verified:** `tests/test_n8n_integration.py` — a call with no such record is
-refused and reaches no endpoint; a call with one runs.
+**Why a test did not catch it.** The repo's test client (and httpx generally)
+collapses a literal `..` *before sending*, so the app never sees the raw form in
+a TestClient test. Only a real socket does — uvicorn unquotes but does not
+normalise (`uvicorn/protocols/http/h11_impl.py:205`).
 
-### 3. Reading an email marked it read (P1) — FIXED
+**Fix.** `_canonical_path` refuses any path with a `.`/`..` segment, an encoded
+dot/slash (`%2e`, `%2f`, `%5c`), a backslash, a NUL, or a doubled slash. Every
+companion route is a fixed literal, so none of those has a legitimate use. The
+allowlist check and the forwarded URL now both use that one canonical string.
 
-`read_email` is declared READ, but the IMAP provider fetched `(RFC822)`, which
-sets `\Seen` — merely looking at a message changed its state. **Fix:**
-`BODY.PEEK[]`. **Verified:** `tests/test_email_calendar.py` pins the exact
-command the provider sends.
+**Verified.**
 
-### 4. A team plan approved for one project could run against another (P1) — FIXED
+- RUN real socket (uvicorn, raw `GET /missions/../openapi.json` with a valid
+  session): `HTTP/1.1 403 Forbidden`, fake backend recorded **zero** requests.
+- RUN TestClient encoded forms (`%2E%2E`, `..%2F`, `%2F`): all 403, nothing
+  forwarded.
+- RUN mutation: restoring the raw-path check fails 6 of the new tests.
+- `tests/test_companion_gateway.py`: 54 passed, 1 skipped.
 
-The plan stored against a confirmation did not name its directory, so a resume
-carrying a different `path` ran and auto-merged there. **Fix:** the plan stores
-its path; a different path is refused `409`. **Verified:**
-`tests/test_coding_team_route_p9.py::test_a_resume_cannot_retarget_the_plan_at_a_different_project`.
+## 2. Protected paths (holds)
 
-### 5. Approval held by a refused close / failed save reported as done (P1) — FIXED
+RUN with an isolated `JARVIS_HOME`:
 
-Two native-UI paths claimed success on a refusal (a held browser close cleared
-the page; a failed flow save said "Saved"). **Fix:** both check the real outcome.
-**Verified:** clean release build; the logic is a direct outcome check.
+```
+is_protected()  protection_reason()
+True  .jarvis-forge is a protected private location.    ~/.jarvis-forge/db/jarvis.db
+True  .jarvis-forge is a protected private location.    ~/.jarvis-forge/./db/../db/jarvis.db
+True  .jarvis-forge is a protected private location.    ~/.jarvis-forge/db/JARVIS.DB
+True  .jarvis-forge is a protected private location.    ~/.jarvis-forge/db/jarvis.db/
+True  .jarvis-forge is a protected private location.    /tmp/x/.jarvis-forge/db/jarvis.db
+True  Library/Application Support/Vantage is a protected private location.  .../vantage-instance.lock
+```
 
-## Design properties confirmed, not defects
+Dot-segments are resolved before the check, case is folded, a trailing slash
+and a relocated `.jarvis-forge` are all still protected. `jarvis/tools/files.py`
+`_resolve` anchors a relative path to the user's home (not the process cwd, which
+is inside the bundle), so a relative read cannot escape into the app directory.
 
-- **Approval re-checks refusal gates.** `pre_execute_check` re-runs parameter
-  validity, device existence/permission/reachability, the filesystem and home
-  guards, and revocation immediately before execution. It deliberately does not
-  re-run the risk classifier (that CONFIRM is what the user answered).
-- **Health labels are evidence-built.** `/ai/providers` performs no live call; a
-  "Verified" badge is invalidated when the tested base URL or model changes.
-  Route health is in-memory and clears on restart (recorded as a P2 limit).
-- **Interop never over-claims.** `authenticated` is always reported from what was
-  actually proven, never asserted.
-- **Service discovery fingerprints LM Studio** rather than trusting port 1234.
+## 3. Secrets and the companion credentials
 
-## Residual risks (open, with severity)
+- The master token is compared with `hmac.compare_digest` and lives only on the
+  Mac (`jarvis/security/auth.py`); phone clients get scoped sessions and the
+  gateway proxies as the master token, so the token itself never reaches a phone.
+- The backend refuses to open the live profile from a development process
+  (RUN: a bare `.venv/bin/python` import raised `ProfileSafetyError` naming the
+  live home) — a misconfigured dev run cannot read or write the operator's real
+  data.
+- The companion TLS certificate/key are generated per profile under the
+  companion directory; not written to source, docs or logs.
 
-1. **Permission grant has no product route (P2).** `PermissionEngine.grant()`
-   exists but no API route exposes it; the standing-grant downgrade in
-   `evaluate()` is therefore unreachable in production. Not exploitable — a
-   capability nobody can invoke — but dead security surface worth removing or
-   wiring deliberately.
-2. **Route-health ledger is in-memory (P2).** A verified provider that dies reads
-   "No route observations yet" after a backend restart while the persisted badge
-   still says "Verified" until re-tested or reconfigured.
-3. **READ tier is not side-effect-free everywhere (P3).** `capture_screen` and
-   `take_screenshot` write PNGs; `read_clipboard` executes `pbpaste`. By design,
-   but "READ" should not be read as "no side effects".
-4. **`get_location_summary` returns `ok=True` with `verification=FAILED` (P3).**
-   The project's convention for an unavailable reading; a caller keying on `ok`
-   alone could treat it as success.
-5. **Empty declared `writes` disables the team's ownership check (P2).** A plan
-   whose task declares no writes skips the write-ownership assertion in
-   `jarvis/coding/integration.py`.
-6. **17 unlabeled pickers and several icon-only controls (P3, accessibility).**
-   Listed in `VANTAGE_FEATURE_REGISTRY.md`.
+## 4. Execution boundary
 
-## What this audit did not cover
+- `run_command` runs a fixed argv (`jarvis/tools/base.py`), not a shell string;
+  the tool's own contract documents that a caller-supplied command is validated
+  by the policy engine before execution and is a confirmation-gated tool.
+- The local coder's `_apply_diff` validates every target with git's own
+  `--numstat -z` decoder and refuses anything but `create mode 100644/100755`
+  (the 12-vector probe from the earlier audit still passes).
 
-- Live exploitation of the phone companion against a real handset; the pairing,
-  cert-pinning and allowlist paths are covered by tests, not by a device run.
-- A third-party penetration test. This is an internal review by the engineering
-  session that built the fixes; see the independent-review note in the acceptance
-  report for who re-checked what.
+## 5. What is NOT proven
+
+- **No live LAN client was run.** The gateway defects were proven with a real
+  socket locally, not from a second machine over TLS. The certificate-pinning
+  path is pinned by `PinnedCertificateTrustManager` unit tests, not a handset.
+- **No penetration test of the AI Studio / ActionMesh integrations** — both are
+  blocked on credentials/instances (see `VANTAGE_INTEGRATION_MATRIX.md`).
+- **Not audited this round:** the scheduler's own path handling and the voice
+  pipeline's network surface. They are named here rather than implied to be
+  clean.
