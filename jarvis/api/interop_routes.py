@@ -414,6 +414,32 @@ def build_router(require_auth) -> APIRouter:
         client = ai_studio.AiStudioClient(
             base_url=record.endpoint, connection_id=connection_id,
             credential_store=store)
+        if record.service == "actionmesh":
+            # Testing an ActionMesh credential must probe ActionMesh, not AI Studio:
+            # constructing the AI Studio client unconditionally sent a
+            # ``/vantage/v1/models`` request to whichever service was stored, so the
+            # verdict was about the wrong software (measured 2026-12-04).
+            from ..interop import actionmesh
+
+            mesh = actionmesh.ActionMeshClient(
+                base_url=record.endpoint, connection_id=connection_id,
+                credential_store=store)
+            probe = mesh.capabilities()
+            available = probe.ok
+            result = {
+                "ok": available,
+                "status": probe.status.value,
+                "service": record.service,
+                "endpoint": record.endpoint,
+                "detail": probe.detail,
+                "capabilities": list(probe.capabilities or ()),
+            }
+            if available:
+                try:
+                    store.mark_verified(connection_id)
+                except Exception:  # noqa: BLE001 - audit metadata is best-effort
+                    pass
+            return result
         discovery = client.discover()
         available = discovery.available
         result: Dict[str, Any] = {

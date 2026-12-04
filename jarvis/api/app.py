@@ -2210,13 +2210,24 @@ def _provider_test_inference(cfg: Dict[str, str], *, base_url: str, model: str) 
 def _provider_usable(provider_cls, provider_id: str) -> bool:
     """Whether this provider has what it needs to be called.
 
-    Usually that is a stored key. A connector that authenticates nobody (a
-    loopback gateway with auth disabled) is usable without one -- its adapter
-    says so with ``REQUIRES_KEY = False`` -- and waiting for a key nobody can
-    provide would leave a working endpoint permanently "not configured".
+    Usually that is a stored key -- in the environment/``llm.env`` or the Keychain
+    (``effective_key``), not the Keychain alone: checking only the Keychain labelled
+    the working production provider "Not configured" while every request through it
+    succeeded (measured 2026-12-04). A connector that authenticates nobody is usable
+    without one: ``REQUIRES_KEY = False`` says so, and so does a loopback endpoint,
+    which never receives a credential by design.
     """
-    return bool(KeychainStorage.retrieve(provider_id)) or not getattr(
-        provider_cls, "REQUIRES_KEY", True)
+    from ..gateway.selection import effective_key
+
+    if effective_key(get_settings(), provider_id):
+        return True
+    if not getattr(provider_cls, "REQUIRES_KEY", True):
+        return True
+    from ..gateway.providers import is_loopback_url
+    from ..gateway.selection import provider_base_url
+
+    return bool(getattr(provider_cls, "KEYLESS_IF_LOOPBACK", False)) and is_loopback_url(
+        provider_base_url(get_settings(), provider_id))
 
 
 def _provider_card(provider_id: str) -> Dict[str, Any]:
@@ -2421,10 +2432,19 @@ async def test_provider_credentials(provider_id: str, body: Optional[dict] = Bod
 
     body = body or {}
     # A key explicitly passed in the body (pre-save validation) wins; otherwise the
-    # stored key is used. Neither is ever echoed or logged.
-    api_key = str(body.get("api_key", "") or "") or KeychainStorage.retrieve(provider_id)
+    # effective stored key is used -- environment/``llm.env`` as well as the
+    # Keychain, the same resolution the chat path uses. Checking only the Keychain
+    # made Test refuse the working production provider. Neither is ever echoed.
+    settings = get_settings()
+    api_key = (str(body.get("api_key", "") or "")
+               or effective_key(settings, provider_id)
+               or "")
     keyless = not getattr(provider_cls, "REQUIRES_KEY", True)
-    if not api_key and not keyless:
+    from ..gateway.providers import is_loopback_url
+    from ..gateway.selection import provider_base_url as _base_url_for
+    keyless_at_this_endpoint = (getattr(provider_cls, "KEYLESS_IF_LOOPBACK", False)
+                                and is_loopback_url(_base_url_for(settings, provider_id)))
+    if not api_key and not keyless and not keyless_at_this_endpoint:
         return {
             "success": False,
             "message": "No API key is stored for this provider. Add one in AI Settings first.",
@@ -2435,7 +2455,6 @@ async def test_provider_credentials(provider_id: str, body: Optional[dict] = Bod
     # Resolve the endpoint + model for *this* provider, never the global active
     # selection: prompting the Gemini card's Test must use Gemini's own saved model
     # and base URL, not whatever a custom provider left in the active selection.
-    settings = get_settings()
     # The *saved* config is what a normal Test button proves. A body-supplied
     # ``llm_model``/``llm_base_url`` is a one-off "validate before save" override and
     # must NOT overwrite the saved config or the health ledger key — otherwise probing

@@ -183,3 +183,31 @@ def test_the_health_route_reports_the_evidence_it_has():
     text = source.read_text(encoding="utf-8")
     assert "human_state(state, gateway_reachable=gateway_reachable)" in text, (
         "the health route does not pass reachability evidence into the label")
+
+def test_a_working_provider_is_not_reported_as_not_configured(
+        client, store_key, monkeypatch):
+    """The card and Test must read the *effective* key, not the Keychain alone.
+
+    Measured 2026-12-04: the production provider's key lives in ``llm.env``, so
+    ``GET /ai/providers`` said ``configured: false, test_status: not_configured``
+    and Test refused it ("No API key is stored") while every real completion
+    through that provider succeeded. The native Providers screen repeats that
+    misleading label to the user.
+    """
+    from jarvis.api.app import get_settings
+
+    store_key("9router", None)                       # nothing in the Keychain
+    monkeypatch.setattr(get_settings(), "llm_api_key", "sk-env-configured-key",
+                        raising=False)
+
+    cards = {c["provider_id"]: c for c in
+             client.get("/ai/providers",
+                        headers={"X-JARVIS-Token": TEST_TOKEN,
+                                 "Host": "127.0.0.1"}).json()}
+    assert cards["9router"]["configured"] is True, (
+        "a provider whose key comes from llm.env is configured")
+
+    resp = client.post("/ai/providers/9router/test",
+                       headers={"X-JARVIS-Token": TEST_TOKEN, "Host": "127.0.0.1"})
+    assert resp.status_code == 200, resp.text
+    assert "No API key is stored" not in resp.json()["message"]

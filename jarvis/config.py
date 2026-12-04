@@ -562,12 +562,25 @@ class Settings(BaseSettings):
         defeat a deliberate "off": the user turning the assistant off means every
         sentence stays on the deterministic rule planner.
         """
-        from .gateway.selection import ai_enabled, effective_key
+        from .gateway.selection import ai_enabled, effective_key, effective_base_url
         if not ai_enabled(self.home):
             return False
         if effective_key(self, self.ai_provider):
             return True
-        return not _provider_requires_key(self.ai_provider)
+        # A connector that authenticates nobody is callable without a key --
+        # either always (``REQUIRES_KEY = False``) or, for a user-supplied custom
+        # endpoint, when it binds this machine. Without this a fresh LM Studio
+        # selection was silently replaced by the deterministic planner
+        # (measured 2026-12-04).
+        from .gateway.providers import PROVIDERS, is_loopback_url
+        cls = PROVIDERS.get(str(self.ai_provider or "").strip().lower())
+        if cls is None:
+            return False
+        if not getattr(cls, "REQUIRES_KEY", True):
+            return True
+        if getattr(cls, "KEYLESS_IF_LOOPBACK", False):
+            return is_loopback_url(effective_base_url(self, self.ai_provider))
+        return False
 
     def ensure_dirs(self) -> None:
         # Every stateful path creates its directory here -- the database, the

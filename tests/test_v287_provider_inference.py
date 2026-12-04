@@ -124,20 +124,39 @@ def test_the_stub_advertises_models_the_discovery_reader_understands(stub) -> No
     assert STUB_MODEL in ids
 
 
-def test_openai_compatible_requires_a_key_and_refuses_without_one(stub) -> None:
-    """``openai_compatible`` is a hosted vendor shape: no key is not configured.
+def test_openai_compatible_requires_a_key_off_this_machine(stub) -> None:
+    """A *remote* ``openai_compatible`` endpoint without a key is not configured.
 
-    This is the honest constraint that forces the dummy key in tests -- the real
-    code refuses to send an unauthenticated request to it.
+    This is the honest constraint that forces the dummy key for remote calls. A
+    loopback endpoint is the deliberate exception: it authenticates nobody, and
+    demanding a credential for it left a running LM Studio unconfigurable on a
+    fresh install (measured 2026-12-04 -- the offline planner silently answered
+    until a fake key was typed). Both halves are pinned here so neither drifts.
     """
     from jarvis.gateway.providers import OpenAICompatibleProvider
 
-    keyless = OpenAICompatibleProvider(_settings_for(stub.base_url, key=""))
-    assert keyless.REQUIRES_KEY is True
-    assert keyless.configured() is False
+    remote = OpenAICompatibleProvider(_settings_for("https://models.example.com/v1", key=""))
+    assert remote.configured() is False, "a remote endpoint must not be called bare"
+
+    keyless_loopback = OpenAICompatibleProvider(_settings_for(stub.base_url, key=""))
+    assert keyless_loopback.REQUIRES_KEY is True
+    assert keyless_loopback.configured() is True, \
+        "a loopback endpoint authenticates nobody; a key is not required to call it"
 
     keyed = OpenAICompatibleProvider(_settings_for(stub.base_url, key="dummy"))
     assert keyed.configured() is True
+
+def test_a_keyless_loopback_provider_enables_the_router() -> None:
+    """The first-run case: selecting a keyless loopback provider must not leave
+    every sentence on the deterministic planner."""
+    from jarvis.config import Settings
+    from jarvis.gateway.providers import OpenAICompatibleProvider
+
+    settings = Settings(ai_provider="openai_compatible",
+                        llm_base_url="http://127.0.0.1:1234/v1",
+                        llm_api_key="", llm_model="local-model")
+    provider = OpenAICompatibleProvider(settings)
+    assert provider.configured() is True
 
 
 async def test_an_openai_compatible_chat_round_trips_through_the_real_adapter(stub) -> None:
@@ -222,8 +241,10 @@ def test_saved_selection_points_the_adapter_at_the_local_endpoint(stub, tmp_path
 
     provider = select_provider(settings)
     assert provider.base_url == stub.base_url
-    # The selection carried a base URL but no key; the adapter says so.
-    assert provider.configured() is False
+    # The selection carried a base URL but no key. The endpoint is loopback, so the
+    # adapter is still usable -- a local server authenticates nobody, and demanding
+    # a credential there made a working LM Studio read as unconfigured.
+    assert provider.configured() is True
 
 
 # ---------------------------------------------------------------------------

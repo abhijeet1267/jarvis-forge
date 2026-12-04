@@ -104,3 +104,29 @@ def test_revocation_is_idempotent(isolated_server, unique_prefix):
     assert status == 200 and first["ok"] is True
     status, second = _call(isolated_server, "DELETE", "/interop/connections/never-existed")
     assert status == 200 and second["ok"] is True
+def test_testing_an_actionmesh_connection_probes_actionmesh():
+    """The connection-test route must use the client for the stored service.
+
+    Measured 2026-12-04: it constructed ``AiStudioClient`` unconditionally, so
+    testing an ActionMesh credential sent an AI Studio ``/vantage/v1/models``
+    request to the ActionMesh endpoint and reported a verdict about the wrong
+    software. Both clients stay in their own lane.
+    """
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "jarvis" / "api"
+              / "interop_routes.py").read_text(encoding="utf-8")
+    marker = 'if record.service == "actionmesh":'
+    assert marker in source, "the test route does not branch on the stored service"
+    branch = source.split(marker, 1)[1].split("discovery = client.discover()", 1)[0]
+    assert "ActionMeshClient" in branch
+    assert "mesh.capabilities()" in branch
+
+def test_the_actionmesh_client_never_calls_an_ai_studio_path():
+    """A cross-wired client is a wrong verdict even when it "works"."""
+    from jarvis.interop.actionmesh import ActionMeshClient
+
+    paths = ActionMeshClient._PATHS
+    assert paths["capabilities"] == "/vantage/v1/discover"
+    assert paths["execute"] == "/vantage/v1/execute"
+    assert all("models" not in p for p in paths.values())

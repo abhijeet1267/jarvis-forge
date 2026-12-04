@@ -57,6 +57,18 @@ from ..net import DeadlineExceeded, EgressRefused, http_read
 
 log = get_logger("gateway.providers")
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether an endpoint binds this machine. A URL that cannot be parsed is not."""
+    try:
+        from urllib.parse import urlparse
+
+        return (urlparse(str(url or "")).hostname or "").lower() in _LOOPBACK_HOSTS
+    except Exception:  # noqa: BLE001 - an unparseable URL is simply not loopback
+        return False
+
 #: How long one model read may take in total. An answer that needs longer is not worth holding a
 #: command pipeline open for; the rules answer the same sentence in milliseconds.
 DEFAULT_TIMEOUT_S = 20.0
@@ -156,6 +168,14 @@ class AIProvider:
     #: empty key is a fact about the endpoint rather than an unconfigured state.
     REQUIRES_KEY = True
 
+    #: Whether a *user-supplied* endpoint that happens to bind this machine may be
+    #: called without a key. True only for the custom OpenAI-compatible connector:
+    #: a local model server (LM Studio, llama.cpp, vLLM) authenticates nobody, and
+    #: demanding a credential made a fresh install silently fall back to the offline
+    #: planner (measured 2026-12-04). Deliberately not inferred from the URL for
+    #: every adapter -- 9Router's default is loopback too, and it does want its key.
+    KEYLESS_IF_LOOPBACK = False
+
     def __init__(self, settings=None) -> None:
         from ..config import get_settings
 
@@ -187,10 +207,21 @@ class AIProvider:
         from .selection import effective_key
         return effective_key(self.settings, self.name) or ""
 
+    def needs_key(self) -> bool:
+        """Whether this provider needs a credential at this endpoint."""
+        if not self.REQUIRES_KEY:
+            return False
+        return not (self.KEYLESS_IF_LOOPBACK and is_loopback_url(self.base_url))
+
     def configured(self) -> bool:
         if not self.base_url:
             return False
-        return bool(self.api_key) or not self.REQUIRES_KEY
+        # A loopback endpoint authenticates nobody: sending a credential to your own
+        # machine is pointless, and refusing to call it for lack of one leaves a
+        # working local model permanently unusable. If the loopback server does want
+        # auth it answers 401, which surfaces as an honest error -- never as "not
+        # configured".
+        return bool(self.api_key) or not self.needs_key()
 
     def root(self) -> str:
         return self.base_url.rstrip("/")
@@ -857,6 +888,9 @@ class OpenAICompatibleProvider(OpenAIProvider):
 
     name = "openai_compatible"
     DEFAULT_BASE_URL = ""
+
+    #: The user supplies the endpoint, and a locally hosted one authenticates nobody.
+    KEYLESS_IF_LOOPBACK = True
 
     #: No hand-maintained list: the model is whatever the user's own server serves.
     SUPPORTED_MODELS = []

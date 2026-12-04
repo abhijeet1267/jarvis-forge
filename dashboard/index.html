@@ -2716,6 +2716,7 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
             return;
           }
           const providers = await resp.json();
+          knownProviders = providers;
           count.textContent =
             providers.length +
             " provider" +
@@ -2741,21 +2742,29 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
         }
       }
 
+      // The Add dropdown is built from the server's own provider list, never a
+      // hand-written id list: that list offered Anthropic/DeepSeek/Mistral/xAI/
+      // Perplexity, none of which has an adapter, so "Add" 404'd (measured
+      // 2026-12-04), while real connectors (Gemini, 9Router, Chat2API, the custom
+      // OpenAI-compatible endpoint) were missing from it.
+      let knownProviders = [];
+
       function showAddKeyForm() {
         const form = document.getElementById("addKeyForm");
         const sel = document.getElementById("providerSelect");
         sel.innerHTML = "";
-        const known = [
-          { id: "openai", label: "OpenAI" },
-          { id: "anthropic", label: "Anthropic" },
-          { id: "google", label: "Google AI" },
-          { id: "deepseek", label: "DeepSeek" },
-          { id: "groq", label: "Groq" },
-          { id: "mistral", label: "Mistral" },
-          { id: "togetherai", label: "Together AI" },
-          { id: "xai", label: "xAI" },
-          { id: "perplexity", label: "Perplexity" },
-        ];
+        const known = knownProviders.length
+          ? knownProviders.map((p) => ({
+              id: p.provider_id,
+              label: p.display_name || p.provider_id,
+            }))
+          : [];
+        if (!known.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "No providers loaded — reload the page";
+          sel.appendChild(opt);
+        }
         known.forEach((p) => {
           const opt = document.createElement("option");
           opt.value = p.id;
