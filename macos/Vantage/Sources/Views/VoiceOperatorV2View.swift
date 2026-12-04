@@ -246,29 +246,41 @@ struct VoiceOperatorV2View: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 12) {
+            ZStack {
+                if voice.isRecording && V.motionAllowed {
+                    Circle()
+                        .stroke(V.danger.opacity(0.45), lineWidth: 2)
+                        .frame(width: 40, height: 40)
+                        .scaleEffect(1.0 + CGFloat(voice.audioLevel) * 0.28)
+                        .animation(.easeOut(duration: 0.12), value: voice.audioLevel)
+                }
+                VIconBadge(
+                    symbol: voice.isRecording ? "waveform" : "waveform.circle.fill",
+                    color: voice.isRecording ? V.danger : V.violet,
+                    size: 36,
+                    iconSize: 17
+                )
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 Text("Voice Operator")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundStyle(V.text)
                 Text(subtitle)
-                    .font(.system(size: 12))
+                    .font(V.Font.caption)
                     .foregroundStyle(V.textSecondary)
                 if let outcome = missionOutcomeLine {
                     HStack(spacing: 8) {
                         Text(outcome)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(V.Font.caption.weight(.semibold))
                             .foregroundStyle(operatorState == .verified ? V.success : V.warning)
                             .accessibilityLabel("Mission outcome: \(outcome)")
-                        // The line says how it went; this opens the mission it
-                        // describes. Without it the person had to find the work
-                        // again in Mission Control by its title.
                         if let missionID = chat.lastMissionID {
                             Button("Open mission") {
                                 AppNavigation.shared.openMission(missionID)
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 11))
+                            .font(V.Font.caption.weight(.semibold))
                             .foregroundStyle(V.accent)
                             .help("Open \(missionID) in Mission Control.")
                         }
@@ -277,15 +289,14 @@ struct VoiceOperatorV2View: View {
             }
             Spacer()
             if !displayedMessages.isEmpty {
-                Button("New session") { chat.startNewConversation(); draftTranscript = "" }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(V.textSecondary)
+                Button("New Session") { chat.startNewConversation(); draftTranscript = "" }
+                    .buttonStyle(VSecondaryButtonStyle())
                     .help("Clear this conversation. The next command starts with no context.")
             }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
+        .background(V.surface)
     }
 
     private var subtitle: String {
@@ -298,60 +309,55 @@ struct VoiceOperatorV2View: View {
 
     // MARK: - Empty state
 
-    private static let quickVoiceActions: [(title: String, symbol: String, command: String)] = [
-        ("System Status", "cpu", "Check system status and battery"),
-        ("Today's Plan", "calendar.day.timeline.left", "What is my plan for today?"),
-        ("Next Meeting", "calendar", "What is on my calendar today?"),
-        ("Recent Emails", "envelope", "Check my recent emails"),
-        ("Running Apps", "macwindow", "What apps are running?"),
-        ("Weekly Summary", "chart.bar", "Give me my weekly report"),
-    ]
+    private static var quickVoiceActions: [(title: String, symbol: String, command: String, tint: Color)] {
+        [
+            ("System Status", "cpu", "Check system status and battery", V.azure),
+            ("Today's Plan", "calendar.day.timeline.left", "What is my plan for today?", V.violet),
+            ("Next Meeting", "calendar", "What is on my calendar today?", V.emerald),
+            ("Recent Emails", "envelope.fill", "Check my recent emails", V.rose),
+            ("Running Apps", "macwindow", "What apps are running?", V.amber),
+            ("Weekly Summary", "chart.bar.fill", "Give me my weekly report", V.jade),
+        ]
+    }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(V.accentSoft)
-                        .frame(width: 42, height: 42)
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(V.accent)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Voice Operator — Ready for any command")
-                        .font(.system(size: 15, weight: .semibold))
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                VIconBadge(symbol: "waveform.circle.fill", color: V.violet, size: 46, iconSize: 22)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Ready for Any Command")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundStyle(V.text)
                     Text("Click Speak (⌘⇧V) or pick a quick command below. Gated actions ask for your approval right here.")
-                        .font(.system(size: 12))
+                        .font(V.Font.body)
                         .foregroundStyle(V.textSecondary)
+                        .lineSpacing(2)
                 }
             }
+            .padding(V.Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                ZStack {
+                    V.elevated
+                    V.heroGlow
+                }
+                .clipShape(RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
+                    .strokeBorder(V.violet.opacity(0.24), lineWidth: 1)
+            )
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), spacing: 10)], spacing: 10) {
                 ForEach(Self.quickVoiceActions, id: \.title) { item in
-                    Button {
+                    QuickVoiceChip(
+                        title: item.title,
+                        symbol: item.symbol,
+                        tint: item.tint,
+                        disabled: operatorState.isBusy
+                    ) {
                         runQuickCommand(item.command)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(V.accent)
-                            Text(item.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(V.text)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(V.surface, in: RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
-                                .strokeBorder(V.border, lineWidth: 1)
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .disabled(operatorState.isBusy)
                 }
             }
 
@@ -409,19 +415,35 @@ struct VoiceOperatorV2View: View {
     // MARK: - Messages
 
     private func messageRow(_ message: ChatMessage) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(message.role == .user ? "You" : "Vantage")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(V.textSecondary)
-            Text(message.text)
-                .font(.system(size: 13))
-                .foregroundStyle(V.text)
-                .textSelection(.enabled)
+        let isUser = message.role == .user
+        let tint = isUser ? V.azure : V.accent
+        return HStack(alignment: .top, spacing: 10) {
+            VIconBadge(
+                symbol: isUser ? "person.fill" : "sparkle",
+                color: tint,
+                size: 28,
+                iconSize: 12
+            )
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isUser ? "You" : "Vantage")
+                    .font(V.Font.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Text(message.text)
+                    .font(V.Font.message)
+                    .foregroundStyle(V.text)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(message.role == .user ? V.surfaceAlt : V.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(13)
+        .background(isUser ? V.surfaceAlt : V.elevated, in: RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
+                .strokeBorder(isUser ? V.border : tint.opacity(0.22), lineWidth: 1)
+        )
+        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
     }
 
     private func errorRow(_ error: String) -> some View {
@@ -840,5 +862,45 @@ struct VoiceOperatorV2View: View {
               (last.role == .assistant || last.role == .tool),
               !last.text.isEmpty else { return }
         voice.speak(last.text)
+    }
+}
+
+private struct QuickVoiceChip: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let disabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                VIconBadge(symbol: symbol, color: tint, size: 26, iconSize: 11.5)
+                Text(title)
+                    .font(V.Font.label)
+                    .foregroundStyle(V.text)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .opacity(hovering ? 1 : 0.35)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(hovering ? tint.opacity(0.06) : V.elevated,
+                        in: RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                    .strokeBorder(hovering ? tint.opacity(0.45) : V.border, lineWidth: 1)
+            )
+            .shadow(color: hovering ? tint.opacity(0.12) : V.Shadow.card, radius: hovering ? 6 : 2, x: 0, y: 1)
+            .scaleEffect(hovering && !disabled && V.motionAllowed ? 1.015 : 1.0)
+            .animation(V.motionAllowed ? V.spring : nil, value: hovering)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovering = $0 }
     }
 }

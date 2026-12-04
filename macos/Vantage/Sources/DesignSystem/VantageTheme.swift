@@ -140,22 +140,48 @@ enum V {
     }
 
     enum Font {
-        static let pageTitle = SwiftUI.Font.system(size: 26, weight: .semibold, design: .default)
-        static let sectionTitle = SwiftUI.Font.system(size: 13, weight: .semibold)
+        static let heroTitle = SwiftUI.Font.system(size: 28, weight: .bold, design: .rounded)
+        static let pageTitle = SwiftUI.Font.system(size: 25, weight: .bold, design: .rounded)
+        static let metric = SwiftUI.Font.system(size: 22, weight: .bold, design: .rounded)
+        static let sectionTitle = SwiftUI.Font.system(size: 13.5, weight: .semibold)
         static let cardTitle = SwiftUI.Font.system(size: 14, weight: .semibold)
-        static let body = SwiftUI.Font.system(size: 13)
+        static let body = SwiftUI.Font.system(size: 13.5)
         static let message = SwiftUI.Font.system(size: 13.5)
-        static let label = SwiftUI.Font.system(size: 12, weight: .medium)
-        static let caption = SwiftUI.Font.system(size: 11)
-        static let mono = SwiftUI.Font.system(size: 11, design: .monospaced)
+        static let label = SwiftUI.Font.system(size: 12.5, weight: .semibold)
+        static let caption = SwiftUI.Font.system(size: 11.5)
+        static let mono = SwiftUI.Font.system(size: 11.5, design: .monospaced)
         /// Technical output, paths, ids, logs — monospaced and selectable.
-        static let monoBody = SwiftUI.Font.system(size: 12, design: .monospaced)
+        static let monoBody = SwiftUI.Font.system(size: 12.5, design: .monospaced)
+    }
+
+    // MARK: - Gradients
+
+    /// Brand accent gradient for hero highlights, active badges and primary emblems.
+    static var accentGradient: LinearGradient {
+        LinearGradient(
+            colors: [V.accent, V.violet.opacity(0.85)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    /// Subtle Aurora atmospheric wash for hero banners and feature headers.
+    static var heroGlow: LinearGradient {
+        LinearGradient(
+            colors: [
+                V.accent.opacity(0.12),
+                V.violet.opacity(0.07),
+                V.azure.opacity(0.06)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     enum Shadow {
-        /// Cards sit on the page by border weight, not by heavy drop shadow.
-        static let card = Color.black.opacity(0.04)
-        static let raised = Color.black.opacity(0.08)
+        /// Cards sit on the page by border weight plus a clean subtle lift.
+        static let card = Color.black.opacity(0.05)
+        static let raised = Color.black.opacity(0.11)
     }
 
     // MARK: - Motion
@@ -179,6 +205,10 @@ enum V {
     static let quick: Animation = .easeOut(duration: 0.16)
     /// Panel expansion — 180–250 ms.
     static let standard: Animation = .easeInOut(duration: 0.22)
+    /// Tactile spring for cards, badges and controls.
+    static let spring: Animation = .spring(response: 0.28, dampingFraction: 0.76)
+    /// Smooth spring for section and card entrances.
+    static let smoothSpring: Animation = .spring(response: 0.38, dampingFraction: 0.82)
     /// Sidebar collapse.
     static let sidebarTransition: Animation = .easeInOut(duration: 0.2)
 

@@ -67,21 +67,52 @@ extension PageHeader where Actions == EmptyView {
 /// A titled region with consistent spacing above the content.
 struct SectionBlock<Content: View>: View {
     let title: String
+    var accent: Color = V.accent
     var trailing: AnyView? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.s) {
-            HStack {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(accent)
+                    .frame(width: 3, height: 11)
                 Text(title.uppercased())
-                    .font(V.Font.caption.weight(.semibold))
-                    .tracking(0.6)
+                    .font(V.Font.caption.weight(.bold))
+                    .tracking(0.8)
                     .foregroundStyle(V.textTertiary)
                 Spacer()
                 if let trailing { trailing }
             }
             content()
         }
+    }
+}
+
+/// Vibrant rounded-square icon badge used across Home, Voice Operator and cards.
+struct VIconBadge: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 32
+    var iconSize: CGFloat = 14
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [color.opacity(0.18), color.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .strokeBorder(color.opacity(0.25), lineWidth: 1)
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .frame(width: size, height: size)
     }
 }
 
@@ -92,6 +123,7 @@ struct SectionBlock<Content: View>: View {
 struct Card<Content: View>: View {
     var padding: CGFloat = V.Space.l
     var tone: CardTone = .plain
+    var accentEdge: Color? = nil
     @ViewBuilder var content: () -> Content
 
     enum CardTone { case plain, ivory, gold, accent, danger, warning }
@@ -105,11 +137,16 @@ struct Card<Content: View>: View {
                 RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
                     .strokeBorder(outline, lineWidth: 1)
             )
-            // Aurora cards rest on the page by a hairline silver border plus one
-            // very shallow shadow. The earlier build had no shadow at all, which
-            // made a white card on porcelain read as flat; more than this would
-            // turn eight cards into a stack of floating panels.
-            .shadow(color: V.Shadow.card, radius: 3, x: 0, y: 1)
+            .overlay(alignment: .leading) {
+                if let edge = accentEdge {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(edge)
+                        .frame(width: 3)
+                        .padding(.vertical, 8)
+                        .padding(.leading, 1)
+                }
+            }
+            .shadow(color: V.Shadow.card, radius: 6, x: 0, y: 2)
     }
 
     private var background: Color {
@@ -124,9 +161,10 @@ struct Card<Content: View>: View {
     }
 
     private var outline: Color {
+        if let edge = accentEdge { return edge.opacity(0.26) }
         switch tone {
         case .gold: return V.goldBorder
-        case .accent: return V.accent.opacity(0.3)
+        case .accent: return V.accent.opacity(0.32)
         case .danger: return V.danger.opacity(0.28)
         case .warning: return V.warning.opacity(0.28)
         case .plain, .ivory: return V.border
@@ -194,21 +232,36 @@ enum StatusKind {
 struct StatusPill: View {
     let kind: StatusKind
     let text: String
+    @State private var pulsing = false
+
+    private var isLive: Bool { kind == .connected || kind == .pending }
 
     var body: some View {
-        HStack(spacing: V.Space.xs) {
-            Image(systemName: kind.symbol)
-                .font(.system(size: 10, weight: .semibold))
-            // A status chip is a label, not prose: measured, it broke
-            // "openai_compatible" across two lines mid-word when the header
-            // ran short of width. One line, never wrapped.
-            Text(text).font(V.Font.caption.weight(.medium)).lineLimit(1)
+        HStack(spacing: V.Space.xs + 1) {
+            ZStack {
+                if isLive && V.motionAllowed {
+                    Circle()
+                        .fill(kind.colour.opacity(pulsing ? 0.0 : 0.35))
+                        .frame(width: pulsing ? 13 : 7, height: pulsing ? 13 : 7)
+                }
+                Image(systemName: kind.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .frame(width: 12, height: 12)
+            Text(text).font(V.Font.caption.weight(.semibold)).lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(kind.colour)
-        .padding(.horizontal, V.Space.s)
-        .padding(.vertical, 3)
-        .background(kind.colour.opacity(0.10), in: Capsule())
+        .padding(.horizontal, V.Space.s + 2)
+        .padding(.vertical, 4)
+        .background(kind.colour.opacity(0.11), in: Capsule())
+        .overlay(Capsule().strokeBorder(kind.colour.opacity(0.24), lineWidth: 1))
+        .onAppear {
+            guard isLive && V.motionAllowed else { return }
+            withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) {
+                pulsing = true
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(text)")
     }
@@ -278,17 +331,28 @@ struct EmptyState: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: V.Space.s) {
-            Image(systemName: symbol)
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(V.gold)
-            Text(title).font(V.Font.cardTitle).foregroundStyle(V.text)
-            Text(message)
-                .font(V.Font.body)
-                .foregroundStyle(V.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 420)
+        VStack(spacing: V.Space.m) {
+            ZStack {
+                Circle()
+                    .fill(V.heroGlow)
+                    .frame(width: 58, height: 58)
+                Circle()
+                    .strokeBorder(V.accent.opacity(0.25), lineWidth: 1)
+                    .frame(width: 58, height: 58)
+                Image(systemName: symbol)
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(V.accent)
+            }
+            VStack(spacing: V.Space.xs) {
+                Text(title).font(V.Font.cardTitle).foregroundStyle(V.text)
+                Text(message)
+                    .font(V.Font.body)
+                    .foregroundStyle(V.textSecondary)
+                    .lineSpacing(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 420)
+            }
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(VPrimaryButtonStyle())

@@ -399,23 +399,23 @@ private struct VantageSidebar: View {
                     // is placed exactly once, so nothing is lost, but the
                     // sidebar reads as the product's shape (Home through
                     // Settings) rather than as a flat feature list.
-                    group("Home", [.home, .today, .briefing])
-                    group("Intelligence", [.command, .voiceOperator, .memory, .planner])
-                    group("Projects", [.workspaces, .work, .people])
+                    group("Home", [.home, .today, .briefing], tint: V.accent)
+                    group("Intelligence", [.command, .voiceOperator, .memory, .planner], tint: V.violet)
+                    group("Projects", [.workspaces, .work, .people], tint: V.azure)
                     group("Developer Studio", [.developerTeam, .codingWorkflow, .doctor,
-                                               .parallelworld])
+                                               .parallelworld], tint: V.emerald)
                     group("Mission Control", [.missions, .steer, .shadow, .tower,
-                                              .assurance, .undo, .goals])
+                                              .assurance, .undo, .goals], tint: V.amber)
                     group("Research & Data", [.research, .dataStudio, .documents,
-                                              .artifacts, .capture, .browser, .createStudio])
-                    group("Automations", [.flows, .studio, .automation, .skills, .evolution])
+                                              .artifacts, .capture, .browser, .createStudio], tint: V.rose)
+                    group("Automations", [.flows, .studio, .automation, .skills, .evolution], tint: V.jade)
                     group("Devices", [.devices, .control, .desktop, .desktopOperator,
-                                      .reality, .operator_, .interop, .smartfiles, .clipboard])
+                                      .reality, .operator_, .interop, .smartfiles, .clipboard], tint: V.azure)
                     group("Approvals", [.approvals, .attentionCenter, .safety, .autonomy,
-                                        .egress, .recovery, .passports])
+                                        .egress, .recovery, .passports], tint: V.warning)
                     group("Settings", [.settings, .preferences, .providers, .capabilities,
                                        .connections, .google, .mcp, .vantageDoctor,
-                                       .ownerAcceptance, .activity])
+                                       .ownerAcceptance, .activity], tint: V.textSecondary)
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
@@ -499,22 +499,22 @@ private struct VantageSidebar: View {
     }
 
     private var brand: some View {
-        HStack(spacing: V.Space.s) {
-            // A restrained mark: one gold ring, one emerald glyph. No gradient.
+        HStack(spacing: V.Space.s + 2) {
             ZStack {
                 Circle()
-                    .strokeBorder(V.goldBorder, lineWidth: 1.5)
-                    .frame(width: 26, height: 26)
+                    .fill(V.accentGradient)
+                    .frame(width: 28, height: 28)
+                    .shadow(color: V.accent.opacity(0.32), radius: 5, x: 0, y: 2)
                 Image(systemName: "sparkle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(V.accent)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.white)
             }
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("Vantage")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundStyle(V.text)
-                Text("personal AI")
-                    .font(.system(size: 10))
+                Text("Personal AI")
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(V.textTertiary)
             }
             Spacer(minLength: 0)
@@ -524,16 +524,21 @@ private struct VantageSidebar: View {
         .padding(.bottom, V.Space.s)
     }
 
-    private func group(_ title: String, _ items: [NavItem]) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title.uppercased())
-                .font(.system(size: 9.5, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(V.textTertiary)
-                .padding(.horizontal, V.Space.s + 2)
-                .padding(.bottom, V.Space.xs)
+    private func group(_ title: String, _ items: [NavItem], tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(tint.opacity(0.75))
+                    .frame(width: 5, height: 5)
+                Text(title.uppercased())
+                    .font(.system(size: 9.5, weight: .bold))
+                    .tracking(0.85)
+                    .foregroundStyle(V.textTertiary)
+            }
+            .padding(.horizontal, V.Space.s + 2)
+            .padding(.bottom, V.Space.xs)
             ForEach(items, id: \.self) { item in
-                SidebarRow(item: item, isSelected: selection == item) {
+                SidebarRow(item: item, groupTint: tint, isSelected: selection == item) {
                     onNavigate(item)
                 }
             }
@@ -543,6 +548,7 @@ private struct VantageSidebar: View {
 
 private struct SidebarRow: View {
     let item: NavItem
+    let groupTint: Color
     let isSelected: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -551,12 +557,12 @@ private struct SidebarRow: View {
         Button(action: action) {
             HStack(spacing: V.Space.s) {
                 Image(systemName: item.symbol)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                     .frame(width: 17)
-                    .foregroundStyle(isSelected ? V.accent : V.textSecondary)
+                    .foregroundStyle(isSelected ? V.accent : (hovering ? groupTint : groupTint.opacity(0.78)))
                 Text(item.title)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? V.text : V.textSecondary)
+                    .foregroundStyle(isSelected ? V.text : (hovering ? V.text : V.textSecondary))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, V.Space.s + 2)
@@ -566,13 +572,13 @@ private struct SidebarRow: View {
                     .fill(isSelected ? V.accentSoft : (hovering ? V.fill : .clear))
             )
             .overlay(alignment: .leading) {
-                // An emerald spine marks selection without a heavy fill.
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(V.accent)
-                    .frame(width: 2.5, height: 14)
+                    .frame(width: 3, height: 15)
                     .opacity(isSelected ? 1 : 0)
                     .offset(x: -1)
             }
+            .offset(x: hovering && !isSelected && V.motionAllowed ? 2 : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -580,8 +586,8 @@ private struct SidebarRow: View {
         .help(item.title)
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .animation(V.motionAllowed ? V.quick : nil, value: hovering)
-        .animation(V.motionAllowed ? V.quick : nil, value: isSelected)
+        .animation(V.motionAllowed ? V.spring : nil, value: hovering)
+        .animation(V.motionAllowed ? V.spring : nil, value: isSelected)
     }
 }
 
