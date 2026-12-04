@@ -5922,7 +5922,7 @@ Accepting the green suite (5789 passed) as given; this pass was product work onl
 
 One honest note about that verification: my first attempt failed with `No module named 'uvicorn'` because I launched `run.py` directly. The app sets `PYTHONPATH` to `Resources/site-packages` (`BackendManager`), and with that — the way the app actually runs it — everything works. So the bundle is sound, but `--check` certifying `Resources/site-packages` is not the same as the interpreter finding them; the app is what supplies the path. Recorded rather than changed, because altering it would touch the launch path that was just proven.
 
-**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The candidate current as of this writing is the one named in the latest update at the bottom of this file (frozen candidate `ba1ea72`, successor being finalized on 2026-12-04). It was **not** replaced — that needs explicit authorization.
+**Installed application is stale:** `/Applications/Vantage.app` is revision `81287f5` (version 0.2.0, 2026-11-23). The candidate current as of this writing is `c3bdedf` (see the 2026-12-04 update at the bottom of this file). It was **not** replaced — that needs explicit authorization.
 
 ## 33. Workspace completion and release closure — 2026-11-26
 
@@ -10153,3 +10153,48 @@ mirrored, DMG sha256
 live credentials for AI Studio/ActionMesh, in-process-only registry evidence,
 an Xcode install to run the remaining 16 XCTest files, and installation/push
 remaining the owner's explicit act.
+
+---
+
+## 2026-12-04 (later) — superseded by `c3bdedf`
+
+The `ba1ea72` candidate was found to carry an **incomplete P0 security fix**.
+An independent re-review proved the first diff-apply guard still wrote the real
+target for a `<TAB>timestamp` header and could delete an untracked file with
+`ok=True`; a second review found the collection matcher excused a broken task
+whose module name only appeared at line-end. Corrected across `cd7a34a`,
+`350f02a`, `6f1471e` (details and the eight closed holes in
+`docs/ACP_REPORT.md` §"The S1 fix was incomplete"). The write guard now derives
+its targets from `git apply --numstat -z` (git's own decoder) and refuses
+deletes/renames/mode-changes/symlinks before anything is written.
+
+**Definitive full suite on `6f1471e`** (recorded, clean tree, exit 1):
+**6839 passed, 1 failed, 97 skipped, 1 xfailed, 981.1 s**. The one failure is
+`test_no_code_changed_between_the_manifest_and_head`, the stale-candidate guard
+correctly naming the code changed after the then-frozen `ba1ea72`; it is
+resolved by the rebuild below, not a product defect. The skip count rose
+87→97 against the `154dd20` run; no skip decision reads the four non-test
+modules that changed, and the live-model gates (`127.0.0.1:1234`) account for
+several, but the delta is **not fully attributed** and is recorded as such
+rather than claimed environmental without proof.
+
+**Candidate rebuilt at `c3bdedf`** from a clean frozen tree: swift release build
+exit 0, bundle assembled and ad-hoc signed, DMG `115067275` bytes, sha256
+`271dc4eaea0289768d0905dfd1dfab7257ff0ff829f16746cc67f7547d51a1b0`. Manifest
+contract **10/10** (including the stale guard, now green). Packaged acceptance
+**PASS** on the bundle itself: backend answered `0.2.0@c3bdedf`,
+`code.stale=false`, dashboard `200` from the bundle's own directory. The
+mounted DMG carries the same stamped provenance. Vault
+`releases/v33/c3bdedf/271dc4ea…` tracked + mirrored and verified there. Vault /
+mirror / manifest / package tests **31/31**.
+
+**Adversarial probe of the corrected guard** (real `_apply_diff`, filesystem
+audited after each): tab-timestamp→test, quoted-octal→test, delete-untracked,
+rename, symlink-120000, mode-change, out-of-`only`-scope, `../` traversal,
+absolute path, `.git/` path — **all refused with the tree intact**; a plain edit
+and a new file still apply; a partial patch (good edit + bad hunk) leaves both
+files byte-identical.
+
+**Verdict: CONDITIONAL GO on `c3bdedf`** — same owner credentials as before
+(AI Studio/ActionMesh, Xcode for the 16 XCTest files), installation and push
+remain the owner's explicit act, and the skip delta above stays honest-untriaged.

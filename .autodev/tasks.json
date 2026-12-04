@@ -3211,6 +3211,21 @@
         "capability registry is in-process only (not persisted)",
         "installation/push remains the owner's explicit act"
       ]
+    },
+    "campaign-8-p0-guard-correction": {
+      "id": "campaign-8-p0-guard-correction",
+      "title": "Campaign 8: correct the diff-apply write guard and re-freeze the candidate at c3bdedf",
+      "status": "implemented_not_accepted",
+      "evidence": [
+        "Independent re-review proved the ba1ea72 S1 fix incomplete (tab-timestamp header, untracked delete, rename, symlink, non-git, scope, atomicity, matcher line-end).",
+        "Corrected cd7a34a, 350f02a, 6f1471e; write guard now uses git apply --numstat -z and refuses delete/rename/mode-change/symlink before writing.",
+        "Adversarial probe: 12 vectors refused with tree intact; plain edit + new file apply; partial patch leaves tree unchanged.",
+        "Definitive full suite on 6f1471e: 6839 passed, 1 failed (stale-candidate guard), 97 skipped, 1 xfailed, exit 1.",
+        "Candidate rebuilt at c3bdedf (clean): DMG sha256 271dc4ea..., manifest 10/10, packaged acceptance PASS (0.2.0@c3bdedf, stale=false, dashboard 200).",
+        "Vault releases/v33/c3bdedf/271dc4ea... tracked + mirrored; vault/mirror/manifest/package 31/31.",
+        "NOT fully explained: skip count 87->97 between the 154dd20 and 6f1471e runs; recorded as untriaged, not claimed environmental."
+      ],
+      "remaining": "Owner credentials (AI Studio/ActionMesh), Xcode for 16 XCTest files, installation and push are the owner's explicit act."
     }
   }
 }
