@@ -849,3 +849,27 @@ a tree that was being edited during the run, not a code defect.)
   `swift build`/`codesign`/`hdiutil` pipeline (per-link Mach-O UUID, APFS volume
   UUID, timestamps). Provenance-consistency (manifest + digest) is the honest
   contract today.
+
+## Final post-freeze suite — PASS
+
+`.venv/bin/python scripts/record_full_suite.py` on the committed tree
+`a4bcbee` (clean; every commit after the frozen `c3bdedf` is docs/evidence —
+manifest and vault contracts verified at HEAD), 2026-12-04T11:28:59:
+
+| metric | value |
+|---|---|
+| passed | **6841** |
+| failed | **0** |
+| skipped | 97 |
+| xfailed | 1 |
+| duration | 1017.0 s (16:57) |
+| exit | **0** |
+| verdict | **PASS** |
+
+The previously-failing `test_no_code_changed_between_the_manifest_and_head` is
+green because the artifact now names the frozen `c3bdedf` and the later commits
+are docs/evidence only. Record: `build/artifacts/full-suite.json`; log at
+`build/artifacts/full-suite.log`. The 97 skips are the honest-prerequisite kind
+(live model server on `127.0.0.1:1234`, live credentials, GUI/hardware) — see
+PROJECT_STATUS's note that the 87→97 delta vs the earlier `154dd20` run is not
+fully attributed.
