@@ -299,6 +299,7 @@ struct BrowserView: View {
 
     /// Send one sentence through the ordinary command path and show what the
     /// server said. Approval is surfaced, never decided here.
+    @discardableResult
     private func send(_ text: String) async -> SendOutcome {
         isWorking = true
         awaitingApproval = false

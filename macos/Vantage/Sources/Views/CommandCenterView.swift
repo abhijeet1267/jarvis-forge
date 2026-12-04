@@ -226,8 +226,10 @@ struct CommandCenterView: View {
         .navigationTitle("Command Center")
         .onAppear {
             voice.onFinalTranscript = { text in
-                inputText = text
-                voice.lastComposerWasSpeech = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { return }
+                inputText = cleaned
+                voice.lastComposerWasSpeech = true
                 Task { await sendCommand() }
             }
             Task {
@@ -814,7 +816,9 @@ struct CommandCenterView: View {
         // appears while the provider is still writing it.
         if let result = await MacControlCoordinator.shared.handleCommandCenter(text) {
             let answer = chat.recordLocalResult(text: text, result: result)
-            if answer.role == .assistant, !answer.text.isEmpty { voice.speak(answer.text) }
+            if (answer.role == .assistant || answer.role == .tool), !answer.text.isEmpty {
+                voice.speak(answer.text)
+            }
             return
         }
         if let answer = await chat.sendStreaming(text, source: turnSource) {

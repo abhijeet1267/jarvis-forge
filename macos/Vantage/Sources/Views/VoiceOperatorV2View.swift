@@ -76,8 +76,7 @@ struct VoiceOperatorV2View: View {
     /// this view asks to stop and cleared when the transcript (or a failure)
     /// arrives; it is the fact behind `.transcribing`.
     @State private var awaitingFinalTranscript = false
-    /// True while a press-and-hold recording is active, so release stops it.
-    @State private var heldToTalk = false
+
     /// One hands-free submission per recording, so a repeated final callback
     /// cannot run the same sentence twice.
     @State private var handsFreeSubmitted = false
@@ -235,10 +234,12 @@ struct VoiceOperatorV2View: View {
             if message != nil, !voice.isRecording { endTranscribing() }
         }
         .onDisappear {
-            // The phase does not outlive the screen; a guard that fired later
-            // would mutate state of a view nobody is looking at.
+            if voice.isRecording {
+                voice.stopRecording()
+            }
             transcribeGuard?.cancel()
             transcribeGuard = nil
+            awaitingFinalTranscript = false
         }
     }
 
@@ -836,7 +837,8 @@ struct VoiceOperatorV2View: View {
     /// approval path produces a new message too.
     private func speakLast() async {
         guard let last = chat.conversation.messages.last,
-              last.role == .assistant, !last.text.isEmpty else { return }
+              (last.role == .assistant || last.role == .tool),
+              !last.text.isEmpty else { return }
         voice.speak(last.text)
     }
 }
