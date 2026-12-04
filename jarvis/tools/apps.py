@@ -452,8 +452,8 @@ async def close_app(ctx: ToolContext, app: str = "") -> "object":
 
     target = ctx.apps.launch_target(spec, platform=ctx.platform)
     if ctx.platform == "macos":
-        script = f'tell application "{target}" to quit'
-        code, _out, err = await run_command(["osascript", "-e", script])
+        script = 'on run argv\ntell application (item 1 of argv) to quit\nend run'
+        code, _out, err = await run_command(["osascript", "-e", script, str(target)])
     else:
         return fail(
             "close_app",
@@ -495,9 +495,11 @@ async def close_app(ctx: ToolContext, app: str = "") -> "object":
 #: Ask an application to come forward. Verified afterwards by reading the
 #: frontmost application back, because "the AppleScript exited 0" is not the same
 #: fact as "that window is now in front".
-_ACTIVATE = '''
-tell application "{target}" to activate
-'''
+_ACTIVATE = (
+    'on run argv\n'
+    'tell application (item 1 of argv) to activate\n'
+    'end run'
+)
 
 async def focus_app(ctx: ToolContext, app: str = "") -> "object":
     """Bring an already-running application to the front.
@@ -524,7 +526,7 @@ async def focus_app(ctx: ToolContext, app: str = "") -> "object":
 
     target = ctx.apps.launch_target(spec, platform=ctx.platform)
     code, _out, err = await run_command(
-        ["osascript", "-e", _ACTIVATE.format(target=target)], timeout=ACTIVATE_TIMEOUT_S)
+        ["osascript", "-e", _ACTIVATE, str(target)], timeout=ACTIVATE_TIMEOUT_S)
     if code != 0:
         detail = (err or "").strip()
         if "-1728" in detail or "can't get application" in detail.lower():

@@ -22,16 +22,18 @@ class ObservationEngine:
     def verify_application_running(app_name: str) -> Tuple[bool, Optional[str]]:
         """Verify application is actually running."""
         
-        # Try osascript first (most accurate)
+        # Try osascript first (most accurate), passing app_name via argv so
+        # quotes/backslashes cannot inject AppleScript.
         try:
-            script = f'''
-            tell application "System Events"
-                exists (every application process whose name contains "{app_name}")
-            end tell
-            '''
-            
+            script = (
+                'on run argv\n'
+                'tell application "System Events" to exists '
+                '(every application process whose name contains (item 1 of argv))\n'
+                'end run'
+            )
+
             result = subprocess.run(
-                ['osascript', '-e', script],
+                ['osascript', '-e', script, str(app_name)],
                 capture_output=True,
                 text=True,
                 timeout=5

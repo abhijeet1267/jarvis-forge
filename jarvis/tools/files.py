@@ -851,9 +851,14 @@ async def delete_file(ctx: ToolContext, path: str = "", permanent: bool = False)
             )
         log.info("trash move failed", extra_fields={"error": error})
 
-        # Fallback: ask Finder (requires Automation permission).
-        script = f'tell application "Finder" to delete POSIX file "{target}"'
-        code, _out, err = await run_command(["osascript", "-e", script], timeout=15.0)
+        # Fallback: ask Finder (requires Automation permission). Pass target via
+        # argv so quotes/backslashes in filenames can never inject AppleScript.
+        script = (
+            'on run argv\n'
+            'tell application "Finder" to delete POSIX file (item 1 of argv)\n'
+            'end run'
+        )
+        code, _out, err = await run_command(["osascript", "-e", script, str(target)], timeout=15.0)
         if code != 0:
             return fail(
                 "delete_file",
