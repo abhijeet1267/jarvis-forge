@@ -76,14 +76,20 @@ report. Missions re-evaluate policy per step (`missions_routes.py:1074`).
 
 ## Open items (not yet fixed at time of writing)
 
-- P1 — `ProvidersView.swift` + `ProviderCard`/`AddProviderSheet`/`SelectionInfoView`
-  (~600 lines) are dead UI; a maintainer editing them changes nothing at runtime.
-- P1 — cancelled/timed-out Developer Team run can leak its worktree + branch
-  (`agent_team.py:566-578`: cleanup only after a successful `gather`).
-- P2 — `/confirm` reply says "I did nothing" while the approval lands
-  (`app.py` retarget → generic dispatcher reports unknown tool).
 - P2 — `verify_packaged_app.sh` is blocked by the instance guard while the
   production app is running.
 - P2 — empty declared `writes` disables the team's ownership check.
 - P3 — 17 unlabeled `Picker("")` sites and several icon-only controls need
   accessibility labels (native UI audit, 2026-12-04).
+- P2 — route health is in-memory; a previously verified provider that now fails
+  reads "No route observations yet" after a restart until re-tested.
+
+### Fixed after this registry was first written
+
+- `ProvidersView.swift` was unreferenced dead UI — removed (`9bbfa3a`).
+- A cancelled/timed-out Developer Team run leaked its worktree and branch —
+  cleanup now runs on that path (`57c65e1`).
+- `POST /n8n/workflows/{key}/run` ran a consequential workflow on a body flag
+  with no approval record — it now requires one (`5973ea4`).
+- `ActivityView` rendered the server's `granted` outcome as a meaningless grey
+  circle — it now has an icon and colour (`2a8de33`).
