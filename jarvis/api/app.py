@@ -3346,7 +3346,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                 status_code=403,
                 detail=f"That plan was not approved (state: {record.get('state')}). "
                        "Nothing was run.")
-        approved_plan = _TEAM_PLANS.pop(confirmed_id, None)
+        approved_plan = _TEAM_PLANS.get(confirmed_id)
         if not approved_plan:
             raise HTTPException(
                 status_code=410,
@@ -3356,7 +3356,9 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
         # against `approved_plan["path"]`; running it (and auto-merging it) against
         # a different directory the resume request names would be a different
         # operation than the person approved (measured 2026-12-04: a plan for repo
-        # A ran and integrated into repo B). Bind it: refuse a path change.
+        # A ran and integrated into repo B). Bind it: refuse a path change
+        # *before* popping so a mismatched resume cannot destroy the valid plan
+        # waiting for the approved project.
         approved_path = approved_plan.get("path")
         if approved_path is not None and str(approved_path) != str(path):
             raise HTTPException(
@@ -3365,6 +3367,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                         f"({approved_path}); it will not run against {path}. "
                         "Run the goal again for this project."),
             )
+        _TEAM_PLANS.pop(confirmed_id, None)
         report = await AgentTeam().run(
             path,
             approved_plan["tasks"],
@@ -5557,140 +5560,6 @@ async def prepare_meeting(body: dict = Body(None), _: None = Protected) -> Dict[
     """
     body = body or {}
     return build_meeting_briefing(str(body.get("meeting") or "").strip())
-
-
-def _as_local(value: Any) -> Any:
-    """A stored datetime as aware local time, so comparisons never mix tz-naive and aware."""
-    if value is None or getattr(value, "tzinfo", None) is not None:
-        return value
-    return value.astimezone()
-
-
-def build_meeting_briefing(wanted: str = "") -> Dict[str, Any]:
-    """Assemble a meeting briefing from real calendar, planner and mail data.
-
-    Extracted from the route so the chat path and the HTTP path produce the same
-    answer: "prepare me for the next meeting" used to fall to `next_event` and
-    report only the time, while the same words on the planner page produced a
-    full brief.
-    """
-    from datetime import datetime as _dt, timedelta as _td
-
-    from ..integrations.calendar_provider import get_calendar_provider, read_status
-
-    now = _dt.now().astimezone()
-    horizon = now + _td(days=14)
-    steps: List[str] = []
-    empty = {"meeting": None, "related_email": [], "related_tasks": [],
-             "talking_points": [], "workflow": steps}
-
-    try:
-        result = get_calendar_provider(get_settings()).list_events(
-            now - _td(hours=1), horizon, limit=200)
-    except Exception as exc:
-        steps.append(f"calendar read failed ({str(exc)[:60]})")
-        return {"ok": False, "reason": "calendar could not be read", **empty}
-    if not read_status(result).read_succeeded:
-        steps.append("calendar could not be read")
-        return {"ok": False, "reason": "calendar could not be read", **empty}
-
-    events = list(result)
-    steps.append(f"read {len(events)} calendar event(s) in the next two weeks")
-
-    if wanted:
-        needle = wanted.lower()
-        matches = [e for e in events if needle in (e.title or "").lower()]
-        if not matches:
-            return {"ok": False,
-                    "reason": f"no meeting matching {wanted!r} in the next two weeks", **empty}
-        if len(matches) > 1:
-            return {"ok": False, "reason": "more than one meeting matches",
-                    "candidates": [e.as_dict() for e in matches[:5]], **empty}
-        meeting = matches[0]
-    else:
-        upcoming = [e for e in events if _as_local(e.start) >= now]
-        if not upcoming:
-            return {"ok": False, "reason": "no upcoming meeting in the next two weeks", **empty}
-        meeting = min(upcoming, key=lambda e: _as_local(e.start))
-
-    steps.append(f"selected {meeting.title or '(untitled event)'}")
-
-    related_tasks: List[Dict[str, Any]] = []
-    try:
-        for task in get_core().planner_service.list_tasks():
-            hay = f"{task.title} {task.detail}".lower()
-            if meeting.title and meeting.title.lower() in hay:
-                related_tasks.append({"task_ref": task.task_ref, "title": task.title,
-                                      "due_at": task.due_at.isoformat() if task.due_at else None})
-        steps.append(f"matched {len(related_tasks)} open task(s)")
-    except Exception as exc:
-        steps.append(f"planner read failed ({str(exc)[:60]})")
-
-    import re as _re
-
-    queries = [meeting.title] if meeting.title else []
-    queries += _re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", meeting.description or "")
-
-    related: List[Dict[str, Any]] = []
-    mail_error = ""
-    mail_read = False
-    try:
-        from ..integrations.email_provider import get_email_provider
-
-        mail = get_email_provider(get_settings())
-        seen: set = set()
-        for q in queries[:3]:
-            if not q:
-                continue
-            found = mail.search(query=q, limit=5)
-            if not read_status(found).read_succeeded:
-                mail_error = "mailbox could not be read"
-                continue
-            mail_read = True
-            for m in found:
-                if m.uid in seen:
-                    continue
-                seen.add(m.uid)
-                related.append({"uid": m.uid, "subject": m.subject, "from": m.sender,
-                                "date": m.date, "snippet": m.snippet})
-        steps.append(
-            f"searched the mailbox ({len(related)} related message(s))" if mail_read
-            else "mailbox could not be read")
-    except Exception as exc:
-        mail_error = f"mailbox read failed: {str(exc)[:80]}"
-        steps.append("mailbox read failed")
-
-    points: List[str] = []
-    if related:
-        points.append(f"{len(related)} related message(s): "
-                      + "; ".join(m["subject"] or "(no subject)" for m in related[:3]))
-    if related_tasks:
-        points.append(f"{len(related_tasks)} open task(s) mention this meeting.")
-    if meeting.description:
-        points.append("Agenda/notes: " + meeting.description[:200])
-    if meeting.location:
-        points.append(f"Location: {meeting.location}")
-    if not points:
-        points.append("No related mail, tasks or agenda found for this meeting.")
-
-    where = " ".join(filter(None, [meeting.location, meeting.description]))
-
-    return {
-        "ok": True,
-        "meeting": meeting.as_dict(),
-        "related_email": related,
-        "related_tasks": related_tasks,
-        "talking_points": points,
-        "email_error": mail_error,
-        "conflict": _meeting_conflict(events, meeting),
-        "prep_actions": [
-            {"action": "search_events", "params": {"query": meeting.title or ""}},
-            {"action": "open_meeting", "params": {"meeting": meeting.title or "",
-                                                  "join_url": _join_url(where)}},
-        ],
-        "workflow": steps,
-        "note": "A briefing assembled from real data \u2014 Vantage prepared it and does not attend the meeting. Nothing was sent or changed.",
-    }
 
 
 def _calling_available() -> bool:

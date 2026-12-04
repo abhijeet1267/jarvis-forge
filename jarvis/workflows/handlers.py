@@ -11,6 +11,8 @@ All handlers use approved mechanisms with verification before reporting success.
 
 from __future__ import annotations
 
+import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -99,6 +101,11 @@ class ApplicationHandler:
             return {"success": False, "application": normalized, "message": str(e)}
     
     @staticmethod
+    def _is_safe_app_name(app_name: str) -> bool:
+        """Reject quotes, backslashes, or control characters that could inject AppleScript."""
+        return bool(app_name) and bool(re.fullmatch(r"[A-Za-z0-9 ._\-+]+", app_name))
+
+    @staticmethod
     def _is_running(app_name: str) -> bool:
         """Check if application is currently running.
 
@@ -108,6 +115,8 @@ class ApplicationHandler:
         "cursor" -- which then made END_WORKDAY fail with a misleading message and
         made OPEN_WORKSPACE claim a launch it had not performed.
         """
+        if not ApplicationHandler._is_safe_app_name(app_name):
+            return False
         try:
             # Try using osascript to get running apps
             script = f'''
@@ -125,7 +134,7 @@ class ApplicationHandler:
             
             if result.returncode == 0:
                 return "true" in result.stdout.lower()
-        except:
+        except Exception:
             pass
         
         # Fallback: check process list
@@ -191,6 +200,13 @@ class ApplicationHandler:
         ``was_running`` was also hardcoded True without ever being checked.
         """
         normalized = ApplicationHandler._normalize_app_name(name)
+        if not ApplicationHandler._is_safe_app_name(normalized):
+            return {
+                "success": False,
+                "application": normalized,
+                "was_running": False,
+                "message": "Invalid application name",
+            }
 
         if not ApplicationHandler._is_running(normalized):
             return {
@@ -262,6 +278,8 @@ class ApplicationHandler:
     def focus_application(name: str) -> Dict[str, Any]:
         """Bring application to foreground."""
         normalized = ApplicationHandler._normalize_app_name(name)
+        if not ApplicationHandler._is_safe_app_name(normalized):
+            return {"success": False, "application": normalized, "message": "Invalid application name"}
         
         try:
             script = f'''
@@ -422,9 +440,20 @@ class FileControlHandler:
     
     @staticmethod
     def _is_protected(path: Path) -> bool:
-        """Check if path is protected."""
-        path_str = str(path.absolute())
-        return any(path_str.startswith(p) for p in FileControlHandler.PROTECTED_PATHS)
+        """Check if path is protected (system roots + sensitive user stores)."""
+        resolved = path.expanduser().resolve(strict=False)
+        path_str = str(resolved)
+        extra_roots = (
+            "/System", "/usr", "/bin", "/sbin", "/etc", "/Library", "/var/db",
+            str(Path.home() / ".ssh"),
+            str(Path.home() / ".jarvis-forge"),
+            str(Path.home() / ".aws"),
+            str(Path.home() / ".gnupg"),
+        )
+        for root in (*FileControlHandler.PROTECTED_PATHS, *extra_roots):
+            if path_str == root or path_str.startswith(root.rstrip("/") + "/"):
+                return True
+        return False
 
 
 class ShellExecutor:
@@ -442,17 +471,39 @@ class ShellExecutor:
         '> /dev/', '< /dev/', 'sudo rm', 'shutdown', 'reboot',
         'kill -9', 'swapoff', 'swap', 'fsck', 'mount',
     ]
+    SHELL_OPERATOR_TOKENS = frozenset({";", "&", "&&", "|", "||", ">", ">>", "<", "<<"})
+    SHELL_SUBST_RE = re.compile(r"`|\$\(|[\n\r]")
+    SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|CREDENTIAL)", re.I)
+
+    @staticmethod
+    def _parse_safe_argv(command: str) -> Tuple[Optional[List[str]], str]:
+        """Parse command into argv without shell invocation, rejecting shell operators."""
+        if ShellExecutor.SHELL_SUBST_RE.search(command):
+            return None, "Shell metacharacters are not allowed"
+        try:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
+            lexer.whitespace_split = False
+            tokens = list(lexer)
+        except ValueError as exc:
+            return None, f"Invalid command syntax: {exc}"
+        if any(tok in ShellExecutor.SHELL_OPERATOR_TOKENS for tok in tokens):
+            return None, "Shell metacharacters are not allowed"
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            return None, f"Invalid command syntax: {exc}"
+        return argv, ""
     
     @staticmethod
     def execute_command(command: str, working_dir: Optional[str] = None,
                        timeout: int = 30, safe_mode: bool = True,
                        env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        """Execute a shell command with safety restrictions.
+        """Execute an allowlisted command without invoking a shell (shell=False).
 
         ``env`` is a small overlay, not a replacement: it is applied on top of
-        the current environment with ``${NAME}`` referring to the inherited
-        value, so a step can put a directory first on ``PATH`` without losing
-        everything else.
+        the scrubbed environment with ``${NAME}`` referring to the inherited
+        value, while dropping secret-shaped keys so an overlay cannot re-open
+        the credential boundary.
         """
         
         # Safety check
@@ -466,44 +517,57 @@ class ShellExecutor:
                         "success": False,
                         "exit_code": -1,
                         "blocked": True,
+                        "stdout": "",
+                        "stderr": "",
                         "reason": f"Dangerous command blocked: {pattern}"
                     }
             
-            # Extract first word to check against allowlist
-            first_word = command.split()[0] if command.split() else ""
+            argv, parse_err = ShellExecutor._parse_safe_argv(command)
+            if argv is None:
+                return {
+                    "success": False,
+                    "exit_code": -1,
+                    "blocked": True,
+                    "stdout": "",
+                    "stderr": "",
+                    "reason": parse_err,
+                }
+            
+            first_word = argv[0] if argv else ""
             
             if first_word not in ShellExecutor.ALLOWED_COMMANDS:
                 return {
                     "success": False,
                     "exit_code": -1,
                     "blocked": True,
+                    "stdout": "",
+                    "stderr": "",
                     "reason": f"Command not in allowlist: {first_word}"
                 }
+        else:
+            argv = shlex.split(command)
         
         try:
             # Set working directory
             cwd = Path(working_dir) if working_dir else Path.cwd()
 
-            # A SCRUBBED base environment: this is shell=True with workflow args
-            # that can carry model text, so it must not inherit provider keys or a
-            # real $JARVIS_HOME/api_token. The caller's small overlay (e.g. putting
-            # the venv first on PATH) is applied on top of the scrub.
+            # A SCRUBBED base environment: never inherit provider keys or a
+            # real $JARVIS_HOME/api_token. Drop secret-shaped keys from any
+            # caller overlay too.
             child_env = scrubbed_child_env(cwd)
             if env:
                 import os
 
                 for key, value in env.items():
+                    if ShellExecutor.SECRET_ENV_RE.search(str(key)):
+                        continue
                     child_env[key] = str(value).replace("${" + key + "}",
                                                         str(os.environ.get(key, "")))
 
-            # Run the command in its own process group. `subprocess.run` kills
-            # only the shell on timeout; anything the shell started (a test
-            # suite, a build) survives as an orphan -- a timed-out RUN_TESTS
-            # step left a full pytest run alive, reparented to launchd, and
-            # the next attempt stacked another one on top.
+            # Run directly with shell=False in its own process group.
             result = subprocess.run(
-                command,
-                shell=True,
+                argv,
+                shell=False,
                 cwd=cwd,
                 capture_output=True,
                 text=True,
@@ -585,44 +649,24 @@ class BrowserControlHandler:
             detection = BrowserControlHandler.detect_browser()
             browser_name = detection.get("browser") or "Safari"
         
+        clean_url = (url or "").strip()
+        if not clean_url.startswith(("http://", "https://")) or any(ch in clean_url for ch in ('"', "'", "\n", "\r", " ")):
+            return {"success": False, "browser": browser_name, "url": url, "message": "Only valid http(s) URLs are allowed"}
+        if not ApplicationHandler._is_safe_app_name(browser_name):
+            return {"success": False, "browser": browser_name, "url": url, "message": "Invalid browser name"}
+
         try:
-            # Use AppleScript for Safari specifically
-            if "Safari" in browser_name:
-                script = f'''
-                tell application "Safari"
-                    set newtab to make new tab at top of windows 1 with properties {{URL:"{url}"}}
-                    activate
-                end tell
-                '''
-            elif "Chrome" in browser_name:
-                script = f'''
-                tell application "Google Chrome"
-                    do shell script "open -a GoogleChrome \"{url}\""
-                    activate
-                end tell
-                '''
-            else:
-                # Generic: use open command
-                result = subprocess.run(['open', '-a', browser_name, url], 
-                                      capture_output=True, text=True, timeout=10)
-                return {
-                    "success": result.returncode == 0,
-                    "browser": browser_name,
-                    "url": url,
-                    "message": "Navigation initiated"
-                }
-            
+            # Always use argv list via `open -a` rather than string-interpolated AppleScript/shell.
             result = subprocess.run(
-                ['osascript', '-e', script],
+                ['open', '-a', browser_name, clean_url],
                 capture_output=True,
                 text=True,
-                timeout=15
+                timeout=10,
             )
-            
             return {
                 "success": result.returncode == 0,
                 "browser": browser_name,
-                "url": url,
+                "url": clean_url,
                 "message": "Navigation successful" if result.returncode == 0 else f"Failed: {result.stderr.strip()}"
             }
             

@@ -283,3 +283,11 @@ def test_a_resume_cannot_retarget_the_plan_at_a_different_project(
         f"a plan for {plan_repo} ran against {other_repo}: {caught.value}"
     assert "path" not in ran_against, "the team ran against a project it was not approved for"
 
+    # A mismatched resume must NOT destroy the valid plan waiting for repo-a.
+    res = asyncio.run(_api_module().coding_team(
+        {"goal": "g", "path": str(plan_repo),
+         "confirmation_id": "confirm-team-1"}, _=None))
+    assert res["ok"] is True
+    assert ran_against.get("path") == str(plan_repo)
+
+

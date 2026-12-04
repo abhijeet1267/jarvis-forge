@@ -411,11 +411,13 @@ class RuntimeSupervisor:
     
     def _start_voice(self, instance: ServiceInstance) -> bool:
         """Start voice runtime."""
-        from ..voice.runtime import VoiceRuntime
-        
+        from ..voice import VoiceSession
+
         try:
-            runtime = VoiceRuntime.get_instance(enabled=True)
-            log.info("voice runtime started")
+            # Verify the canonical voice subsystem is importable; the actual
+            # session is owned lazily by jarvis.api.app.get_voice().
+            _ = VoiceSession
+            log.info("voice subsystem ready")
             return True
         except Exception as e:
             log.error(f"voice startup failed: {e}")

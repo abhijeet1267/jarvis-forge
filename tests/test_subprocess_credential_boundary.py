@@ -190,3 +190,56 @@ def test_named_db_registry_credentials_do_not_reach_a_child(monkeypatch):
     child = execenv.scrubbed_child_env("/tmp/work")
     for k in leaks:
         assert k not in child, f"credential variable {k} leaked into the child env"
+
+
+def test_shell_executors_block_metacharacter_injection():
+    """ShellExecutor must refuse shell chaining/substitution metacharacters (shell=False)."""
+    from jarvis.agent.executor import ShellExecutor as AgentShell
+    from jarvis.workflows.handlers import ShellExecutor as WorkflowShell
+
+    payloads = [
+        "echo ok; id",
+        "echo ok && whoami",
+        "echo ok | cat",
+        "echo $(whoami)",
+        "echo `whoami`",
+        "echo ok\nid",
+    ]
+    for cls in (AgentShell, WorkflowShell):
+        for payload in payloads:
+            res = cls.execute_command(payload)
+            assert res["success"] is False and res.get("blocked") is True, (
+                f"{cls} failed to block injection payload {payload!r}: {res}"
+            )
+
+
+def test_handlers_block_applescript_and_protected_user_paths(tmp_path):
+    """AppleScript injection and sensitive user directories must be refused."""
+    from jarvis.workflows.handlers import (
+        ApplicationHandler, BrowserControlHandler, FileControlHandler as WorkflowFiles,
+    )
+    from jarvis.agent.executor import (
+        ApplicationControlHandler, FileControlHandler as AgentFiles,
+    )
+
+    bad_app = 'Safari" & do shell script "id'
+    assert ApplicationHandler._is_running(bad_app) is False
+    assert ApplicationHandler.quit_application(bad_app)["success"] is False
+    assert ApplicationHandler.focus_application(bad_app)["success"] is False
+    assert ApplicationControlHandler.quit_application(bad_app)["success"] is False
+
+    bad_url = 'https://example.com" & do shell script "id'
+    assert BrowserControlHandler.navigate_url(bad_url, "Google Chrome")["success"] is False
+    assert BrowserControlHandler.navigate_url("javascript:alert(1)", "Safari")["success"] is False
+
+    for cls in (WorkflowFiles, AgentFiles):
+        assert cls._is_protected(Path.home() / ".ssh" / "id_rsa") is True
+        assert cls._is_protected(Path.home() / ".jarvis-forge" / "api_token") is True
+
+    # AgentFiles.delete_file must handle directory deletion without NameError (missing shutil).
+    victim_dir = tmp_path / "to_remove"
+    victim_dir.mkdir()
+    (victim_dir / "a.txt").write_text("hi")
+    res = AgentFiles.delete_file(str(victim_dir))
+    assert res["success"] is True and not victim_dir.exists()
+

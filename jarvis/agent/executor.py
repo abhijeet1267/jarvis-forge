@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -223,9 +226,10 @@ class ToolExecutor:
         
         if tool_name == "open_application":
             app_name = args.get("application", "")
+            running = self._verify_application_running(app_name)
             return {
-                "success": self._verify_application_running(app_name),
-                "details": f"Safari running={self._process_exists('com.apple.Safari')}"
+                "success": running,
+                "details": f"{app_name} running={running}"
             }
         
         elif tool_name == "quit_application":
@@ -275,7 +279,7 @@ class ToolExecutor:
             )
             lines = result.stdout.strip().split('\n')
             return any(process_name in line for line in lines)
-        except:
+        except Exception:
             return False
     
     def _process_exists_by_bundle(self, bundle_id: str) -> bool:
@@ -290,7 +294,7 @@ class ToolExecutor:
                 apps = result.stdout.strip().split('\n')
                 return any(bundle_id.replace('.', '').lower() in app.lower() 
                           for app in apps)
-        except:
+        except Exception:
             pass
         
         return False
@@ -323,8 +327,10 @@ class ApplicationControlHandler:
     @staticmethod
     def quit_application(name: str) -> Dict[str, Any]:
         """Close/quit an application."""
+        if not name or not re.fullmatch(r"[A-Za-z0-9 ._\-+]+", name):
+            return {"success": False, "application": name, "was_running": False, "message": "Invalid application name"}
         try:
-            # Use AppleScript to quit
+            # Use AppleScript to quit (name validated above)
             script = f'''
             tell application "{name}"
                 quit
@@ -385,11 +391,32 @@ class ShellExecutor:
         'rm -rf', 'dd ', 'mkfs', 'chmod 000', 'chown root',
         '> /dev/', '< /dev/', 'sudo rm', 'shutdown', 'reboot',
     ]
+    SHELL_OPERATOR_TOKENS = frozenset({";", "&", "&&", "|", "||", ">", ">>", "<", "<<"})
+    SHELL_SUBST_RE = re.compile(r"`|\$\(|[\n\r]")
+
+    @staticmethod
+    def _parse_safe_argv(command: str) -> Tuple[Optional[List[str]], str]:
+        """Parse command into argv without shell invocation, rejecting shell operators."""
+        if ShellExecutor.SHELL_SUBST_RE.search(command):
+            return None, "Shell metacharacters are not allowed"
+        try:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
+            lexer.whitespace_split = False
+            tokens = list(lexer)
+        except ValueError as exc:
+            return None, f"Invalid command syntax: {exc}"
+        if any(tok in ShellExecutor.SHELL_OPERATOR_TOKENS for tok in tokens):
+            return None, "Shell metacharacters are not allowed"
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            return None, f"Invalid command syntax: {exc}"
+        return argv, ""
     
     @staticmethod
     def execute_command(command: str, working_dir: Optional[str] = None,
                        timeout: int = 30, safe_mode: bool = True) -> Dict[str, Any]:
-        """Execute a shell command with safety restrictions."""
+        """Execute an allowlisted command without invoking a shell (shell=False)."""
         
         # Safety check
         if safe_mode:
@@ -402,30 +429,44 @@ class ShellExecutor:
                         "success": False,
                         "exit_code": -1,
                         "blocked": True,
+                        "stdout": "",
+                        "stderr": "",
                         "reason": f"Dangerous command blocked: {pattern}"
                     }
             
-            # Extract first word to check against allowlist
-            first_word = command.split()[0] if command.split() else ""
+            argv, parse_err = ShellExecutor._parse_safe_argv(command)
+            if argv is None:
+                return {
+                    "success": False,
+                    "exit_code": -1,
+                    "blocked": True,
+                    "stdout": "",
+                    "stderr": "",
+                    "reason": parse_err,
+                }
+            
+            first_word = argv[0] if argv else ""
             
             if first_word not in ShellExecutor.ALLOWED_COMMANDS:
                 return {
                     "success": False,
                     "exit_code": -1,
                     "blocked": True,
+                    "stdout": "",
+                    "stderr": "",
                     "reason": f"Command not in allowlist: {first_word}"
                 }
+        else:
+            argv = shlex.split(command)
         
         try:
             # Set working directory
             cwd = Path(working_dir) if working_dir else Path.cwd()
 
-            # Run command with a SCRUBBED environment. This is shell=True with a
-            # command that can carry model/user text, so it must not inherit the
-            # backend's provider keys or expose $JARVIS_HOME/api_token to the shell.
+            # Run directly with shell=False and a SCRUBBED environment.
             result = subprocess.run(
-                command,
-                shell=True,
+                argv,
+                shell=False,
                 cwd=cwd,
                 capture_output=True,
                 text=True,
@@ -524,6 +565,17 @@ class FileControlHandler:
     
     @staticmethod
     def _is_protected(path: Path) -> bool:
-        """Check if path is protected."""
-        path_str = str(path.absolute())
-        return any(path_str.startswith(p) for p in FileControlHandler.PROTECTED_PATHS)
+        """Check if path is protected (system roots + sensitive user stores)."""
+        resolved = path.expanduser().resolve(strict=False)
+        path_str = str(resolved)
+        extra_roots = (
+            "/System", "/usr", "/bin", "/sbin", "/etc", "/Library", "/var/db",
+            str(Path.home() / ".ssh"),
+            str(Path.home() / ".jarvis-forge"),
+            str(Path.home() / ".aws"),
+            str(Path.home() / ".gnupg"),
+        )
+        for root in (*FileControlHandler.PROTECTED_PATHS, *extra_roots):
+            if path_str == root or path_str.startswith(root.rstrip("/") + "/"):
+                return True
+        return False
