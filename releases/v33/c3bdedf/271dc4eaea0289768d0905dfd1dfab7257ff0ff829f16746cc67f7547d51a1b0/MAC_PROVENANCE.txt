@@ -1,0 +1,3 @@
+version=0.2.0
+revision=c3bdedf
+working_tree=clean

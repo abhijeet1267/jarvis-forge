@@ -33,7 +33,8 @@ Status definitions:
 
 | Source revision | Full commit | Digest (directory name) | Binary | Record files |
 |---|---|---|---|---|
-| `10bb8ab` (**current accepted candidate**) | `10bb8ab0b8a0adbdb7e46cb926beaeab4085a286` | `3513a4d5b9d09b1819b0d274d8e237b4b0d75b4ee3ce4dd9c66bf6b65532b54e` | **AVAILABLE_VERIFIED** | README.md, SHA256 |
+| `c3bdedf` (**current candidate**, verified 2026-12-04) | `c3bdedf` | `271dc4eaea0289768d0905dfd1dfab7257ff0ff829f16746cc67f7547d51a1b0` | **AVAILABLE_VERIFIED** | README.md, SHA256, RELEASE_MANIFEST.json, MAC_PROVENANCE.txt |
+| `10bb8ab` | `10bb8ab0b8a0adbdb7e46cb926beaeab4085a286` | `3513a4d5b9d09b1819b0d274d8e237b4b0d75b4ee3ce4dd9c66bf6b65532b54e` | **AVAILABLE_VERIFIED** | README.md, SHA256 |
 | `3907f47` | `3907f478edf57267046664d540d0e0270937574b` | `0027d9e0ba8711ea9ab91eb1bb16d32662354d5e3b52ce4e4f85525265daef31` | **AVAILABLE_VERIFIED** | README.md, SHA256 |
 | `3fbc12a` | `3fbc12ace0e96b4cae14e1df968a9e8a69677f93` | `6904a384c924bc320d7dbc2ec94284a4af3447677e7c072099cde230fbc883a1` | UNAVAILABLE | README.md, SHA256, RELEASE_MANIFEST.json, MAC_PROVENANCE.txt |
 | `44ae395` | `44ae395d8774800ae4c45ebe4f2671c274dcde10` | `a08ab9b5bd210e727193c340971a572494328213753920b788f5208d8b4277ff` | UNAVAILABLE | README.md, SHA256, RELEASE_MANIFEST.json, MAC_PROVENANCE.txt |
