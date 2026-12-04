@@ -777,6 +777,29 @@ README/SETUP told readers to run the invalid `swift build -C` (now
 `--package-path`); roadmap R0.3 still claimed `android/` is untracked (it has
 been tracked since `32f7371`, 72 files).
 
+## Definitive full suite — result
+
+`.venv/bin/python scripts/record_full_suite.py` on the committed final tree
+`154dd20` (clean, zero uncommitted changes), started 2026-12-04T00:48:58:
+
+| metric | value |
+|---|---|
+| passed | **6844** |
+| failed | **1** |
+| skipped | 87 |
+| xfailed | 1 |
+| duration | 1314.8 s (21:54) |
+| exit | 1 |
+
+The one failure is `tests/test_release_manifest_contract.py::test_no_code_changed_between_the_manifest_and_head`
+— the stale-candidate guard correctly naming the code changed after the frozen
+`ba1ea72`. The final rebuild below supersedes it. A full log is at
+`build/artifacts/full-suite.log`; the structured record is
+`build/artifacts/full-suite.json`. (An earlier run on a **mid-fix** tree reported
+8 failures in two source-introspection files; they did not recur on this clean
+tree, and the same tests pass in isolation — they were order/state dependent on
+a tree that was being edited during the run, not a code defect.)
+
 ## Rated NOT a code defect (external / by design)
 
 - **XCTest cannot run**: only CommandLineTools is installed; it ships no XCTest.
