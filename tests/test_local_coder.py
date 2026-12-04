@@ -460,6 +460,78 @@ class TestAGitQuotedPathCannotHideItsRealTarget:
         assert changed == ["mod.py"]
         assert (repo / "mod.py").read_text() == "x = 2\n"
 
+class TestADiffCannotEscapeItsValidatedTargets:
+    """The P0 re-review (2026-12-04) proved the first fix incomplete.
+
+    Reviewer G: "a ``+++ path<TAB>timestamp`` header still writes real target
+    paths, and because the before/after set cannot see untracked or pre-dirty
+    files, a non-target is overwritten or deleted with ``ok=True`` (and an
+    untracked test file is still rewritten to grade itself)." The guard now
+    takes its target list from ``git apply --numstat -z`` (git's own decoder)
+    and refuses delete/rename/mode-change before anything is written.
+    """
+
+    def _repo(self, tmp_path):
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        for cmd in (["git", "config", "user.email", "t@t"], ["git", "config", "user.name", "t"]):
+            subprocess.run(cmd, cwd=tmp_path, check=True)
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_x.py").write_text("orig\n")
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp_path, check=True)
+        return tmp_path
+
+    def test_a_tab_timestamp_header_cannot_rewrite_a_test(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        diff = ('--- a/tests/test_x.py\t2024-01-01 00:00:00\n'
+                '+++ b/tests/test_x.py\t2024-01-01 00:00:00\n'
+                '@@ -1 +1 @@\n-orig\n+MODEL\n')
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert (repo / "tests" / "test_x.py").read_text() == "orig\n", \
+            "a <TAB>timestamp header bypassed the test-file guard"
+
+    def test_a_diff_that_deletes_an_untracked_file_is_refused(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        innocent = repo / "innocent.py"
+        innocent.write_text("keep me\n")  # untracked, never staged
+        diff = ('diff --git a/innocent.py b/innocent.py\n'
+                'deleted file mode 100644\n'
+                '--- a/innocent.py\n+++ /dev/null\n'
+                '@@ -1 +0,0 @@\n-keep me\n')
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert innocent.exists() and innocent.read_text() == "keep me\n", \
+            "git apply deleted an untracked file through a delete hunk"
+
+    def test_a_diff_outside_the_task_scope_is_refused(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        diff = ("--- a/mod.py\n+++ b/mod.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n")
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3, only={"other.py"})
+        assert (repo / "mod.py").read_text() == "x = 1\n", \
+            "a diff wrote a file the task never named"
+
+    def test_a_rename_patch_is_refused_not_applied(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        diff = ('diff --git a/mod.py b/moved.py\n'
+                'similarity index 100%\n'
+                'rename from mod.py\n'
+                'rename to moved.py\n')
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert (repo / "mod.py").exists() and not (repo / "moved.py").exists()
+
 class TestASymlinkCannotPullAHostFileIntoThePrompt:
     """P1: the read side had no containment, found 2026-12-04.
 

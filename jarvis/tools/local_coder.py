@@ -754,7 +754,7 @@ class LocalCoder:
                 f"the model's answer had malformed file blocks: {problem}")
         diff = "\n".join(m.group("body") for m in _DIFF_FENCE_RE.finditer(reply))
         if diff.strip():
-            return self._apply_diff(diff, root, max_files)
+            return self._apply_diff(diff, root, max_files, only=only)
         raise _ApplyError(
             "the model's answer contained neither an '=== FILE: ... ===' block "
             "nor a ```diff fenced patch, so nothing could be applied")
@@ -788,8 +788,20 @@ class LocalCoder:
             path.write_text(content, encoding="utf-8")
         return [str(p.relative_to(root.resolve())) for p, _ in targets]
 
-    def _apply_diff(self, diff: str, root: Path, max_files: int) -> List[str]:
-        targets = _diff_targets(diff)
+    def _apply_diff(self, diff: str, root: Path, max_files: int,
+                    only: Optional[set] = None) -> List[str]:
+        """Apply a fenced patch, validating every write BEFORE anything lands.
+
+        The authoritative list of paths a patch writes comes from git itself
+        (``git apply --numstat -z`` decodes every header form -- C-quoted octal,
+        ``<TAB>timestamp``, renames -- to the real path). A hand-rolled textual
+        parse was the original P0: it validated a harmless literal while
+        ``git apply`` wrote the decoded target (measured 2026-12-04). Deletions
+        are refused outright: git will delete an *untracked* file through a
+        delete hunk with exit 0 (measured), and a coder's job is to edit code,
+        not remove files. Any path we cannot decode or validate fails closed.
+        """
+        targets = _diff_targets(root, diff)
         if not targets:
             raise _ApplyError("the diff named no target files")
         # Refuse a patch that would touch too many files before applying any of it.
@@ -802,26 +814,19 @@ class LocalCoder:
             if path.exists() and path.stat().st_size > MAX_FILE_BYTES:
                 raise _Unsafe(f"{target} is over the {MAX_FILE_BYTES} byte limit")
             resolved.append(str(path.relative_to(root.resolve())))
-        # Defense in depth: the decoded targets above are what git apply SHOULD
-        # touch, but a header form we misparse would still slip through. Take a
-        # real `git diff` before and after and refuse if any changed path was not
-        # among the validated targets -- a write the checks did not see is unsafe.
-        def _changed() -> set:
-            code, out, _ = _run_git(
-                root, ["status", "--porcelain", "--untracked-files=all"])
-            if code != 0:
-                return set()
-            # "XY path" -> path; a rename shows "old -> new", keep the new side.
-            paths = set()
-            for row in out.splitlines():
-                p = row[3:] if len(row) > 3 else ""
-                if " -> " in p:
-                    p = p.split(" -> ", 1)[1]
-                if p:
-                    paths.add(p)
-            return paths
-
-        before = _changed()
+        if only is not None:
+            outside = sorted(p for p in resolved if p not in only)
+            if outside:
+                raise _Unsafe("the diff edited files outside the task's scope "
+                              f"({', '.join(outside[:5])}); nothing was applied")
+        # A whole-file delete lands even on a file the task never named, and on an
+        # UNTRACKED one git performs it without complaint; a rename removes its
+        # source path. Refuse before the write.
+        forbidden = _diff_forbidden_changes(root, diff)
+        if forbidden:
+            raise _Unsafe("the diff deletes, renames or changes the mode of files, "
+                          "which this coder never does: "
+                          f"{'; '.join(forbidden[:5])}; nothing was applied")
         # Apply the patch through `git apply` with an explicit argv file argument
         # -- never `sh -c`, so model output is data, not a command line.
         with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False,
@@ -838,24 +843,6 @@ class LocalCoder:
         if code != 0:
             raise _ApplyError(f"`git apply` rejected the model's diff: "
                               f"{(err or out).strip()[:400]}")
-
-        def _revert(path: str) -> None:
-            # Tracked -> restore from HEAD; untracked -> delete the written file.
-            if _run_git(root, ["ls-files", "--error-unmatch", "--", path])[0] == 0:
-                _run_git(root, ["checkout", "--", path])
-            else:
-                try:
-                    (root / path).unlink()
-                except OSError:
-                    pass
-
-        sneaked = sorted(_changed() - before - set(resolved))
-        if sneaked:
-            # A file changed that no validated target named: undo and refuse.
-            for path in sneaked:
-                _revert(path)
-            raise _Unsafe("the applied diff changed a file outside the validated "
-                          f"targets, so it was reverted: {', '.join(sneaked[:5])}")
         return resolved
 
     # -- evidence -----------------------------------------------------------
@@ -980,69 +967,79 @@ def _looks_like_test(parts) -> bool:
     return False
 
 
-def _unquote_git_path(raw: str) -> str:
-    """Decode a path header the way git itself does, or return it unchanged.
+def _write_patch(diff: str) -> str:
+    """Write ``diff`` to a temporary patch file and return its path (caller unlinks)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False,
+                                     encoding="utf-8") as handle:
+        handle.write(diff if diff.endswith("\n") else diff + "\n")
+        return handle.name
 
-    git C-quotes a path when it contains non-ASCII or control bytes:
-    ``"b/t\\145sts/t\\145st_x.py"``. ``git apply`` DECODES that and writes
-    ``tests/test_x.py``, while a textual reader that only strips ``b/`` validates a
-    harmless literal ``t\\145sts/...`` -- so the safety checks and the write
-    disagree and the write wins. Measured 2026-12-04: the quoted form applied and
-    rewrote ``tests/test_x.py``. Decode BEFORE any validation.
+
+def _diff_targets(root: Path, diff: str) -> List[str]:
+    """Unique post-image paths a patch writes, DECODED by git itself.
+
+    A textual parse of ``+++ b/<path>`` is not trustworthy: git C-quotes
+    non-ASCII/control paths (``"b/t\\145sts/t\\145st_x.py"``), appends a
+    ``<TAB>timestamp`` to some headers, and decodes both before writing -- so the
+    validated path and the written path differ (the original P0, measured
+    2026-12-04). ``git apply --numstat -z`` emits ``added<TAB>deleted<TAB>path``
+    NUL-terminated with the real path, which is the same decoder ``git apply``
+    uses. A patch git cannot parse yields no targets, and the caller refuses.
     """
-    text = raw.strip()
-    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        body = text[1:-1]
-        out: List[str] = []
-        i = 0
-        simple = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\",
-                  "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
-        while i < len(body):
-            ch = body[i]
-            if ch != "\\":
-                out.append(ch)
-                i += 1
-                continue
-            i += 1
-            if i >= len(body):
-                break
-            esc = body[i]
-            if esc in simple:
-                out.append(simple[esc])
-                i += 1
-            elif esc in "01234567":
-                digits = ""
-                while i < len(body) and len(digits) < 3 and body[i] in "01234567":
-                    digits += body[i]
-                    i += 1
-                try:
-                    out.append(chr(int(digits, 8)))
-                except ValueError:
-                    out.append(digits)
-            else:
-                out.append(esc)
-                i += 1
-        return "".join(out)
-    return text
-
-
-def _diff_targets(diff: str) -> List[str]:
-    """Unique post-image paths named by a unified diff (``+++ b/<path>``).
-
-    Each header is decoded with :func:`_unquote_git_path` first, so the path this
-    validates is the path ``git apply`` will actually write.
-    """
+    patch_path = _write_patch(diff)
+    try:
+        code, out, _ = _run_git(root, _NUMSTAT_ARGS + [patch_path])
+    finally:
+        try:
+            os.unlink(patch_path)
+        except OSError:
+            pass
+    if code != 0:
+        return []
+    # Split on NUL; tolerate a trailing empty field, and treat a blank line as a
+    # writer that produced nothing.
     targets: List[str] = []
-    for line in diff.splitlines():
-        if line.startswith("+++ ") or line.startswith("--- "):
-            raw = _unquote_git_path(line[4:])
-            if raw in ("/dev/null", "") or raw.startswith("/dev/null"):
-                continue
-            if raw.startswith(("a/", "b/")):
-                raw = raw[2:]
-            if raw not in targets:
-                targets.append(raw)
+    for field in out.split("\x00"):
+        if not field.strip():
+            continue
+        parts = field.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        _added, _removed, path = parts
+        if path in ("", "/dev/null"):
+            continue
+        if path not in targets:
+            targets.append(path)
     return targets
+
+
+def _diff_forbidden_changes(root: Path, diff: str) -> List[str]:
+    """Summary lines for anything a patch does besides create or edit content.
+
+    ``git apply`` performs a delete hunk with exit 0 even on an *untracked* file
+    (measured 2026-12-04: an untracked ``innocent.py`` was deleted), and a
+    rename removes its source path. Mode changes rewrite permissions. The coder
+    only ever creates or edits file content, so every one of those is refused
+    before ``git apply`` runs. ``--summary`` prints one line per such change;
+    an empty result means the patch is content-only.
+    """
+    patch_path = _write_patch(diff)
+    try:
+        code, out, _ = _run_git(root, ["apply", "--summary", patch_path])
+    finally:
+        try:
+            os.unlink(patch_path)
+        except OSError:
+            pass
+    if code != 0:
+        # --summary failing means the patch is unparseable; no targets will be
+        # found either, and the caller refuses. Not a destructive change.
+        return []
+    return [line.strip() for line in out.splitlines()
+            if line.strip() and not line.strip().startswith("create mode ")]
+
+
+_NUMSTAT_ARGS = ["apply", "--numstat", "-z"]
 
 
 def _run_git(root: Path, args: List[str]) -> Tuple[int, str, str]:

@@ -27,6 +27,7 @@ The model never gets a shell: it only ever produces file contents/diffs that
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -325,10 +326,14 @@ def _collection_error_names_a_changed_module(output: str, changed: list) -> bool
         stem = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
         if not stem:
             continue
-        # Match the traceback's file references only: "model.py:", "/model.py",
-        # 'File "...model.py"'. A bare substring of a short name would false-hit.
-        if f"{stem}:" in low or f"/{stem}" in low or f"file \"{stem}" in low \
-                or f"'{stem}'" in low or f"“{stem}" in low:
+        # Match the traceback's file references only, with a boundary BEFORE the
+        # name: a changed `model.py` must not match `base_model.py:` (measured
+        # collision). Python tracebacks write `File "/ws/model.py", line N` and
+        # pytest writes `ERROR collecting model.py`; both put a boundary
+        # (quote, slash, whitespace, or line start) before the name.
+        pattern = (r"(?:^|[\s\"'/(\\])" + re.escape(stem)
+                   + r"(?=[:\"'])")
+        if re.search(pattern, low, flags=re.MULTILINE):
             return True
     return False
 

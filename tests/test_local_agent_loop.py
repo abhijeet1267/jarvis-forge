@@ -549,3 +549,15 @@ def test_a_collection_failure_naming_the_changed_module_is_not_excused():
     sibling = "ERROR tests/test_km.py - ModuleNotFoundError: No module named 'km'"
     assert not _collection_error_names_a_changed_module(sibling, ["model.py"]), \
         "a sibling stub's missing module wrongly condemned the task"
+
+    # Boundary, not substring: a changed `model.py` must not match a traceback
+    # that names a DIFFERENT module ending in the same characters.
+    collision = ('ERROR collecting base_model.py\n'
+                 '  File "/ws/base_model.py", line 3\n    def x(:\nSyntaxError')
+    assert not _collection_error_names_a_changed_module(collision, ["model.py"]), \
+        "`model.py` matched `base_model.py:` -- the substring collision decided " \
+        "a sibling module's syntax error was this task's own"
+
+    nested = '  File "/ws/pkg/service.py", line 9\n    raise RuntimeError'
+    assert _collection_error_names_a_changed_module(nested, ["pkg/service.py"]), \
+        "a changed nested module was not recognised in its own traceback"
