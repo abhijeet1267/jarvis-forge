@@ -14,7 +14,7 @@ session can reproduce, never a claim.
 | An approval is claimed once | `_CONFIRM_EXECUTION_LOCK` + `resolve()['claimed']` | `tests/test_phase26_recovery_trust.py` |
 | An expired approval does nothing | `resolve()` state check before execution | refusal reply "That approval expired … I did nothing" |
 | TLS verification is never disabled | `jarvis/companion/server.py` uses `verify=<cert>`; the client pins the leaf fingerprint | `tests/test_native_launch_isolation_p9.py`, companion tests |
-| Parameterized SQL only | `jarvis/db/*`, all queries use bound `?` parameters | grep for f-string SQL in query calls: none in the data layer |
+| Parameterized SQL only | `jarvis/db/*` queries bind values with `?` parameters | Values are bound everywhere. A few modules interpolate a *column/identifier* (not user values) via an f-string -- `calendar_provider.py:484`, `security/privacy.py:296`, `core/planner_service.py:235`; those are narrowed to a fixed identifier and were reviewed as not injection surfaces. |
 | No secrets in source, docs, logs, test output | `.env` and `llm.env` gitignored; runtime data under `~/.jarvis-forge` out of tree | `git ls-files` shows no `.env`; audit scripts used canaries and never printed them |
 | Web/email/model/tool output is untrusted | Model-proposed actions go through the permission engine; the model never bypasses it | `planner.py` proposes, `orchestrator` gates; specs 26.2 |
 

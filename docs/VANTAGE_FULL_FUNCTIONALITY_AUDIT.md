@@ -44,10 +44,10 @@ GUI test harness on this machine).
 | 10 | P1 | A cancelled/timed-out team run leaked every worktree and branch it made. | Cleanup runs on the cancellation path too, never discarding unmerged commits. | `57c65e1` |
 | 11 | P1 | A consequential n8n workflow ran with no approval of its own — the handler passed its static risk level as the adapter's `confirmed` flag. | The handler looks up an approved record naming this exact tool. | `5a31d9c` |
 | 12 | P2 | Testing an ActionMesh connection probed AI Studio. | The test route branches on the stored service. | `d65c632` |
-| 13 | P2 | A duplicate `reschedule_unfinished` registration silently overrode the first. | Removed. | `5a31d9c` |
+| 13 | P2 | A duplicate `reschedule_unfinished` registration silently overrode the first. | Removed. | `84070da` |
 | 14 | P1 | `ProvidersView.swift` (598 lines) was referenced nowhere; two screens shared the title "AI Providers". | Removed; the build is clean without it. | `9bbfa3a` |
 | 15 | P2 | `dashboard/ai_settings.html` called a route that never existed; every call 404'd. | Deleted. | `ad8f359` |
-| 16 | P3 | `get_location_summary` said "not available" but read like a success. | Says "could not read"; `verification=FAILED` kept (the project's convention — the handler did complete). | `a0ad58d` |
+| 16 | P3 | `get_location_summary` returned `ok=True` with `verification=FAILED` and a message that could read as success. | Set `verification=FAILED` deliberately (the handler did complete — the same shape the car/home readings use) and the message says "is not available". An attempt to reword it to "could not read" was reverted because it broke the wording a Phase-15 acceptance test pins; the doc briefly claimed the reword had landed. | `a0ad58d` |
 
 ## Verified working (PASS)
 
