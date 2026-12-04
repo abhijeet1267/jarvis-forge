@@ -261,10 +261,19 @@ extension NSColor {
     static var vTextTertiary: NSColor { pair(light: "636B76", dark: "868D98") }
     static var vTextDisabled: NSColor { pair(light: "A0A7B0", dark: "5A6069") }
 
-    // Classic gold
-    static var vAccent: NSColor { pair(light: "B89442", dark: "D6B665") }
-    static var vAccentPressed: NSColor { pair(light: "9C7C34", dark: "C4A455") }
-    static var vAccentSoft: NSColor { pair(light: "FAF4E5", dark: "332C1C") }
+    // Classic gold (or user-selected vibrant accent palette)
+    static var vAccent: NSColor {
+        let p = VantageAppearance.storedAccent
+        return p == .gold ? pair(light: "B89442", dark: "D6B665") : pair(light: p.lightHex, dark: p.darkHex)
+    }
+    static var vAccentPressed: NSColor {
+        let p = VantageAppearance.storedAccent
+        return p == .gold ? pair(light: "9C7C34", dark: "C4A455") : pair(light: p.pressedLightHex, dark: p.pressedDarkHex)
+    }
+    static var vAccentSoft: NSColor {
+        let p = VantageAppearance.storedAccent
+        return p == .gold ? pair(light: "FAF4E5", dark: "332C1C") : pair(light: p.softLightHex, dark: p.softDarkHex)
+    }
     static var vGold: NSColor { pair(light: "D4AF37", dark: "E2C463") }
     static var vGoldBorder: NSColor { pair(light: "EBD9A6", dark: "4C4126") }
     static var vGoldSoft: NSColor { pair(light: "FAF4E5", dark: "2C2718") }

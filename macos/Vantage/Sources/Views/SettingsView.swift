@@ -1275,6 +1275,42 @@ struct AppearanceSettings: View {
                 }
             }
 
+            SectionBlock(title: "Accent Colour") {
+                Card {
+                    HStack(spacing: V.Space.m) {
+                        ForEach(VantageAppearance.AccentPalette.allCases) { palette in
+                            let selected = appearance.accentPalette == palette
+                            Button {
+                                V.animate { appearance.selectAccent(palette) }
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Circle()
+                                        .fill(palette.swatchColor)
+                                        .frame(width: 26, height: 26)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(selected ? V.text : Color.clear, lineWidth: 2)
+                                        )
+                                        .shadow(color: selected ? palette.swatchColor.opacity(0.45) : .clear, radius: 4)
+                                    Text(palette.title)
+                                        .font(V.Font.caption.weight(selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? V.text : V.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                                        .fill(selected ? V.accentSoft : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             SectionBlock(title: "Motion") {
                 Card {
                     VStack(alignment: .leading, spacing: V.Space.m) {

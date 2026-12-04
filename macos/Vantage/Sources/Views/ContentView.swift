@@ -598,6 +598,7 @@ private struct VantageToolbar: View {
     let canGoBack: Bool
     let canGoForward: Bool
     @ObservedObject var backend: BackendManager
+    @ObservedObject private var appearance = VantageAppearance.shared
     let onBack: () -> Void
     let onForward: () -> Void
     let onSearch: () -> Void
@@ -620,6 +621,73 @@ private struct VantageToolbar: View {
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: V.Space.m)
+
+            // Quick 1-click accent colour switcher + light/dark toggle right in the toolbar.
+            HStack(spacing: 5) {
+                ForEach(VantageAppearance.AccentPalette.allCases) { palette in
+                    let active = appearance.accentPalette == palette
+                    Button {
+                        V.animate { appearance.selectAccent(palette) }
+                    } label: {
+                        Circle()
+                            .fill(palette.swatchColor)
+                            .frame(width: active ? 13 : 10, height: active ? 13 : 10)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(active ? V.text : Color.clear, lineWidth: 1.5)
+                            )
+                            .scaleEffect(active ? 1.08 : 1.0)
+                            .animation(V.motionAllowed ? .spring(response: 0.25, dampingFraction: 0.7) : nil, value: active)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Accent colour: \(palette.title)")
+                    .accessibilityLabel("Accent \(palette.title)")
+                }
+
+                Rectangle().fill(V.border).frame(width: 1, height: 14)
+                    .padding(.horizontal, 2)
+
+                Button {
+                    V.animate {
+                        appearance.select(appearance.choice == .dark ? .aurora : .dark)
+                    }
+                } label: {
+                    Image(systemName: appearance.choice == .dark ? "sun.max.fill" : "moon.stars.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(V.accent)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(appearance.choice == .dark ? "Switch to Aurora Light" : "Switch to Dark theme")
+                .accessibilityLabel("Toggle Light or Dark theme")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(V.surfaceAlt))
+            .overlay(Capsule().strokeBorder(V.border, lineWidth: 1))
+
+            Button(action: { onFocus(.voiceOperator) }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Voice")
+                        .font(V.Font.caption.weight(.medium))
+                }
+                .foregroundStyle(V.accent)
+                .padding(.horizontal, V.Space.s + 2)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .fill(V.accentSoft)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
+                        .strokeBorder(V.accent.opacity(0.35), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Open Voice Operator")
+            .accessibilityLabel("Voice Operator")
 
             Button(action: onSearch) {
                 HStack(spacing: V.Space.xs) {

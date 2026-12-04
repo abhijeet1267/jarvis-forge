@@ -131,6 +131,9 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     static let speakRepliesKey = "VantageSpeakReplies"
 
+    /// Live RMS microphone level (0.0...1.0) for the animated Voice Operator waveform.
+    @Published private(set) var audioLevel: Float = 0
+
     /// Called on the main thread when a transcription completes with its final text.
     var onFinalTranscript: ((String) -> Void)?
 
@@ -139,6 +142,8 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var recognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var stoppedByUser = false
+    private var didEmitFinalForCurrentSession = false
 
     override init() {
         // Read the stored preference before the first `speak` can run. A
@@ -232,25 +237,36 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     // MARK: - Recording + transcription
 
+    private func makeAvailableRecognizer() -> SFSpeechRecognizer? {
+        let candidates: [SFSpeechRecognizer?] = [
+            SFSpeechRecognizer(locale: Locale.current),
+            SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+            SFSpeechRecognizer(),
+        ]
+        for candidate in candidates {
+            if let rec = candidate, rec.isAvailable {
+                return rec
+            }
+        }
+        return candidates.compactMap { $0 }.first
+    }
+
     func startRecording() {
+        if isRecording || recognitionTask != nil || audioEngine.isRunning {
+            teardownAudio()
+        }
         errorMessage = nil
         liveTranscript = ""
-        // A new recording replaces whatever the composer held, so the previous
-        // turn's "these words were spoken" mark must not survive it.
+        audioLevel = 0
+        stoppedByUser = false
+        didEmitFinalForCurrentSession = false
         lastComposerWasSpeech = false
 
-        // A reply being spoken out of the same speakers the microphone can hear
-        // is an input source. Starting to listen mid-reply meant Vantage could
-        // transcribe its own answer and treat it as a new command — the
-        // self-triggering case. Stopping the speech first is the honest
-        // resolution: the person pressed the mic, so they want to talk.
-        // Measured 2026-11-24 by reading the call sites: `isSpeaking` was
-        // published for the UI and never consulted here.
         if isSpeaking { stopSpeaking() }
 
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+        guard let recognizer = makeAvailableRecognizer(),
               recognizer.isAvailable else {
-            errorMessage = "Speech recognition is unavailable on this Mac."
+            errorMessage = "Speech recognition is unavailable on this Mac. Enable Dictation / Speech Recognition in System Settings."
             return
         }
         self.recognizer = recognizer
@@ -258,32 +274,54 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
         recognitionRequest = request
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self else { return }
             let isFinal = result?.isFinal == true || error != nil
             DispatchQueue.main.async {
-                if let text = result?.bestTranscription.formattedString {
+                if let text = result?.bestTranscription.formattedString, !text.isEmpty {
                     self.liveTranscript = text
                 }
                 if isFinal {
+                    let wasUserStop = self.stoppedByUser
+                    let final = (result?.bestTranscription.formattedString ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fallback = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolved = final.isEmpty ? fallback : final
+
                     self.teardownAudio()
                     self.isRecording = false
-                    let final = result?.bestTranscription.formattedString ?? ""
-                    if !final.isEmpty {
-                        self.onFinalTranscript?(final)
-                    } else if let error {
-                        self.errorMessage = "Transcription failed: \(error.localizedDescription)"
+                    self.audioLevel = 0
+
+                    if !self.didEmitFinalForCurrentSession {
+                        self.didEmitFinalForCurrentSession = true
+                        if !resolved.isEmpty {
+                            self.onFinalTranscript?(resolved)
+                        } else if let error, !wasUserStop {
+                            self.errorMessage = "Transcription failed: \(error.localizedDescription)"
+                        } else {
+                            self.onFinalTranscript?("")
+                        }
                     }
                 }
             }
         }
 
         let inputNode = audioEngine.inputNode
+        inputNode.removeTap(onBus: 0)
         let format = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.recognitionRequest?.append(buffer)
+        let tapFormat: AVAudioFormat? = (format.sampleRate > 0 && format.channelCount > 0) ? format : nil
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, _ in
+            guard let self else { return }
+            self.recognitionRequest?.append(buffer)
+            let level = Self.rmsLevel(from: buffer)
+            DispatchQueue.main.async {
+                self.audioLevel = level
+            }
         }
 
         audioEngine.prepare()
@@ -298,18 +336,35 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     func stopRecording() {
         guard isRecording else { return }
-        // No more buffers; the completion handler above finalises and teardowns.
+        stoppedByUser = true
+        audioEngine.inputNode.removeTap(onBus: 0)
+        if audioEngine.isRunning { audioEngine.stop() }
         recognitionRequest?.endAudio()
         isRecording = false
+        audioLevel = 0
     }
 
     private func teardownAudio() {
         audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
+        if audioEngine.isRunning { audioEngine.stop() }
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
         recognizer = nil
+        audioLevel = 0
+    }
+
+    private static func rmsLevel(from buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData?[0] else { return 0 }
+        let frameLength = Int(buffer.frameLength)
+        guard frameLength > 0 else { return 0 }
+        var sum: Float = 0
+        for i in 0..<frameLength {
+            let s = channelData[i]
+            sum += s * s
+        }
+        let rms = sqrt(sum / Float(frameLength))
+        return min(1.0, max(0.0, rms * 6.0))
     }
 
     // MARK: - Speech output

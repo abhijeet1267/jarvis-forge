@@ -34,6 +34,11 @@ final class ConversationService: ObservableObject {
     /// that can answer it, and both of those are called by the person.
     @Published private(set) var pendingDesktopApproval: PendingDesktopApproval?
 
+    /// A standard `/command` action waiting for confirmation (email, files,
+    /// calendar, shell, etc.) so Voice Operator can approve or deny ANY gated
+    /// command directly on screen or by speaking "yes" / "no".
+    @Published private(set) var pendingConfirmation: PendingCommandConfirmation?
+
     /// A parked plan is being resumed because the person approved it.
     ///
     /// The turn path already sets `isThinking`; what it cannot say is *why*.
@@ -703,6 +708,16 @@ final class ConversationService: ObservableObject {
             )
             let answer = response.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
             var text = (answer?.isEmpty == false ? answer! : fallbackText(for: response))
+            if response.needs_confirmation == true,
+               let cid = response.confirmation_id, !cid.isEmpty {
+                pendingConfirmation = PendingCommandConfirmation(
+                    confirmationId: cid,
+                    prompt: text,
+                    sessionId: response.session_id ?? conversation.outgoingSessionID ?? ""
+                )
+            } else {
+                pendingConfirmation = nil
+            }
             // A lookup answer is not a model answer, and the difference matters:
             // the Wikipedia fallback can return an article about a *different*
             // subject from the one that was asked about. Saying so is the
@@ -839,6 +854,41 @@ final class ConversationService: ObservableObject {
         // a fresh transcript would offer an approval with no visible plan above
         // it; the mission itself stays parked in Mission Control either way.
         pendingDesktopApproval = nil
+        pendingConfirmation = nil
+    }
+
+    /// Approve or deny a pending `/command` confirmation (e.g. email, files, calendar).
+    func resolvePendingConfirmation(approve: Bool) async {
+        guard let pending = pendingConfirmation else { return }
+        pendingConfirmation = nil
+        lastError = nil
+        isThinking = true
+        isExecutingApproval = approve
+        defer {
+            isThinking = false
+            isExecutingApproval = false
+        }
+        do {
+            let sid = Self.percentEncode(pending.sessionId)
+            let path = "/confirm/\(pending.confirmationId)?approve=\(approve ? "true" : "false")&session_id=\(sid)"
+            let response: APIModels.CommandResponse = try await api.post(
+                path,
+                body: ["approve": approve],
+                as: APIModels.CommandResponse.self
+            )
+            let reply = response.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = (reply?.isEmpty == false) ? reply! : (approve ? "Approved and executed." : "Cancelled.")
+            conversation.appendAssistant(text, meta: ChatMessage.MessageMeta(
+                model: response.model_used ?? "",
+                durationMS: response.duration_ms,
+                sessionID: response.session_id ?? pending.sessionId
+            ))
+            recordMissionOutcome(of: response, serial: missionReadSerial)
+        } catch {
+            let reason = describe(error)
+            lastError = reason
+            conversation.appendError(reason)
+        }
     }
 
     // MARK: - Reopening a retained conversation
@@ -886,6 +936,7 @@ final class ConversationService: ObservableObject {
             // was open before, not to the conversation just opened.
             pendingSubmission = nil
             pendingDesktopApproval = nil
+            pendingConfirmation = nil
             lastMissionVerdict = nil
             lastMissionState = nil
         } catch {
@@ -1075,6 +1126,14 @@ enum CommandIdempotency {
 ///
 /// Not `Equatable`: it holds an `APIModels.Mission`, which is not, and nothing
 /// needs to compare two whole plans — the view reads the parts it shows.
+/// A standard `/command` confirmation waiting for the user to approve or deny.
+struct PendingCommandConfirmation: Identifiable, Equatable {
+    var id: String { confirmationId }
+    let confirmationId: String
+    let prompt: String
+    let sessionId: String
+}
+
 struct PendingDesktopApproval {
 
     /// One proposed step, as the person reads it.

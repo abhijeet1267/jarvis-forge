@@ -118,7 +118,7 @@ struct VoiceOperatorV2View: View {
             isSending: isSending,
             isThinking: chat.isThinking,
             isResumingApprovedPlan: chat.isExecutingApproval,
-            hasPendingApproval: displayedApproval != nil,
+            hasPendingApproval: displayedApproval != nil || chat.pendingConfirmation != nil,
             hasText: !composerText.isEmpty,
             hasError: !(chat.lastError ?? "").isEmpty,
             missionVerdict: chat.lastMissionVerdict,
@@ -172,18 +172,31 @@ struct VoiceOperatorV2View: View {
                         } else {
                             ForEach(displayedMessages) { message in
                                 messageRow(message)
+                                    .id(message.id)
                             }
                         }
                         if let approval = displayedApproval {
                             approvalCard(approval)
                         }
+                        if let confirmation = chat.pendingConfirmation {
+                            commandConfirmationCard(confirmation)
+                        }
+                        if let voiceErr = voice.errorMessage, !voiceErr.isEmpty {
+                            voiceErrorRow(voiceErr)
+                        }
                         if let error = chat.lastError, !error.isEmpty {
                             errorRow(error)
                         }
+                        Color.clear.frame(height: 1).id("voice-bottom-anchor")
                     }
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(22)
                     .frame(maxWidth: .infinity)
+                }
+                .onChange(of: displayedMessages.count) { _ in
+                    V.animate {
+                        proxy.scrollTo("voice-bottom-anchor", anchor: .bottom)
+                    }
                 }
             }
             Rectangle().fill(V.divider).frame(height: 1)
@@ -192,31 +205,21 @@ struct VoiceOperatorV2View: View {
         .background(V.background)
         .navigationTitle("Voice Operator")
         .onAppear {
-            // The live transcript streams while recording; it lands in the
-            // editable field so the person can fix a misheard word before it
-            // becomes an action. It is never submitted on our initiative.
             voice.onFinalTranscript = { text in
-                draftTranscript = text
-                voice.lastComposerWasSpeech = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    draftTranscript = cleaned
+                    voice.lastComposerWasSpeech = true
+                }
                 endTranscribing()
-                // Hands-free submits exactly once per finished utterance. The
-                // recogniser can deliver a final result more than once for one
-                // recording; `handsFreeSubmitted` is what makes a repeated call
-                // a no-op rather than a second action, and it is reset when a
-                // new recording starts.
-                if handsFreeOperator, !handsFreeSubmitted,
-                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if handsFreeOperator, !handsFreeSubmitted, !cleaned.isEmpty {
                     handsFreeSubmitted = true
                     send()
-                } else {
+                } else if !cleaned.isEmpty {
                     transcriptFocused = true
                 }
             }
             Task { await chat.refreshCapability() }
-            // The person may have just come back from System Settings after
-            // turning a permission on. Reading the status is free, so re-read
-            // it whenever this screen appears rather than showing a stale
-            // verdict from launch.
             voice.refreshPermissionState()
         }
         .onChange(of: voice.liveTranscript) { live in
@@ -294,23 +297,83 @@ struct VoiceOperatorV2View: View {
 
     // MARK: - Empty state
 
+    private static let quickVoiceActions: [(title: String, symbol: String, command: String)] = [
+        ("System Status", "cpu", "Check system status and battery"),
+        ("Today's Plan", "calendar.day.timeline.left", "What is my plan for today?"),
+        ("Next Meeting", "calendar", "What is on my calendar today?"),
+        ("Recent Emails", "envelope", "Check my recent emails"),
+        ("Running Apps", "macwindow", "What apps are running?"),
+        ("Weekly Summary", "chart.bar", "Give me my weekly report"),
+    ]
+
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Say what you want done.")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(V.text)
-            Text("Press the microphone, read your words back, then send. "
-                 + "A command that changes something will still ask for approval "
-                 + "before it runs.")
-                .font(.system(size: 12))
-                .foregroundStyle(V.textSecondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(V.accentSoft)
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(V.accent)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Voice Operator — Ready for any command")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(V.text)
+                    Text("Click Speak (⌘⇧V) or pick a quick command below. Gated actions ask for your approval right here.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(V.textSecondary)
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], spacing: 8) {
+                ForEach(Self.quickVoiceActions, id: \.title) { item in
+                    Button {
+                        runQuickCommand(item.command)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(V.accent)
+                            Text(item.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(V.text)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(V.surface, in: RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                                .strokeBorder(V.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(operatorState.isBusy)
+                }
+            }
+
             if let line = permissionLine {
-                Text(line)
-                    .font(.system(size: 12))
-                    .foregroundStyle(V.textSecondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash.fill")
+                        .foregroundStyle(V.warning)
+                    Text(line)
+                        .font(.system(size: 12))
+                        .foregroundStyle(V.textSecondary)
+                    Spacer(minLength: 8)
+                    if voice.microphoneStatus == .denied || voice.speechStatus == .denied {
+                        Button("Open Privacy Settings") {
+                            openPrivacySettings()
+                        }
+                        .buttonStyle(VSecondaryButtonStyle())
+                    }
+                }
+                .padding(10)
+                .background(V.warningSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .padding(.vertical, 18)
+        .padding(.vertical, 14)
     }
 
     /// Name the actual permission state.
@@ -372,6 +435,74 @@ struct VoiceOperatorV2View: View {
         .padding(12)
         .background(V.dangerSoft)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func voiceErrorRow(_ error: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "mic.slash.fill")
+                .foregroundStyle(V.warning)
+            Text(error)
+                .font(.system(size: 12))
+                .foregroundStyle(V.text)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            if voice.microphoneStatus == .denied || voice.speechStatus == .denied {
+                Button("Open Privacy Settings") { openPrivacySettings() }
+                    .buttonStyle(VSecondaryButtonStyle())
+            }
+            Button("Dismiss") { voice.errorMessage = nil }
+                .buttonStyle(VQuietButtonStyle())
+        }
+        .padding(12)
+        .background(V.warningSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func commandConfirmationCard(_ confirmation: PendingCommandConfirmation) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.shield.fill")
+                    .foregroundStyle(V.accent)
+                Text("Approval required")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(V.text)
+                Spacer()
+                Text("Or say \"yes\" / \"no\"")
+                    .font(.system(size: 11))
+                    .foregroundStyle(V.textTertiary)
+            }
+            Text(confirmation.prompt)
+                .font(.system(size: 12))
+                .foregroundStyle(V.textSecondary)
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button("Approve and run") {
+                    Task {
+                        await chat.resolvePendingConfirmation(approve: true)
+                        await speakLast()
+                    }
+                }
+                .buttonStyle(VPrimaryButtonStyle())
+                .disabled(operatorState.isBusy)
+
+                Button("Deny") {
+                    Task {
+                        await chat.resolvePendingConfirmation(approve: false)
+                        await speakLast()
+                    }
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+                .disabled(operatorState.isBusy)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(V.accent.opacity(0.45), lineWidth: 1.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Approval
@@ -516,17 +647,32 @@ struct VoiceOperatorV2View: View {
     }
 
     private var recordingRow: some View {
-        HStack(spacing: 8) {
-            Circle().fill(V.danger).frame(width: 8, height: 8)
-            Text("Listening — press Stop when you are done.")
-                .font(.system(size: 12))
-                .foregroundStyle(V.textSecondary)
+        HStack(spacing: 10) {
+            HStack(spacing: 3) {
+                ForEach(0..<5, id: \.self) { idx in
+                    let boost: CGFloat = idx == 2 ? 1.0 : (idx == 1 || idx == 3 ? 0.78 : 0.55)
+                    let barH = max(5, min(20, 5 + CGFloat(voice.audioLevel) * 16 * boost))
+                    Capsule()
+                        .fill(V.danger)
+                        .frame(width: 3, height: barH)
+                        .animation(V.motionAllowed ? .easeOut(duration: 0.08) : nil, value: voice.audioLevel)
+                }
+            }
+            .frame(height: 20)
+            Text("Listening… speak naturally, then click Stop (⌘⇧V).")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(V.text)
             Spacer()
             Button("Stop") { stopListening() }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(V.danger)
+                .buttonStyle(VDestructiveButtonStyle())
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(V.dangerSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(V.danger.opacity(0.35), lineWidth: 1)
+        )
         .accessibilityLabel("Recording")
     }
 
@@ -534,49 +680,50 @@ struct VoiceOperatorV2View: View {
         Button {
             Task { await toggleRecording() }
         } label: {
-            Label(voice.isRecording ? "Stop listening" : "Speak",
-                  systemImage: voice.isRecording ? "mic.fill" : "mic")
-                .font(.system(size: 12))
+            HStack(spacing: 6) {
+                Image(systemName: voice.isRecording ? "stop.circle.fill" : "mic.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(voice.isRecording ? "Stop listening" : "Speak")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(voice.isRecording ? Color.white : V.accent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                Capsule().fill(voice.isRecording ? V.danger : V.accentSoft)
+            )
+            .overlay(
+                Capsule().strokeBorder(voice.isRecording ? V.danger : V.accent.opacity(0.45), lineWidth: 1)
+            )
         }
         .buttonStyle(.plain)
-        .foregroundStyle(voice.isRecording ? V.danger : V.textSecondary)
-        // Start is refused while a request is in flight; stop never is. A
-        // recording that could not be stopped would leave the microphone on.
-        // A parked approval does not block dictation: the person may want to
-        // say "no, do this instead" without pressing Deny.
+        .keyboardShortcut("v", modifiers: [.command, .shift])
         .disabled(operatorState.isBusy && !voice.isRecording)
         .help(voice.isRecording
-              ? "Stop listening"
-              : "Click to start/stop, or press and hold to talk")
+              ? "Stop listening (⌘⇧V)"
+              : "Start listening (⌘⇧V)")
     }
 
-    /// Push-to-talk: press-and-hold on the microphone records while held and
-    /// stops on release, without changing the click-to-toggle behaviour the
-    /// button already has. A quick click still toggles; a press longer than the
-    /// threshold is treated as hold-to-talk and its release stops the mic.
+    /// Clean click-to-toggle microphone control without conflicting press gestures.
     private var micButtonWithHold: some View {
         micButton
-            .onLongPressGesture(minimumDuration: 0.15, maximumDistance: 40,
-                                pressing: { pressing in
-                if pressing {
-                    guard !voice.isRecording, !operatorState.isBusy else { return }
-                    Task { await beginHold() }
-                } else {
-                    if heldToTalk { stopListening(); heldToTalk = false }
-                }
-            }, perform: {})
     }
 
-    private func beginHold() async {
-        guard await voice.requestPermissions() else { return }
-        guard !voice.isRecording else { return }
-        heldToTalk = true
+    private func runQuickCommand(_ command: String) {
+        guard operatorState.acceptsSubmission else { return }
+        typedCommand = command
         draftTranscript = ""
-        handsFreeSubmitted = false
-        voice.startRecording()
-        transcribeGuard?.cancel()
-        transcribeGuard = nil
-        awaitingFinalTranscript = false
+        voice.lastComposerWasSpeech = false
+        send()
+    }
+
+    private func openPrivacySettings() {
+        let target = voice.microphoneStatus == .denied
+            ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            : "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+        if let url = URL(string: target) {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// Hands-free is a visible choice next to the microphone, not a hidden
@@ -632,12 +779,25 @@ struct VoiceOperatorV2View: View {
     /// the final transcript is still owed, so the screen says "Transcribing…"
     /// rather than "ready" with a half-heard sentence in the field.
     private func stopListening() {
+        let capturedSoFar = voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         voice.stopRecording()
         awaitingFinalTranscript = true
         transcribeGuard?.cancel()
         transcribeGuard = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            if !Task.isCancelled { endTranscribing() }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled {
+                let fallback = draftTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? capturedSoFar : draftTranscript
+                if !fallback.isEmpty {
+                    draftTranscript = fallback
+                    voice.lastComposerWasSpeech = true
+                }
+                endTranscribing()
+                if handsFreeOperator, !handsFreeSubmitted, !fallback.isEmpty {
+                    handsFreeSubmitted = true
+                    send()
+                }
+            }
         }
     }
 

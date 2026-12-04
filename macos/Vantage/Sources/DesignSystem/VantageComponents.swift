@@ -390,20 +390,13 @@ struct VToggleRow: View {
 struct VPrimaryButtonStyle: ButtonStyle {
     var fullWidth = false
     /// The fill when enabled. Defaults to the app's accent.
-    ///
-    /// A destructive confirm is the case this exists for: an emerald "Approve
-    /// and run" beside a level-3 warning tells the eye "safe" while the text
-    /// says otherwise. Callers that commit something irreversible should pass
-    /// the warning colour so the button agrees with the sentence above it.
     var tint: Color = V.accent
     @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(V.Font.label)
-            // Disabled reads as disabled, not as a dimmed call to action: a
-            // gold fill at 40% still reads "press me" while the button does
-            // nothing.
             .foregroundStyle(enabled ? primaryText(on: tint) : V.textSecondary)
             .padding(.horizontal, V.Space.l)
             .padding(.vertical, 7)
@@ -411,21 +404,20 @@ struct VPrimaryButtonStyle: ButtonStyle {
             .background(
                 RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
                     .fill(enabled
-                          ? (configuration.isPressed ? tint.opacity(0.85) : tint)
+                          ? (configuration.isPressed ? tint.opacity(0.84) : (hovering ? tint.opacity(0.92) : tint))
                           : V.surfaceAlt)
                     .overlay(
                         RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
-                            .strokeBorder(enabled ? Color.clear : V.border, lineWidth: 1))
+                            .strokeBorder(enabled ? Color.white.opacity(hovering ? 0.28 : 0.14) : V.border, lineWidth: 1))
             )
+            .shadow(color: enabled && hovering ? tint.opacity(0.28) : Color.clear, radius: 6, x: 0, y: 2)
             .contentShape(RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
-            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.985 : 1)
-            .animation(V.motionAllowed ? V.press : nil, value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.975 : (hovering && enabled && V.motionAllowed ? 1.01 : 1))
+            .animation(V.motionAllowed ? .spring(response: 0.22, dampingFraction: 0.72) : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.hover : nil, value: hovering)
+            .onHover { hovering = $0 }
     }
 
-    /// White-on-classic-gold is 3.9:1 — fine for a 13 pt semibold button, but it
-    /// fails for the *light* golds. A deep tint (pale gold, champagne) therefore
-    /// gets graphite text instead, chosen from the colour's own luminance rather
-    /// than guessed per call site.
     private func primaryText(on tint: Color) -> Color {
         let resolved = NSColor(Color(nsColor: tintColour(tint))).usingColorSpace(.sRGB)
         guard let resolved, resolved.alphaComponent > 0.5 else { return .white }
@@ -436,8 +428,6 @@ struct VPrimaryButtonStyle: ButtonStyle {
     }
 
     private func tintColour(_ tint: Color) -> NSColor {
-        // The only tints used by this style are theme tokens; resolving through
-        // NSColor lets light/dark dynamic values be honoured.
         NSColor(tint)
     }
 }
@@ -445,6 +435,7 @@ struct VPrimaryButtonStyle: ButtonStyle {
 /// Secondary: a bordered control on the surface, used beside a primary action.
 struct VSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -454,13 +445,17 @@ struct VSecondaryButtonStyle: ButtonStyle {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                    .fill(configuration.isPressed ? V.fill : V.surface)
+                    .fill(configuration.isPressed ? V.fill : (hovering ? V.accentSoft.opacity(0.55) : V.surface))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                    .strokeBorder(V.border, lineWidth: 1)
+                    .strokeBorder(hovering && enabled ? V.accent.opacity(0.55) : V.border, lineWidth: 1)
             )
             .opacity(enabled ? 1 : 0.45)
+            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.98 : 1)
+            .animation(V.motionAllowed ? V.press : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.hover : nil, value: hovering)
+            .onHover { hovering = $0 }
             .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
     }
 }

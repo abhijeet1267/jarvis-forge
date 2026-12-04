@@ -59,7 +59,92 @@ final class VantageAppearance: ObservableObject {
         }
     }
 
+    enum AccentPalette: String, CaseIterable, Identifiable {
+        case gold      // Classic Aurora Gold (default)
+        case cyan      // Ocean Cyan
+        case emerald   // Emerald Grove
+        case violet    // Royal Violet
+        case amber     // Sunset Amber
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .gold: return "Classic Gold"
+            case .cyan: return "Ocean Cyan"
+            case .emerald: return "Emerald Grove"
+            case .violet: return "Royal Violet"
+            case .amber: return "Sunset Amber"
+            }
+        }
+
+        var lightHex: String {
+            switch self {
+            case .gold: return "B89442"
+            case .cyan: return "0284C7"
+            case .emerald: return "059669"
+            case .violet: return "7C3AED"
+            case .amber: return "D97706"
+            }
+        }
+
+        var darkHex: String {
+            switch self {
+            case .gold: return "D6B665"
+            case .cyan: return "38BDF8"
+            case .emerald: return "34D399"
+            case .violet: return "A78BFA"
+            case .amber: return "FBBF24"
+            }
+        }
+
+        var pressedLightHex: String {
+            switch self {
+            case .gold: return "9C7C34"
+            case .cyan: return "0369A1"
+            case .emerald: return "047857"
+            case .violet: return "6D28D9"
+            case .amber: return "B45309"
+            }
+        }
+
+        var pressedDarkHex: String {
+            switch self {
+            case .gold: return "C4A455"
+            case .cyan: return "0EA5E9"
+            case .emerald: return "10B981"
+            case .violet: return "8B5CF6"
+            case .amber: return "F59E0B"
+            }
+        }
+
+        var softLightHex: String {
+            switch self {
+            case .gold: return "FAF4E5"
+            case .cyan: return "E0F2FE"
+            case .emerald: return "D1FAE5"
+            case .violet: return "EDE9FE"
+            case .amber: return "FEF3C7"
+            }
+        }
+
+        var softDarkHex: String {
+            switch self {
+            case .gold: return "332C1C"
+            case .cyan: return "132D3E"
+            case .emerald: return "123228"
+            case .violet: return "281E42"
+            case .amber: return "382914"
+            }
+        }
+
+        var swatchColor: Color {
+            Color(nsColor: NSColor(hex: lightHex))
+        }
+    }
+
     nonisolated private static let key = "vantage.appearance.choice"
+    nonisolated private static let accentKey = "vantage.appearance.accent"
 
     /// The stored preference, readable from anywhere including AppKit's colour
     /// resolution. The source of truth is the same `UserDefaults` key
@@ -70,6 +155,10 @@ final class VantageAppearance: ObservableObject {
         Choice(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .aurora
     }
 
+    nonisolated static var storedAccent: AccentPalette {
+        AccentPalette(rawValue: UserDefaults.standard.string(forKey: accentKey) ?? "") ?? .gold
+    }
+
     nonisolated static var prefersNeutralWhite: Bool { storedChoice == .classicWhite }
 
     /// An explicit override for motion, so a person can still the interface
@@ -78,6 +167,7 @@ final class VantageAppearance: ObservableObject {
     private static let motionKey = "vantage.appearance.reduceMotion"
 
     @Published private(set) var choice: Choice
+    @Published private(set) var accentPalette: AccentPalette
     /// `nil` follows `NSWorkspace`; otherwise it overrides it.
     @Published private(set) var reduceMotionOverride: Bool?
 
@@ -86,6 +176,8 @@ final class VantageAppearance: ObservableObject {
         // An unknown or absent value is Aurora, not the system: a fresh install
         // on a dark-mode Mac must still show the designed interface.
         choice = Choice(rawValue: stored) ?? .aurora
+        let storedAcc = UserDefaults.standard.string(forKey: Self.accentKey) ?? ""
+        accentPalette = AccentPalette(rawValue: storedAcc) ?? .gold
         if UserDefaults.standard.object(forKey: Self.motionKey) != nil {
             reduceMotionOverride = UserDefaults.standard.bool(forKey: Self.motionKey)
         }
@@ -108,6 +200,12 @@ final class VantageAppearance: ObservableObject {
         NSApp.appearance = choice.scheme == .dark
             ? NSAppearance(named: .darkAqua)
             : choice.scheme == .light ? NSAppearance(named: .aqua) : nil
+    }
+
+    func selectAccent(_ palette: AccentPalette) {
+        guard palette != self.accentPalette else { return }
+        self.accentPalette = palette
+        UserDefaults.standard.set(palette.rawValue, forKey: Self.accentKey)
     }
 
     /// `nil` returns to following macOS.
