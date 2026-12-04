@@ -300,7 +300,12 @@ struct VoiceOperatorV2View: View {
     }
 
     private var subtitle: String {
-        guard chat.capabilityKnown else { return "Checking which AI provider is answering…" }
+        if !chat.capabilityKnown {
+            if let prov = backend.health?.ai_provider, !prov.isEmpty {
+                return "Answers via \(prov). Actions still go through the permission gate."
+            }
+            return "Speak or type. Every action still goes through the permission gate."
+        }
         if !chat.aiAvailable { return "No AI provider — typed commands and tool actions still run." }
         return chat.providerName.isEmpty
             ? "Speak or type. Every action still goes through the permission gate."
@@ -353,7 +358,7 @@ struct VoiceOperatorV2View: View {
                     .strokeBorder(V.violet.opacity(0.24), lineWidth: 1)
             )
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                 ForEach(Self.quickVoiceActions, id: \.title) { item in
                     QuickVoiceChip(
                         title: item.title,

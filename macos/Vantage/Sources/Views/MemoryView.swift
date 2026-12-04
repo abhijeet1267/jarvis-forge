@@ -88,49 +88,81 @@ struct MemoryItemsList: View {
                     .padding(.top, 8)
             }
 
-            // Stats bar
-            //
-            // The backend returns a scope -> count map with a "total" key.
-            // Rendered raw, that was a single unstyled pill reading "total: 0"
-            // at the top of an otherwise empty screen -- a raw key:value dump
-            // rather than a summary. Give the total the prominence it earns and
-            // the per-scope counts the rest.
-            //
-            // Only when there is something to summarise: with no items the
-            // empty state below already says so, and a "Nothing remembered
-            // yet" line above it said the same thing twice.
+            // Clean visual stats & category bar (never prints raw dictionary literals).
             if let stats = response?.stats, !stats.isEmpty,
                (response?.items?.isEmpty == false) {
-                HStack(spacing: 8) {
-                    if let rawTotal = stats["total"]?.value {
-                        let total = String(describing: rawTotal)
-                        Text(total == "0" ? "Nothing remembered yet" : "\(total) remembered")
-                            .font(.caption)
-                            .foregroundStyle(total == "0" ? V.textSecondary : V.text)
+                let totalCount = (stats["total"]?.value as? NSNumber)?.intValue ?? (response?.items?.count ?? 0)
+                let scalarKeys = ["long_term", "session", "pinned", "projects"]
+                let categoryMap: [(name: String, count: Int, color: Color)] = {
+                    guard let raw = stats["by_category"]?.value as? [String: Any] else { return [] }
+                    let palette: [Color] = [V.violet, V.azure, V.emerald, V.amber, V.rose]
+                    return raw.compactMap { k, v -> (String, Int)? in
+                        guard let n = (v as? NSNumber)?.intValue, n > 0 else { return nil }
+                        let label = k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "General" : MemoryRow.humanised(k)
+                        return (label, n)
                     }
-                    // The per-scope counts, except the one that just restates
-                    // the total: with every item long-term, the bar read
-                    // "3 remembered  Long term 3".
-                    let scopes = stats.keys.sorted().filter { $0 != "total" }
-                    let nonZero = scopes.filter { String(describing: stats[$0]?.value ?? "") != "0" }
-                    ForEach(Array(scopes.count == 1 ? [] : nonZero), id: \.self) { key in
-                        if let val = stats[key]?.value {
-                            Text("\(MemoryRow.humanised(key)) \(String(describing: val))")
-                                .font(.caption2)
-                                .foregroundStyle(V.textSecondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(V.fill))
+                    .sorted { $0.1 > $1.1 }
+                    .enumerated()
+                    .map { idx, pair in (pair.0, pair.1, palette[idx % palette.count]) }
+                }()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text("\(totalCount) remembered")
+                            .font(V.Font.label)
+                            .foregroundStyle(V.text)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(V.accentSoft, in: Capsule())
+
+                        ForEach(scalarKeys, id: \.self) { key in
+                            if let n = (stats[key]?.value as? NSNumber)?.intValue, n > 0 {
+                                Text("\(MemoryRow.humanised(key)) · \(n)")
+                                    .font(V.Font.caption.weight(.medium))
+                                    .foregroundStyle(V.textSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(V.surfaceAlt, in: Capsule())
+                            }
+                        }
+                        Spacer()
+                    }
+
+                    if !categoryMap.isEmpty {
+                        GeometryReader { barGeo in
+                            HStack(spacing: 3) {
+                                ForEach(categoryMap, id: \.name) { entry in
+                                    let frac = max(0.04, CGFloat(entry.count) / CGFloat(max(totalCount, 1)))
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(entry.color.gradient)
+                                        .frame(width: max(8, (barGeo.size.width - CGFloat(categoryMap.count - 1) * 3) * frac))
+                                }
+                            }
+                        }
+                        .frame(height: 8)
+
+                        HStack(spacing: 12) {
+                            ForEach(categoryMap.prefix(5), id: \.name) { entry in
+                                HStack(spacing: 4) {
+                                    Circle().fill(entry.color).frame(width: 6, height: 6)
+                                    Text("\(entry.name) (\(entry.count))")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(V.textSecondary)
+                                }
+                            }
+                            Spacer()
                         }
                     }
                 }
+                .padding(12)
+                .background(V.elevated, in: RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous).strokeBorder(V.border, lineWidth: 1))
                 .padding(.horizontal, 24)
                 .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Add memory bar
-            HStack {
+            HStack(spacing: 8) {
                 if showAddField {
                     TextField("New memory…", text: $newContent)
                         .textFieldStyle(.roundedBorder)
@@ -140,15 +172,15 @@ struct MemoryItemsList: View {
                             showAddField = false
                         }
                     }
+                    .buttonStyle(VPrimaryButtonStyle())
                     .disabled(newContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") { showAddField = false }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(V.textSecondary)
+                        .buttonStyle(VSecondaryButtonStyle())
                 } else {
                     Button(action: { showAddField = true }) {
                         Label("Add Memory", systemImage: "plus")
-                            .font(.caption)
                     }
+                    .buttonStyle(VPrimaryButtonStyle())
                     Spacer()
                 }
             }
@@ -218,28 +250,29 @@ struct MemoryRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(item.content ?? "(empty)")
-                .font(.callout)
+                .font(V.Font.body)
+                .foregroundStyle(V.text)
+                .lineSpacing(2)
             HStack(spacing: 8) {
                 if let scope = item.scope {
-                    // The scope is a database token ("long_term"); a badge is
-                    // read by a person, so it is shown as words.
+                    let isLong = scope == "long_term"
                     Text(MemoryRow.humanised(scope))
-                        .font(.caption2)
-                        .foregroundStyle(V.textSecondary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(V.accent.opacity(0.1)))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isLong ? V.violet : V.azure)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill((isLong ? V.violet : V.azure).opacity(0.12)))
                 }
                 if let created = item.created_at {
-                    Text(created)
-                        .font(.caption2)
-                        .foregroundStyle(V.textSecondary)
+                    Text(MemoryRowWithProvenance.shortDate(created))
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textTertiary)
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }
 

@@ -51,7 +51,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Settings")
     }
 
@@ -204,28 +204,22 @@ private struct SettingsSectionPicker: View {
                     HStack(spacing: V.Space.xs + 1) {
                         Image(systemName: tab.symbol)
                             .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isSelected ? V.accent : V.textTertiary)
                         Text(tab.title)
                             .font(V.Font.label)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(isSelected ? V.text : V.textSecondary)
-                    .padding(.horizontal, V.Space.s + 1)
-                    .padding(.vertical, 5)
-                    // Sized to its own label, not to an equal share of the row.
-                    // Equal shares worked at seven tabs; the eighth (Appearance)
-                    // left each tab ~90 pt and truncated "Connection" to
-                    // "Conne…", "Sessions" to "Sessio…" and "Advanced" to
-                    // "Advan…" — measured from a window capture at 900 pt.
+                    .padding(.horizontal, V.Space.s + 2)
+                    .padding(.vertical, 6)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                            .fill(isSelected ? V.surface : Color.clear)
+                            .fill(isSelected ? V.accentSoft : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                            .strokeBorder(isSelected ? V.border : Color.clear, lineWidth: 1)
+                            .strokeBorder(isSelected ? V.accent.opacity(0.38) : Color.clear, lineWidth: 1)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
                     .accessibilityElement(children: .ignore)

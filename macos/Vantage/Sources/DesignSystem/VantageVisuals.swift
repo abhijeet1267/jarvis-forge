@@ -325,85 +325,145 @@ struct VantageBotAvatar: View {
     }
 }
 
-// MARK: - Interactive Floating Bot Companion Overlay
+// MARK: - Interactive Draggable Floating Bot Companion Overlay
 
-/// Floating interactive AI companion bot perched in the bottom-right corner of
-/// the app window. Expands into a quick-action glass dock on click, or docks
-/// cleanly to a minimal orb when minimized.
+/// Draggable floating AI companion bot that can be positioned anywhere across
+/// the Vantage window, remembers its coordinates, never overlaps composers by
+/// default, and opens a smart-positioned quick-action dock on click.
 struct FloatingBotCompanion: View {
     @ObservedObject var backend: BackendManager
     let onNavigate: (NavItem) -> Void
     let onSearch: () -> Void
 
+    @AppStorage("VantageBotPosX") private var savedX: Double = -1
+    @AppStorage("VantageBotPosY") private var savedY: Double = -1
+
     @State private var expanded = false
     @State private var docked = false
     @State private var hovering = false
+    @State private var dragOffset: CGSize = .zero
+    @State private var isDragging = false
 
     private var statusColor: Color {
         ConnectionPresentation(backend: backend).colour
     }
 
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 10) {
-            if expanded && !docked {
-                quickDockCard
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity),
-                        removal: .scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity)
-                    ))
-            }
-
-            if docked {
-                Button {
-                    V.animate(V.spring) { docked = false }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 7, height: 7)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(V.accent)
-                        Text("Bot")
-                            .font(V.Font.caption.weight(.semibold))
-                            .foregroundStyle(V.text)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(V.elevated.opacity(0.95), in: Capsule())
-                    .overlay(Capsule().strokeBorder(V.accent.opacity(0.35), lineWidth: 1))
-                    .shadow(color: V.accent.opacity(0.18), radius: 8, x: 0, y: 3)
-                }
-                .buttonStyle(.plain)
-                .help("Show Vantage Floating Bot")
-            } else {
-                Button {
-                    V.animate(V.spring) { expanded.toggle() }
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        VantageBotAvatar(size: 46, statusColor: statusColor)
-                            .scaleEffect(hovering && V.motionAllowed ? 1.08 : 1.0)
-                            .animation(V.motionAllowed ? V.spring : nil, value: hovering)
-
-                        // Small live badge
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 10, height: 10)
-                            .overlay(Circle().strokeBorder(V.elevated, lineWidth: 2))
-                            .offset(x: -4, y: 4)
-                    }
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .help("Vantage Companion Bot — click for quick voice & command shortcuts")
-                .accessibilityLabel("Vantage Companion Bot")
-            }
-        }
-        .padding(.trailing, 20)
-        .padding(.bottom, 18)
+    private func clampedPosition(in size: CGSize) -> CGPoint {
+        let marginX: CGFloat = 44
+        let marginTop: CGFloat = 48
+        let marginBottom: CGFloat = 52
+        let defaultX = max(marginX, size.width - 52)
+        // Default above bottom composers/Send buttons so it never blocks typing.
+        let defaultY = max(marginTop, size.height - 148)
+        let rawX = savedX >= 0 ? CGFloat(savedX) : defaultX
+        let rawY = savedY >= 0 ? CGFloat(savedY) : defaultY
+        let x = min(max(rawX + dragOffset.width, marginX), max(marginX, size.width - marginX))
+        let y = min(max(rawY + dragOffset.height, marginTop), max(marginTop, size.height - marginBottom))
+        return CGPoint(x: x, y: y)
     }
 
-    private var quickDockCard: some View {
+    var body: some View {
+        GeometryReader { geo in
+            let pos = clampedPosition(in: geo.size)
+            let openDownward = pos.y < geo.size.height * 0.44
+            let alignLeading = pos.x < geo.size.width * 0.35
+
+            ZStack(alignment: .topLeading) {
+                if expanded && !docked {
+                    let cardWidth: CGFloat = 232
+                    let cardHeight: CGFloat = 230
+                    let cardX: CGFloat = alignLeading
+                        ? min(max(pos.x + cardWidth * 0.42, cardWidth / 2 + 16), geo.size.width - cardWidth / 2 - 16)
+                        : min(max(pos.x - cardWidth * 0.38, cardWidth / 2 + 16), geo.size.width - cardWidth / 2 - 16)
+                    let cardY: CGFloat = openDownward
+                        ? min(pos.y + cardHeight / 2 + 38, geo.size.height - cardHeight / 2 - 16)
+                        : max(pos.y - cardHeight / 2 - 38, cardHeight / 2 + 16)
+
+                    quickDockCard(in: geo.size)
+                        .position(x: cardX, y: cardY)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.90).combined(with: .opacity),
+                            removal: .scale(scale: 0.92).combined(with: .opacity)
+                        ))
+                }
+
+                botHandle
+                    .position(x: pos.x, y: pos.y)
+                    .gesture(
+                        DragGesture(minimumDistance: 4)
+                            .onChanged { value in
+                                if !isDragging {
+                                    isDragging = true
+                                    if expanded { expanded = false }
+                                }
+                                dragOffset = value.translation
+                            }
+                            .onEnded { _ in
+                                let finalPos = clampedPosition(in: geo.size)
+                                savedX = Double(finalPos.x)
+                                savedY = Double(finalPos.y)
+                                dragOffset = .zero
+                                isDragging = false
+                            }
+                    )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var botHandle: some View {
+        if docked {
+            Button {
+                guard !isDragging else { return }
+                V.animate(V.spring) { docked = false }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(V.accent)
+                    Text("Bot")
+                        .font(V.Font.caption.weight(.semibold))
+                        .foregroundStyle(V.text)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(V.elevated.opacity(0.96), in: Capsule())
+                .overlay(Capsule().strokeBorder(V.accent.opacity(0.4), lineWidth: 1))
+                .shadow(color: V.accent.opacity(0.22), radius: 8, x: 0, y: 3)
+                .scaleEffect(isDragging ? 1.06 : 1.0)
+            }
+            .buttonStyle(.plain)
+            .help("Drag to move · Click to restore Vantage Floating Bot")
+        } else {
+            ZStack(alignment: .topTrailing) {
+                VantageBotAvatar(size: 46, statusColor: statusColor)
+                    .scaleEffect(isDragging ? 1.12 : (hovering && V.motionAllowed ? 1.07 : 1.0))
+                    .shadow(color: isDragging ? V.violet.opacity(0.35) : Color.clear, radius: 12, x: 0, y: 4)
+                    .animation(V.motionAllowed ? V.spring : nil, value: hovering)
+                    .animation(V.motionAllowed ? V.spring : nil, value: isDragging)
+
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 10, height: 10)
+                    .overlay(Circle().strokeBorder(V.elevated, lineWidth: 2))
+                    .offset(x: -4, y: 4)
+            }
+            .contentShape(Circle())
+            .onTapGesture {
+                guard !isDragging else { return }
+                V.animate(V.spring) { expanded.toggle() }
+            }
+            .onHover { hovering = $0 }
+            .help("Drag anywhere on screen · Click for quick voice & command shortcuts")
+            .accessibilityLabel("Vantage Companion Bot — draggable")
+        }
+    }
+
+    private func quickDockCard(in size: CGSize) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 VIconBadge(symbol: "sparkles", color: V.violet, size: 26, iconSize: 12)
@@ -411,11 +471,24 @@ struct FloatingBotCompanion: View {
                     Text("Vantage Bot")
                         .font(V.Font.label)
                         .foregroundStyle(V.text)
-                    Text(ConnectionPresentation(backend: backend).shortLabel)
-                        .font(.system(size: 10.5))
+                    Text("Drag anywhere · \(ConnectionPresentation(backend: backend).shortLabel)")
+                        .font(.system(size: 10))
                         .foregroundStyle(statusColor)
                 }
                 Spacer()
+                Button {
+                    V.animate(V.spring) {
+                        savedX = -1
+                        savedY = -1
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(V.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Reset bot to default position")
+
                 Button {
                     V.animate(V.spring) {
                         expanded = false
@@ -452,13 +525,13 @@ struct FloatingBotCompanion: View {
             }
         }
         .padding(12)
-        .frame(width: 224)
-        .background(V.elevated.opacity(0.97), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .frame(width: 232)
+        .background(V.elevated.opacity(0.98), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(V.accent.opacity(0.32), lineWidth: 1)
+                .strokeBorder(V.accent.opacity(0.34), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 8)
+        .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
     }
 
     private func botActionRow(title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -742,7 +815,7 @@ struct ActivityWaveCard: View {
 
     var body: some View {
         Card(padding: V.Space.l) {
-            VStack(alignment: .leading, spacing: V.Space.s) {
+            VStack(alignment: .leading, spacing: V.Space.m) {
                 HStack {
                     HStack(spacing: 7) {
                         VIconBadge(symbol: "waveform.path.ecg", color: V.emerald, size: 28, iconSize: 13)
@@ -750,7 +823,7 @@ struct ActivityWaveCard: View {
                             Text("Neural Engine Pulse")
                                 .font(V.Font.cardTitle)
                                 .foregroundStyle(V.text)
-                            Text(isRunning ? "\(toolCount) tools online · \(runningTasks) active task(s)" : "Waiting for backend signal")
+                            Text(isRunning ? "Live tool bus & scheduler heartbeat" : "Waiting for backend signal")
                                 .font(V.Font.caption)
                                 .foregroundStyle(V.textSecondary)
                         }
@@ -762,13 +835,35 @@ struct ActivityWaveCard: View {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                         waveCanvas(phase: timeline.date.timeIntervalSinceReferenceDate)
                     }
-                    .frame(height: 68)
+                    .frame(height: 58)
                 } else {
                     waveCanvas(phase: 0)
-                        .frame(height: 68)
+                        .frame(height: 58)
+                }
+
+                HStack(spacing: 8) {
+                    telemetryPill(label: "Tools", value: "\(toolCount)", color: V.violet)
+                    telemetryPill(label: "Running", value: "\(runningTasks)", color: V.azure)
+                    telemetryPill(label: "Engine", value: isRunning ? "Live" : "Idle", color: isRunning ? V.emerald : V.warning)
                 }
             }
         }
+    }
+
+    private func telemetryPill(label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(V.textTertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.18), lineWidth: 1))
     }
 
     private func waveCanvas(phase t: TimeInterval) -> some View {

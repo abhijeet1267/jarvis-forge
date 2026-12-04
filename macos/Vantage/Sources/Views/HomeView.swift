@@ -144,8 +144,10 @@ struct HomeView: View {
     private var launchPad: some View {
         VStack(alignment: .leading, spacing: V.Space.s) {
             SectionHeader("Quick Launch", accent: V.accent)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: V.Space.m)],
-                      spacing: V.Space.m) {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: V.Space.m), count: 3),
+                spacing: V.Space.m
+            ) {
                 ForEach(QuickAction.all) { action in
                     QuickActionTile(action: action) {
                         AppNavigation.shared.go(action.destination)
