@@ -635,10 +635,10 @@ async def emergency_stop(ctx: ToolContext) -> Any:
 async def get_location_summary(ctx: ToolContext, date: str = "today") -> Any:
     """Return a location summary (section 17).
 
-    Requires explicit location permission; without it JARVIS says so plainly.
-    There is no location subsystem in this repository at all, so the plain
-    answer here is "could not be done", never "done successfully" -- which is
-    what Phase 15's acceptance sweep found this recording.
+    There is no location subsystem in this repository at all, so the answer is
+    "could not be done", never "done successfully". ``ok`` stays true -- the
+    handler completed and reported honestly, the same shape the car and home
+    readings use -- but ``verification`` is FAILED so no VERIFIED chip renders.
     """
     return ok(
         "get_location_summary",

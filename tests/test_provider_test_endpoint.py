@@ -211,3 +211,28 @@ def test_a_working_provider_is_not_reported_as_not_configured(
                        headers={"X-JARVIS-Token": TEST_TOKEN, "Host": "127.0.0.1"})
     assert resp.status_code == 200, resp.text
     assert "No API key is stored" not in resp.json()["message"]
+
+def test_a_keyless_loopback_card_is_configured_and_enables_the_assistant(
+        client, store_key, monkeypatch):
+    """The first-run path, through the real card builder.
+
+    Measured 2026-12-04: a fresh profile with LM Studio selected at
+    ``127.0.0.1:1234`` and no key showed ``configured: False`` on the card and
+    ``llm_enabled: False`` in the settings -- every sentence fell to the offline
+    planner, and the only fix was to invent a fake key.
+    """
+    from jarvis.api.app import _provider_card, get_settings
+    from jarvis.config import _overlay_ai_selection
+    from jarvis.gateway.selection import save_selection
+
+    store_key("openai_compatible", None)
+    settings = get_settings()
+    save_selection(settings.home, provider="openai_compatible",
+                   model="local-model", base_url="http://127.0.0.1:1234/v1")
+    _overlay_ai_selection(settings)
+
+    card = _provider_card("openai_compatible")
+    assert card["configured"] is True, card
+    assert card["base_url"] == "http://127.0.0.1:1234/v1"
+    assert settings.llm_enabled is True, (
+        "a configured local model with no key must not fall to the offline planner")
