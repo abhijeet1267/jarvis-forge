@@ -220,10 +220,20 @@ def test_a_keyless_loopback_card_is_configured_and_enables_the_assistant(
     ``127.0.0.1:1234`` and no key showed ``configured: False`` on the card and
     ``llm_enabled: False`` in the settings -- every sentence fell to the offline
     planner, and the only fix was to invent a fake key.
+
+    The LLM env is pinned empty first: another test in the suite
+    (``test_phase45_a_key_outside_the_bundle``) hands ``JARVIS_LLM_BASE_URL`` to
+    child processes, and ``_overlay_ai_selection`` correctly lets a real env var
+    outrank the selection file -- so a leaked one would make this test assert
+    about a different configuration.
     """
     from jarvis.api.app import _provider_card, get_settings
     from jarvis.config import _overlay_ai_selection
     from jarvis.gateway.selection import save_selection
+
+    for var in ("JARVIS_LLM_BASE_URL", "JARVIS_LLM_MODEL", "JARVIS_LLM_API_KEY",
+                "JARVIS_AI_PROVIDER"):
+        monkeypatch.delenv(var, raising=False)
 
     store_key("openai_compatible", None)
     settings = get_settings()

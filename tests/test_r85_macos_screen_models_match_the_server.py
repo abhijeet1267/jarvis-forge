@@ -377,7 +377,13 @@ def test_every_device_type_the_server_sends_has_an_icon(live_backend):
     displayed was the only thing that told them apart.
     """
     source = _swift("Views", "DevicesView.swift")
-    match = re.search(r"private var deviceIcon: String \{(.*?)\n    \}", source, re.S)
+    # The helper was `deviceIcon` until 44ba90f ("Devices becomes a workspace")
+    # moved it into `icon(for:)`; this regex was not updated then, so the check
+    # only ever failed when a live backend made it run. It pins the same
+    # property either way: every server device type has a real icon.
+    match = (re.search(r"private var deviceIcon: String \{(.*?)\n    \}", source, re.S)
+             or re.search(r"private func icon\(for device: [^)]*\) -> String \{(.*?)\n    \}",
+                          source, re.S))
     assert match, "the Devices view has no device icon any more"
     body = match.group(1)
 

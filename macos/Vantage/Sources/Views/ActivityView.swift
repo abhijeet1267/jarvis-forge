@@ -365,6 +365,10 @@ struct AuditRow: View {
         case "recovered": return "arrow.uturn.backward.circle.fill"
         case "unverified", "unknown": return "questionmark.circle.fill"
         case "denied", "blocked": return "xmark.circle.fill"
+        // The owner re-trusting a tool/device records `granted`: the request was
+        // allowed to proceed, so this is a permit, not an execution. Before this
+        // it fell through to a grey circle and read as "nothing happened".
+        case "granted": return "checkmark.shield.fill"
         case "failure", "error", "failed": return "exclamationmark.triangle.fill"
         case "expired": return "hourglass.bottomhalf.filled"
         case "clarification": return "questionmark.bubble.fill"
@@ -384,6 +388,7 @@ struct AuditRow: View {
         case "success", "allowed", "executed", "recovered", "verified": return V.accent
         case "unverified", "unknown": return V.warning
         case "denied", "blocked": return V.danger
+        case "granted": return V.accent
         case "failure", "error", "failed": return V.warning
         case "expired": return .secondary
         case "clarification": return V.accent

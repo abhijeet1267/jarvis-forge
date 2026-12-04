@@ -32,6 +32,13 @@ if _TMP_HOME is None:
 #: Captured here (before jarvis import) so the guard can detect a test that
 #: mutated the env and left it mutated.
 _PRIVATE_HOME = _TMP_HOME
+
+#: The LLM environment as the suite started, restored before each test. Captured
+#: at import, before any test can load an llm.env into os.environ.
+_LLM_ENV_NAMES = ("JARVIS_LLM_API_KEY", "JARVIS_LLM_BASE_URL", "JARVIS_LLM_MODEL",
+                  "JARVIS_LLM_FAST_MODEL", "JARVIS_LLM_REASONING_MODEL",
+                  "JARVIS_AI_PROVIDER")
+_LLM_ENV_BASELINE = {_n: os.environ.get(_n) for _n in _LLM_ENV_NAMES}
 _PRIVATE_TOKEN = "test-token-do-not-use-in-production"
 
 os.environ["JARVIS_HOME"] = _TMP_HOME
@@ -197,6 +204,20 @@ def _fresh_ai_selection():
     # the read. See `_pin_private_home` for why settings.home alone cannot catch it.
     if os.environ.get("JARVIS_HOME") != _PRIVATE_HOME:
         os.environ["JARVIS_HOME"] = _PRIVATE_HOME
+
+    # `apply_llm_file` loads llm.env into the process-wide os.environ on first
+    # get_settings(); a test that points JARVIS_HOME at a home with an llm.env
+    # (test_phase45 does) would otherwise leave JARVIS_LLM_BASE_URL/MODEL/API_KEY
+    # set for every later test. A leaked base URL legitimately outranks a saved
+    # selection, so the pollution changes what later provider tests configure.
+    # Pinned empty here, before the singleton reset below, so every test starts
+    # from the same environment a fresh process would see.
+    if _LLM_ENV_BASELINE is not None:
+        for _name, _value in _LLM_ENV_BASELINE.items():
+            if _value is None:
+                os.environ.pop(_name, None)
+            else:
+                os.environ[_name] = _value
 
     def _clear():
         path = selection_path()
