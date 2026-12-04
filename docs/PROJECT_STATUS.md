@@ -10198,3 +10198,13 @@ files byte-identical.
 **Verdict: CONDITIONAL GO on `c3bdedf`** — same owner credentials as before
 (AI Studio/ActionMesh, Xcode for the 16 XCTest files), installation and push
 remain the owner's explicit act, and the skip delta above stays honest-untriaged.
+
+**Installed 2026-12-04 (owner-authorized).** `/Applications/Vantage.app` was
+replaced with the verified `c3bdedf` candidate from the `271dc4ea…` DMG; the
+previous `8e8108a` bundle was preserved at
+`build/artifacts/installed-backup/Vantage-8e8108a.app` rather than deleted.
+Verified post-install: `codesign --verify --strict` valid, no Gatekeeper
+quarantine, the installed binary and `Resources/` are byte-identical to the
+verified build. Launched (`open -n`) and it serves from `/Applications`:
+`/health/identity` answered `0.2.0@c3bdedf`, `code.stale=false`, dashboard
+`200`, backend on `127.0.0.1:8765` and the companion gateway on `:8766`.
