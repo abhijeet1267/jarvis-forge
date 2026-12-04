@@ -2243,6 +2243,30 @@ class JarvisCore:
 
         step_seqs = list(seqs) if seqs is not None else list(range(len(plan.actions)))
         for index, action in enumerate(plan.actions):
+            # A cancel (or pause) between steps must actually STOP the rest of the
+            # plan. `TaskManager.cancel` only flips the job row; without this check
+            # the loop kept dispatching the remaining actions, and `self_state`
+            # then reported "the job is cancelled ... stopped" while step N+1 ran
+            # (measured 2026-12-04; emergency_stop shares this cancel path). The
+            # mission runner already re-checks between steps; the ordinary
+            # pipeline did not. Re-read the row before each dispatch and stop.
+            if job_id:
+                current = self.tasks.get(job_id)
+                state = str((current or {}).get("status") or "").lower()
+                if state in ("cancelled", "paused"):
+                    for rest in plan.actions[index:]:
+                        rest.status = ActionStatus.SKIPPED
+                    if state == "cancelled":
+                        response.decision = PolicyDecision.BLOCK
+                    response.reply = (
+                        "The job was cancelled, so the remaining steps were not run."
+                        if state == "cancelled"
+                        else "The job was paused, so the remaining steps are held."
+                    )
+                    self.tasks.refresh_status(job_id)
+                    self._log_message(request.session_id, "assistant", response.reply, plan.intent)
+                    response.duration_ms = int((time.perf_counter() - started) * 1000)
+                    return response
             # The surface that raised the request goes to the gate, so a
             # confirmation records who asked for it. The self-approval rule
             # needs that: a narrow surface approving its own request is
