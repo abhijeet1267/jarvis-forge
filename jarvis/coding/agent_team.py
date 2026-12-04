@@ -530,6 +530,11 @@ class AgentTeam:
                     rec.state = BLOCKED
                     rec.error = wt_error.get(tid, "no worktree was created")
                     return
+                # Record the worktree on the report before the worker runs, so a
+                # run cancelled mid-flight still names the path and branch it
+                # created (the cleanup uses them; the report used to show null).
+                rec.path = path
+                rec.branch = branches.get(tid)
 
                 async with sem:
                     state_box["current"] += 1
@@ -574,6 +579,13 @@ class AgentTeam:
                     if rec.finish is None:
                         rec.finish = time.monotonic()
             result = _build_result(records, state_box["peak"], ok=False, cancelled=True)
+            # A cancelled or timed-out run used to leave every worktree and branch
+            # it had created behind, because cleanup only ran after a successful
+            # gather (found by the orchestration audit, 2026-12-04). Clean up what
+            # this run made -- `remove_worktree` keeps a branch with unmerged
+            # commits and never force-deletes, so no work is lost.
+            if cleanup:
+                result["cleanup"] = _cleanup_worktrees(project, worktrees, branches, result)
             self.last_result = result
             raise
 

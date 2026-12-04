@@ -404,3 +404,54 @@ def test_cleanup_removes_a_worktree_only_after_its_branch_is_merged(repo):
     t1_path = _by_id(result, "t1").get("path")
     assert t1_path and str(Path(t1_path)) in remaining_paths, (
         "t1's worktree was lost even though its branch is unmerged")
+
+async def test_a_cancelled_run_still_cleans_up_what_it_created(repo: Path):
+    """A cancelled or timed-out run used to leak every worktree and branch.
+
+    Measured 2026-12-04: cleanup ran only after a successful ``gather``, and the
+    ``CancelledError`` handler built its report and re-raised first. The fix runs
+    the same safe cleanup on that path -- and this pins that it does not throw
+    away a worker's unmerged commit.
+    """
+    from jarvis.coding.worktrees import list_worktrees
+
+    started = asyncio.Event()
+
+    async def worker(task: dict, path: str) -> dict:
+        if task["id"] == "keeper":
+            (Path(path) / "kept.txt").write_text("work\n", encoding="utf-8")
+            _git(Path(path), "add", "kept.txt")
+            _git(Path(path), "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "-qm", "keeper work")
+        started.set()
+        await asyncio.sleep(5)
+        return {"ok": True}
+
+    team = AgentTeam()
+    run_task = asyncio.ensure_future(
+        team.run(repo, [_task("keeper"), _task("cleanup-me")],
+                 worker=worker, max_concurrent=2, cleanup=True))
+    await started.wait()
+    # Give both workers a moment to reach the sleep before cancelling.
+    await asyncio.sleep(0.2)
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    cleanup = (team.last_result or {}).get("cleanup") or {}
+    assert cleanup, "a cancelled run with cleanup=True left no cleanup report"
+    removed = set(cleanup.get("removed") or [])
+    kept = cleanup.get("kept") or {}
+    # The unmerged commit is never discarded.
+    assert "keeper" not in removed, "a cancelled run threw away unmerged work"
+    assert "keeper" in kept, "the unmerged work was neither removed nor reported kept"
+    # The no-change task has nothing to lose, so its worktree goes.
+    assert "cleanup-me" in removed, "a cancelled run leaked a worktree it created"
+
+    # The kept task's branch still exists in the repository -- the unmerged
+    # commit is reachable there, which is the fact that matters. (Its reported
+    # `path` is cleared when the dir is removed, so assert on the branch.)
+    branch = _by_id(team.last_result, "keeper").get("branch")
+    assert branch, "the kept task reports no branch"
+    assert _git(repo, "rev-parse", "--verify", branch).returncode == 0, \
+        "the kept branch was lost even though its commit is unmerged"
