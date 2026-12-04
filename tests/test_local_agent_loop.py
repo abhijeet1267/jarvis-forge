@@ -561,3 +561,13 @@ def test_a_collection_failure_naming_the_changed_module_is_not_excused():
     nested = '  File "/ws/pkg/service.py", line 9\n    raise RuntimeError'
     assert _collection_error_names_a_changed_module(nested, ["pkg/service.py"]), \
         "a changed nested module was not recognised in its own traceback"
+
+    # pytest's own collection line ends at line-end with NO colon or quote. An
+    # independent review (2026-12-04) proved the previous lookahead missed it,
+    # which would excuse a task whose own module is un-collectible.
+    line_end = "ERROR collecting tests/test_x.py\nModuleNotFoundError: No module named 'km'"
+    assert _collection_error_names_a_changed_module(line_end, ["tests/test_x.py"]), \
+        "`ERROR collecting <path>` at line-end was not recognised"
+    bare_end = "failed to import model.py"
+    assert _collection_error_names_a_changed_module(bare_end, ["model.py"]), \
+        "a module named at line-end was not recognised"

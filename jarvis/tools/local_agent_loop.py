@@ -326,13 +326,16 @@ def _collection_error_names_a_changed_module(output: str, changed: list) -> bool
         stem = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
         if not stem:
             continue
-        # Match the traceback's file references only, with a boundary BEFORE the
-        # name: a changed `model.py` must not match `base_model.py:` (measured
-        # collision). Python tracebacks write `File "/ws/model.py", line N` and
-        # pytest writes `ERROR collecting model.py`; both put a boundary
-        # (quote, slash, whitespace, or line start) before the name.
+        # Match the traceback's file references with a boundary BEFORE the
+        # name, so a changed `model.py` cannot match `base_model.py:`.
+        # AFTER the name, accept only the forms a real report uses: a
+        # trailing `:` / quote / `/` / `\`, whitespace, punctuation or
+        # line-end. `ERROR collecting tests/test_x.py` (a real pytest
+        # collection line) ends at line-end, so requiring `:` alone would
+        # excuse a broken task -- measured by an independent review
+        # 2026-12-04.
         pattern = (r"(?:^|[\s\"'/(\\])" + re.escape(stem)
-                   + r"(?=[:\"'])")
+                   + r"(?=[:\"'/\\\s).,;\]]|$)")
         if re.search(pattern, low, flags=re.MULTILINE):
             return True
     return False
