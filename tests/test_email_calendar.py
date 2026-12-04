@@ -479,3 +479,54 @@ def test_no_email_tool_sends_without_confirmation(core) -> None:
             continue
         if spec.name == "send_email":
             assert spec.requires_confirmation is True
+
+class _FakeIMAP:
+    """Records exactly what the IMAP provider asks the server for."""
+
+    def __init__(self):
+        self.calls = []
+        self.selected = None
+
+    def select(self, mailbox):
+        self.selected = mailbox
+        return "OK", [b"1"]
+
+    def fetch(self, uid, what):
+        self.calls.append(("fetch", uid, what))
+        raise AssertionError("a plain RFC822 fetch marks the message \\Seen")
+
+    def _simple_command(self, cmd, *args):
+        self.calls.append((cmd, *args))
+        return "OK", [b"* 1 FETCH (UID 1 BODY[] {12})"]
+
+    def _untagged_response(self, typ, data, name):
+        raw = b"From: a@example.com\r\nSubject: hi\r\n\r\nbody\r\n"
+        return "OK", [(b'1 (UID 1 BODY[] {12}', raw), b")"]
+
+    def logout(self):
+        return "BYE", [b""]
+
+def test_reading_a_message_does_not_mark_it_seen():
+    """``read_email`` is declared READ; it must not mutate the mailbox.
+
+    Found by the tool audit (2026-12-04): the provider sent ``FETCH (RFC822)``,
+    which sets ``\\Seen`` -- so merely looking at a message changed its state.
+    The bytes must be fetched with ``BODY.PEEK[]``.
+    """
+    from jarvis.integrations.email_provider import ImapSmtpProvider
+
+    fake = _FakeIMAP()
+    provider = object.__new__(ImapSmtpProvider)
+    provider._imap = lambda: fake
+
+    message = provider.read("1")
+
+    assert message is not None
+    fetches = [c for c in fake.calls if c[0] in ("fetch", "FETCH")]
+    assert fetches, "the provider made no fetch at all"
+    def _text(value):
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    assert any(_text(c[1]) == "1" and _text(c[2]) == "(BODY.PEEK[])" for c in fetches), fetches
+    assert not any("RFC822" in str(c) for c in fetches), \
+        "a plain RFC822 fetch marks the message read"

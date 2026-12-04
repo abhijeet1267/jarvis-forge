@@ -662,7 +662,13 @@ class ImapSmtpProvider(EmailProvider):
                     f"IMAP SELECT INBOX returned {select_status}",
                     self._endpoint(),
                 )
-            status, payload = connection.fetch(uid.encode(), "(RFC822)")
+            # BODY.PEEK[] reads the bytes without setting \Seen. A plain
+            # (RFC822) fetch would mark the message read as a side effect of
+            # Vantage merely looking at it (found by the tool audit, 2026-12-04);
+            # only the explicit mark-read operation may do that.
+            typ, data = connection._simple_command("FETCH", uid.encode(),
+                                                   "(BODY.PEEK[])")
+            status, payload = connection._untagged_response(typ, data, "FETCH")
             if status != "OK" or not payload:
                 return None
             for part in payload:
