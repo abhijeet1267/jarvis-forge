@@ -1035,8 +1035,14 @@ def _diff_forbidden_changes(root: Path, diff: str) -> List[str]:
         # --summary failing means the patch is unparseable; no targets will be
         # found either, and the caller refuses. Not a destructive change.
         return []
+    # Only regular-file creations are allowed. `git apply` will honour any mode
+    # the patch declares: `new file mode 120000` creates a SYMLINK (measured
+    # 2026-12-04: `create mode 120000 link.py` -> /etc/passwd, exit 0), and
+    # 160000 is a gitlink. An edit to an existing file prints no summary line,
+    # so anything but a plain create is refused.
+    allowed = ("create mode 100644 ", "create mode 100755 ")
     return [line.strip() for line in out.splitlines()
-            if line.strip() and not line.strip().startswith("create mode ")]
+            if line.strip() and not line.strip().startswith(allowed)]
 
 
 _NUMSTAT_ARGS = ["apply", "--numstat", "-z"]

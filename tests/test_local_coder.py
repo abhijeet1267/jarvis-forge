@@ -532,6 +532,25 @@ class TestADiffCannotEscapeItsValidatedTargets:
             LocalCoder()._apply_diff(diff, repo, max_files=3)
         assert (repo / "mod.py").exists() and not (repo / "moved.py").exists()
 
+    def test_a_symlink_creation_is_refused(self, tmp_path):
+        import pytest
+        from jarvis.tools.local_coder import LocalCoder, _Unsafe
+        repo = self._repo(tmp_path)
+        # `git apply` honours a 120000 mode and creates the symlink (measured);
+        # --summary reports it as "create mode 120000", which must not be
+        # treated like a regular-file create.
+        diff = ('diff --git a/link.py b/link.py\n'
+                'new file mode 120000\n'
+                '--- /dev/null\n'
+                '+++ b/link.py\n'
+                '@@ -0,0 +1 @@\n'
+                '+/etc/passwd\n'
+                '\\ No newline at end of file\n')
+        with pytest.raises(_Unsafe):
+            LocalCoder()._apply_diff(diff, repo, max_files=3)
+        assert not (repo / "link.py").exists(), \
+            "a symlink entry was applied instead of refused"
+
 class TestASymlinkCannotPullAHostFileIntoThePrompt:
     """P1: the read side had no containment, found 2026-12-04.
 
