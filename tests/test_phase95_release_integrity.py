@@ -15,11 +15,20 @@ from typing import Dict, Any
 
 @pytest.fixture
 def vantage_bundle() -> Path:
-    """Path to Vantage.app bundle."""
-    bundle = Path(__file__).parent.parent / "dist" / "Vantage.app"
-    if not bundle.exists():
-        pytest.skip("Vantage.app bundle not found in dist/")
-    return bundle
+    """The bundle the release actually ships.
+
+    This used to look only in ``dist/Vantage.app`` — the Tk launcher's output.
+    The product is the native SwiftUI app, assembled at
+    ``macos/Vantage/Vantage.app`` (with ``VANTAGE_FROZEN_BUNDLE`` winning), so
+    that stale path made every test here skip while a real bundle sat one
+    directory away. Resolve it the same way the rest of the suite does.
+    """
+    from jarvis.release_bundle import resolve_bundle
+
+    bundle = resolve_bundle()
+    if not bundle:
+        pytest.skip("no Vantage.app bundle (assembled or frozen) to verify")
+    return Path(bundle)
 
 
 class TestBundleStructure:
@@ -55,8 +64,8 @@ class TestBundleStructure:
         real binary rather than a placeholder -- and the Mach-O check is what makes
         the TCC fix stick instead of silently regressing to a script.
         """
-        launcher = vantage_bundle / "Contents" / "MacOS" / "JarvisForge"
-        assert launcher.exists(), "Executable JarvisForge not found"
+        launcher = vantage_bundle / "Contents" / "MacOS" / "Vantage"
+        assert launcher.exists(), "Executable Vantage not found"
         assert launcher.stat().st_mode & 0o111, "Launcher must be executable"
         magic = launcher.read_bytes()[:4]
         assert magic == b"\xcf\xfa\xed\xfe", (
@@ -68,11 +77,13 @@ class TestBundleStructure:
         resources = vantage_bundle / "Contents" / "Resources"
         assert resources.exists(), "Resources/ directory missing from bundle"
         
-        # Check for key resource files
-        python_launcher = resources / "app" / "run.py"
-        assert python_launcher.exists(), "App run.py not found"
-        
-        dashboard_dir = resources / "app" / "dashboard"
+        # Check for key resource files. The native bundle ships the backend at
+        # Resources/run.py (+ jarvis/, dashboard/) rather than the Tk launcher's
+        # Resources/app/ wrapper.
+        python_launcher = resources / "run.py"
+        assert python_launcher.exists(), "Backend run.py not found"
+
+        dashboard_dir = resources / "dashboard"
         assert dashboard_dir.exists(), "Dashboard not bundled"
 
 
@@ -110,7 +121,8 @@ class TestVersionInformation:
         except ModuleNotFoundError:  # pragma: no cover - pre-3.11 fallback
             import tomli as _toml  # type: ignore
         
-        with open("pyproject.toml", "rb") as f:
+        repo = Path(__file__).resolve().parent.parent
+        with open(repo / "pyproject.toml", "rb") as f:
             source_config = _toml.load(f)
         
         source_version = source_config["project"]["version"]
@@ -133,7 +145,7 @@ class TestVersionInformation:
         
         assert "CFBundleIdentifier" in plist_data, \
             "CFBundleIdentifier missing from Info.plist"
-        assert plist_data["CFBundleIdentifier"] == "com.jarvisforge.app", \
+        assert plist_data["CFBundleIdentifier"] == "com.jarvisforge.vantage", \
             f"Wrong bundle identifier: {plist_data['CFBundleIdentifier']}"
 
 
@@ -142,7 +154,7 @@ class TestPackagingIntegrity:
     
     def test_dashboard_files_present(self, vantage_bundle):
         """Dashboard UI files are bundled."""
-        dashboard = vantage_bundle / "Contents" / "Resources" / "app" / "dashboard"
+        dashboard = vantage_bundle / "Contents" / "Resources" / "dashboard"
         index = dashboard / "index.html"
         phone = dashboard / "phone.html"
         
@@ -151,7 +163,7 @@ class TestPackagingIntegrity:
     
     def test_requirements_present(self, vantage_bundle):
         """requirements.txt is included."""
-        req_file = vantage_bundle / "Contents" / "Resources" / "app" / "requirements.txt"
+        req_file = vantage_bundle / "Contents" / "Resources" / "requirements.txt"
         assert req_file.exists(), "requirements.txt missing from bundle"
         
         content = req_file.read_text()
@@ -160,7 +172,7 @@ class TestPackagingIntegrity:
     
     def test_pyproject_present(self, vantage_bundle):
         """pyproject.toml is included."""
-        pyproject = vantage_bundle / "Contents" / "Resources" / "app" / "pyproject.toml"
+        pyproject = vantage_bundle / "Contents" / "Resources" / "pyproject.toml"
         assert pyproject.exists(), "pyproject.toml missing from bundle"
     
     def test_signatures_present(self, vantage_bundle):
@@ -215,7 +227,7 @@ class TestSourceToArtifactCorrespondence:
     def test_run_py_includes_recent_changes(self, vantage_bundle):
         """Latest run.py is packaged."""
         source_run = Path("run.py")
-        bundle_run = vantage_bundle / "Contents" / "Resources" / "app" / "run.py"
+        bundle_run = vantage_bundle / "Contents" / "Resources" / "run.py"
         
         source_mtime = source_run.stat().st_mtime
         bundle_mtime = bundle_run.stat().st_mtime
@@ -226,7 +238,7 @@ class TestSourceToArtifactCorrespondence:
     def test_cli_py_is_newest(self, vantage_bundle):
         """CLI file is included and up-to-date."""
         source_cli = Path("jarvis/cli.py")
-        bundle_cli = vantage_bundle / "Contents" / "Resources" / "app" / "jarvis" / "cli.py"
+        bundle_cli = vantage_bundle / "Contents" / "Resources" / "jarvis" / "cli.py"
         
         assert bundle_cli.exists(), "cli.py missing from bundle"
         
