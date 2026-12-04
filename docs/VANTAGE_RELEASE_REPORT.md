@@ -9,7 +9,7 @@ Status of the artifact a person would install. Facts are read from the bundle an
 |---|---|
 | Installed app | `/Applications/Vantage.app`, revision **c3bdedf**, running (pid 31194) |
 | Frozen release | `releases/v33/c3bdedf/<digest>/` — DMG SHA-256 `271dc4ea…` |
-| Source since freeze | **real code changed** — 15+ code commits since `c3bdedf` |
+| Source since freeze | **real code changed** — 19 shipped files differ from `c3bdedf` (jarvis, dashboard, macos) |
 | Bundle current? | **NO**. `test_no_code_changed_between_the_manifest_and_head` fails on purpose: the artifact predates the code. |
 | Signing identity | **none** (`security find-identity` → 0 valid identities) |
 | Code signature | ad-hoc; `spctl` rejects it (unsigned, not notarized) |
