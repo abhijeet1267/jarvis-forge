@@ -185,6 +185,37 @@ def _phone_allowed(path: str) -> bool:
     return any(path.startswith(p) for p in PHONE_ALLOWED_PREFIXES)
 
 
+def _canonical_path(path: str) -> Optional[str]:
+    """The one path that is both checked and forwarded, or ``None`` to refuse.
+
+    The allowlist and the forward used to see the *same raw string*, so a path
+    like ``/missions/../openapi.json`` passed the ``/missions/`` prefix check
+    and then ``httpx`` canonicalized ``..`` on the way out -- the backend
+    received ``/openapi.json`` (and the master token reaches everything on it).
+    Measured 2026-12-04: ``_phone_allowed`` said True for that string and
+    ``httpx.Request(...).url`` printed ``http://127.0.0.1:8765/openapi.json``.
+
+    There is no legitimate reason for a companion path to carry a dot segment,
+    an encoded dot, or a doubled slash: every route on this surface is a fixed
+    literal. Such a path is refused outright rather than normalised, so what
+    the allowlist approves is exactly what the backend receives and no decode
+    step anywhere can turn an approved string into a different one.
+    """
+    if not path.startswith("/"):
+        return None
+    if "\x00" in path or "\\" in path:
+        return None
+    segment_lower = path.lower()
+    if "%2e" in segment_lower or "%2f" in segment_lower or "%5c" in segment_lower:
+        return None
+    for segment in path.split("/"):
+        if segment in (".", ".."):
+            return None
+    if "//" in path:
+        return None
+    return path
+
+
 #: Peers allowed to *issue* pairing codes. Everything else may only redeem.
 #: "testclient" is Starlette TestClient's in-process peer sentinel — a value
 #: only a same-process client can present (a network peer's host always comes
@@ -1097,8 +1128,19 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         if not surface:
             raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
-        # 2. Reject non-phone paths BEFORE they reach the main backend
-        clean_path = path.split("?")[0]
+        # 2. Reject non-phone paths BEFORE they reach the main backend.
+        #
+        # The path is canonicalised first and the one canonical form is both
+        # checked here and forwarded below. Checking the raw string and letting
+        # httpx normalise it on the way out was a real bypass: a traversal
+        # path passed the `/missions/` prefix and arrived at the backend as a
+        # different route (see `_canonical_path`).
+        clean_path = _canonical_path(path.split("?")[0])
+        if clean_path is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Path not available to companion devices.",
+            )
         if not _phone_allowed(clean_path):
             raise HTTPException(
                 status_code=403,
@@ -1124,7 +1166,7 @@ def build_companion_app(settings: Optional[Settings] = None) -> FastAPI:
         # 3. Forward to main backend with the MASTER API TOKEN
         #    The Android's session token never touches the main backend.
         #    The gateway authenticates as the trusted local client.
-        target_url = f"http://127.0.0.1:{s.port}{path}"
+        target_url = f"http://127.0.0.1:{s.port}{clean_path}"
         if request.url.query:
             target_url += f"?{request.url.query}"
 

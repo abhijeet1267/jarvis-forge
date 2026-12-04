@@ -415,6 +415,80 @@ def test_denial_is_method_independent(backend, method) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Path traversal: the checked path and the forwarded path must be the same one
+# ---------------------------------------------------------------------------
+# `_phone_allowed` matched prefixes against the raw request path, and httpx
+# canonicalised `..` on the way out. So `/missions/../openapi.json` passed the
+# `/missions/` prefix and the backend received `/openapi.json` -- with the
+# master token, which reaches everything. Measured 2026-12-04.
+@pytest.mark.parametrize("path", [
+    "/missions/%2E%2E/openapi.json",  # encoded dot segment
+    "/confirm/..%2Ftools",           # encoded slash behind a prefix route
+    "/confirm/%2e%2e/memory/delete",
+    "/missions/%2E/openapi.json",
+    "/missions%2F..%2Fopenapi.json",
+])
+def test_a_traversal_path_is_refused_before_it_is_forwarded(backend, path) -> None:
+    """Encoded traversals survive the HTTP client and must die at the gateway.
+
+    A literal `..` never arrives here: the client (httpx in the tests, the same
+    library the gateway forwards with) canonicalises it before sending, so what
+    the app sees is already a different, allowlisted-looking path -- which is
+    exactly why the gateway must refuse the *encoded* forms that DO arrive.
+    """
+    client, seen = backend
+    token = _valid_session(client)
+    resp = client.get(path, headers=AUTH(token))
+    assert resp.status_code == 403, path
+    assert all("openapi" not in r["path"] and "/tools" not in r["path"]
+               for r in seen.requests), (
+        f"{path} reached the backend as {seen.requests!r}")
+
+def test_a_literal_dot_segment_on_the_wire_is_refused(backend) -> None:
+    """Drive the ASGI app with the scope a real socket produces.
+
+    uvicorn only unquotes; it passes `/missions/../openapi.json` to the app
+    unchanged. The HTTP client in the tests collapses it first, so this case is
+    asserted at the ASGI boundary instead.
+    """
+    from starlette.testclient import TestClient as _TC
+    client, seen = backend
+    token = _valid_session(client)
+    scope = {
+        "type": "http", "http_version": "1.1", "method": "GET",
+        "path": "/missions/../openapi.json", "raw_path": b"/missions/../openapi.json",
+        "root_path": "", "query_string": b"", "scheme": "http",
+        "headers": [(b"host", b"testserver"), (b"x-jarvis-token", token.encode())],
+        "client": ("127.0.0.1", 1234), "server": ("127.0.0.1", 80),
+    }
+    sent = {}
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+    async def send(message):
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+    client.portal.call(client.app, scope, receive, send)
+    assert sent.get("status") == 403
+    assert seen.requests == [], "the traversal reached the backend"
+
+def test_the_allowlist_check_and_the_forward_use_the_same_path() -> None:
+    """No accepted path may be canonicalised into a different one by a URL client."""
+    import httpx
+
+    probes = [p for p in PHONE_ALLOWED] + ["/missions/m1", "/confirm/abc"]
+    for path in probes:
+        assert gw._canonical_path(path) == path
+        assert httpx.Request("GET", f"http://127.0.0.1:8765{path}").url.path == path
+
+@pytest.mark.parametrize("path", [
+    "/missions/../x", "/missions/./x", "/missions/x/..", "//missions/x",
+    "/missions/%2E/x", "/missions/%2F/x", "/missions/x\\..\\y", "/missions/x\x00y",
+])
+def test_canonical_path_refuses_dot_segments_and_encoded_separators(path) -> None:
+    assert gw._canonical_path(path) is None, path
+
+
+# ---------------------------------------------------------------------------
 # Proxy forwarding: allowed paths reach the backend as the master token
 # ---------------------------------------------------------------------------
 def test_proxy_forwards_allowed_path_with_master_token(backend) -> None:
