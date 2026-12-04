@@ -86,12 +86,22 @@ rm -rf "$HOME_DIR"
 mkdir -p "$HOME_DIR"
 say "profile:   $HOME_DIR (fresh)"
 
+# The GUI's own stores (instance lock, flows, captures) live under
+# ~/Library/Application Support/Vantage unless VANTAGE_SUPPORT_DIR says
+# otherwise. Without this the second instance hits the production app's
+# exclusive lock and exits before the backend starts -- and it would write
+# into the owner's real support directory. Both stores honour the override.
+SUPPORT_DIR="$HOME_DIR/Library/Application Support"
+mkdir -p "$SUPPORT_DIR"
+say "support:   $SUPPORT_DIR (disposable)"
+
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
     fail "port $PORT is already held -- refusing to attach to something else"
 fi
 
 say "launching (port $PORT) ..."
 JARVIS_HOME="$HOME_DIR" JARVIS_BACKEND_PORT="$PORT" \
+    VANTAGE_SUPPORT_DIR="$SUPPORT_DIR" \
     "$BIN" >"$LOG_DIR/app_stdout.log" 2>"$LOG_DIR/app_stderr.log" &
 APP_PID=$!
 say "app pid:   $APP_PID"
