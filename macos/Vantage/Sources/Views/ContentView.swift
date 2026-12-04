@@ -89,9 +89,21 @@ struct ContentView: View {
 
                 Rectangle().fill(V.divider).frame(height: 1)
 
-                detailPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(V.background)
+                ZStack(alignment: .bottomTrailing) {
+                    AmbientAuroraBackground()
+
+                    detailPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    FloatingBotCompanion(
+                        backend: backend,
+                        onNavigate: { destination in
+                            navigate(to: NavLocation(destination: destination))
+                        },
+                        onSearch: { AnywhereController.shared.show() }
+                    )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(V.background)

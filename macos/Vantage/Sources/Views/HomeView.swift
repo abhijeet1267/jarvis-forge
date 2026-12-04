@@ -55,11 +55,23 @@ struct HomeView: View {
         }
     }
 
-    /// Vibrant hero banner with time-of-day greeting, live connection pill, and
-    /// instant Voice + Command Center launchers.
+    /// Vibrant hero banner with Aurora ribbon artwork, floating 3D bot mascot,
+    /// live connection pill, and instant Voice + Command Center launchers.
     private var heroBanner: some View {
-        VStack(alignment: .leading, spacing: V.Space.m) {
-            HStack(alignment: .top, spacing: V.Space.m) {
+        HStack(alignment: .center, spacing: V.Space.l) {
+            VStack(alignment: .leading, spacing: V.Space.m) {
+                HStack(alignment: .center, spacing: V.Space.s) {
+                    StatusPill(kind: heroStatusKind, text: heroStatusLabel)
+                    if let tools = backend.health?.tools, tools > 0 {
+                        Text("\(tools) tools active")
+                            .font(V.Font.caption.weight(.semibold))
+                            .foregroundStyle(V.violet)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(V.violetSoft, in: Capsule())
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 5) {
                     Text(greeting)
                         .font(V.Font.heroTitle)
@@ -68,42 +80,44 @@ struct HomeView: View {
                         .font(V.Font.body)
                         .foregroundStyle(V.textSecondary)
                 }
-                Spacer(minLength: V.Space.m)
-                StatusPill(kind: heroStatusKind, text: heroStatusLabel)
+
+                HStack(spacing: V.Space.s) {
+                    Button {
+                        AppNavigation.shared.go(.voiceOperator)
+                    } label: {
+                        Label("Speak to Vantage", systemImage: "waveform.circle.fill")
+                    }
+                    .buttonStyle(VGlowActionButtonStyle(startColor: V.violet, endColor: V.accent))
+
+                    Button {
+                        AppNavigation.shared.go(.command)
+                    } label: {
+                        Label("Command Center", systemImage: "bubble.left.and.bubble.right.fill")
+                    }
+                    .buttonStyle(VSecondaryButtonStyle())
+                }
             }
 
-            HStack(spacing: V.Space.s) {
-                Button {
-                    AppNavigation.shared.go(.voiceOperator)
-                } label: {
-                    Label("Speak to Vantage", systemImage: "waveform.circle.fill")
-                }
-                .buttonStyle(VPrimaryButtonStyle())
+            Spacer(minLength: V.Space.s)
 
-                Button {
-                    AppNavigation.shared.go(.command)
-                } label: {
-                    Label("Open Command Center", systemImage: "bubble.left.and.bubble.right.fill")
-                }
-                .buttonStyle(VSecondaryButtonStyle())
-
-                Spacer(minLength: 0)
-            }
+            VantageBotAvatar(size: 68, statusColor: heroStatusKind.colour)
+                .padding(.trailing, 4)
         }
         .padding(V.Space.l + 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             ZStack {
-                V.elevated
+                V.elevated.opacity(0.94)
                 V.heroGlow
+                HeroAuroraVisualArt()
             }
             .clipShape(RoundedRectangle(cornerRadius: V.Radius.container, style: .continuous))
         )
         .overlay(
             RoundedRectangle(cornerRadius: V.Radius.container, style: .continuous)
-                .strokeBorder(V.accent.opacity(0.24), lineWidth: 1)
+                .strokeBorder(V.accent.opacity(0.28), lineWidth: 1)
         )
-        .shadow(color: V.accent.opacity(0.08), radius: 12, x: 0, y: 4)
+        .shadow(color: V.accent.opacity(0.11), radius: 14, x: 0, y: 5)
     }
 
     private var heroStatusKind: StatusKind {
@@ -216,6 +230,31 @@ struct HomeView: View {
                     }
                 }
 
+                // Live architecture flow diagram
+                SectionHeader("Live Architecture & Telemetry", accent: V.violet)
+                SystemPipelineDiagram(
+                    toolCount: backend.health?.tools ?? 0,
+                    providerName: backend.health?.ai_provider ?? "",
+                    isRunning: backendStatus == .ok
+                ) { destination in
+                    AppNavigation.shared.go(destination)
+                }
+
+                HStack(alignment: .top, spacing: V.Space.m) {
+                    SystemHealthRingsDiagram(
+                        providersConfigured: providers.filter { $0.configured }.count,
+                        providersTotal: providers.count,
+                        devicesOnline: devices.filter { $0.online == true }.count,
+                        devicesTotal: devices.count,
+                        pendingApprovals: pendingCount
+                    )
+                    ActivityWaveCard(
+                        toolCount: backend.health?.tools ?? 0,
+                        runningTasks: tasks.filter { $0.status == "running" }.count,
+                        isRunning: backendStatus == .ok
+                    )
+                }
+
                 // Quick stats grid
                 SectionHeader("System Overview", accent: V.azure)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: V.Space.m) {
@@ -290,10 +329,10 @@ struct HomeView: View {
             }
             .padding(.horizontal, V.Space.gutter)
             .padding(.vertical, V.Space.section)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: 840)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Home")
         .onAppear {
             if !appeared {

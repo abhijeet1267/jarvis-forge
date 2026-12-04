@@ -462,23 +462,48 @@ struct VPrimaryButtonStyle: ButtonStyle {
         configuration.label
             .font(V.Font.label)
             .foregroundStyle(enabled ? primaryText(on: tint) : V.textSecondary)
-            .padding(.horizontal, V.Space.l)
-            .padding(.vertical, 7)
+            .padding(.horizontal, V.Space.l + 2)
+            .padding(.vertical, 8)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(
-                RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
-                    .fill(enabled
-                          ? (configuration.isPressed ? tint.opacity(0.84) : (hovering ? tint.opacity(0.92) : tint))
-                          : V.surfaceAlt)
-                    .overlay(
+                ZStack {
+                    RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                        .fill(
+                            enabled
+                            ? LinearGradient(
+                                colors: [
+                                    configuration.isPressed ? tint.opacity(0.84) : tint,
+                                    configuration.isPressed ? tint.opacity(0.72) : tint.opacity(0.84),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            : LinearGradient(colors: [V.surfaceAlt, V.surfaceAlt], startPoint: .top, endPoint: .bottom)
+                        )
+
+                    if enabled {
                         RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
-                            .strokeBorder(enabled ? Color.white.opacity(hovering ? 0.28 : 0.14) : V.border, lineWidth: 1))
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(hovering ? 0.28 : 0.16), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .center
+                                )
+                            )
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                        .strokeBorder(enabled ? Color.white.opacity(hovering ? 0.36 : 0.18) : V.border, lineWidth: 1)
+                )
             )
-            .shadow(color: enabled && hovering ? tint.opacity(0.28) : Color.clear, radius: 6, x: 0, y: 2)
+            .shadow(color: enabled ? tint.opacity(hovering ? 0.38 : 0.18) : Color.clear,
+                    radius: hovering ? 10 : 4, x: 0, y: hovering ? 4 : 2)
             .contentShape(RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
-            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.975 : (hovering && enabled && V.motionAllowed ? 1.01 : 1))
-            .animation(V.motionAllowed ? .spring(response: 0.22, dampingFraction: 0.72) : nil, value: configuration.isPressed)
-            .animation(V.motionAllowed ? V.hover : nil, value: hovering)
+            .offset(y: hovering && enabled && !configuration.isPressed && V.motionAllowed ? -1 : 0)
+            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.965 : (hovering && enabled && V.motionAllowed ? 1.015 : 1))
+            .animation(V.motionAllowed ? V.spring : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.spring : nil, value: hovering)
             .onHover { hovering = $0 }
     }
 
@@ -496,7 +521,7 @@ struct VPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Secondary: a bordered control on the surface, used beside a primary action.
+/// Secondary: a frosted bordered control with smooth hover glow and lift.
 struct VSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
@@ -504,23 +529,74 @@ struct VSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(V.Font.label)
-            .foregroundStyle(V.text)
+            .foregroundStyle(hovering && enabled ? V.accent : V.text)
             .padding(.horizontal, V.Space.l)
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                    .fill(configuration.isPressed ? V.fill : (hovering ? V.accentSoft.opacity(0.55) : V.surface))
+                RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                    .fill(configuration.isPressed ? V.fill : (hovering ? V.accentSoft.opacity(0.65) : V.surface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous)
-                    .strokeBorder(hovering && enabled ? V.accent.opacity(0.55) : V.border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                    .strokeBorder(hovering && enabled ? V.accent.opacity(0.62) : V.border, lineWidth: hovering && enabled ? 1.25 : 1)
             )
+            .shadow(color: hovering && enabled ? V.accent.opacity(0.14) : V.Shadow.card,
+                    radius: hovering ? 7 : 2, x: 0, y: hovering ? 3 : 1)
             .opacity(enabled ? 1 : 0.45)
-            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.98 : 1)
-            .animation(V.motionAllowed ? V.press : nil, value: configuration.isPressed)
-            .animation(V.motionAllowed ? V.hover : nil, value: hovering)
+            .offset(y: hovering && enabled && !configuration.isPressed && V.motionAllowed ? -1 : 0)
+            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.975 : 1)
+            .animation(V.motionAllowed ? V.spring : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.spring : nil, value: hovering)
             .onHover { hovering = $0 }
-            .contentShape(RoundedRectangle(cornerRadius: V.Radius.control, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
+    }
+}
+
+/// Vibrant glowing gradient capsule button for hero and standout actions.
+struct VGlowActionButtonStyle: ButtonStyle {
+    var startColor: Color = V.violet
+    var endColor: Color = V.accent
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(V.Font.label)
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, V.Space.l + 4)
+            .padding(.vertical, 9)
+            .background(
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [startColor, endColor],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(hovering ? 0.28 : 0.16), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(Color.white.opacity(hovering ? 0.45 : 0.22), lineWidth: 1)
+                    )
+            )
+            .shadow(color: startColor.opacity(hovering ? 0.42 : 0.24),
+                    radius: hovering ? 12 : 6, x: 0, y: hovering ? 5 : 2)
+            .opacity(enabled ? 1 : 0.45)
+            .offset(y: hovering && enabled && !configuration.isPressed && V.motionAllowed ? -1.5 : 0)
+            .scaleEffect(configuration.isPressed && V.motionAllowed ? 0.96 : (hovering && enabled && V.motionAllowed ? 1.02 : 1.0))
+            .animation(V.motionAllowed ? V.spring : nil, value: configuration.isPressed)
+            .animation(V.motionAllowed ? V.spring : nil, value: hovering)
+            .onHover { hovering = $0 }
+            .contentShape(Capsule())
     }
 }
 

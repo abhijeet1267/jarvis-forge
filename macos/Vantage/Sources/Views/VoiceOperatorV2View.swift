@@ -201,7 +201,7 @@ struct VoiceOperatorV2View: View {
             Rectangle().fill(V.divider).frame(height: 1)
             composer
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Voice Operator")
         .onAppear {
             voice.onFinalTranscript = { text in
@@ -322,8 +322,13 @@ struct VoiceOperatorV2View: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                VIconBadge(symbol: "waveform.circle.fill", color: V.violet, size: 46, iconSize: 22)
+            HStack(spacing: 16) {
+                VantageBotAvatar(
+                    size: 54,
+                    isListening: voice.isRecording,
+                    audioLevel: voice.audioLevel,
+                    statusColor: voice.isRecording ? V.danger : V.jade
+                )
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Ready for Any Command")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
