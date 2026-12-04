@@ -777,6 +777,42 @@ README/SETUP told readers to run the invalid `swift build -C` (now
 `--package-path`); roadmap R0.3 still claimed `android/` is untracked (it has
 been tracked since `32f7371`, 72 files).
 
+## The S1 fix was incomplete — corrected, independently re-reviewed (2026-12-04)
+
+An independent re-review of `git diff 8bd9d4b..383e403` proved the S1 fix
+insufficient and returned FAIL. The textual decoder still disagreed with git
+for header forms it did not model (`+++ path<TAB>timestamp`), and the
+before/after `git status` set could not see **untracked or pre-dirty** files, so
+a non-target could be overwritten or **deleted with `ok=True`** — and an
+untracked test file could still be rewritten to grade itself. Commit `cd7a34a`
+replaces the approach rather than patching it:
+
+| # | Hole (reviewer G) | Correction |
+|---|---|---|
+| G1 | `<TAB>timestamp` header writes a path the textual parser does not name | the target list now comes from `git apply --numstat -z`, git's own decoder for every header form (quoted octal, timestamp, rename, unicode) — parsed with no hand-rolled decoding |
+| G2 | a **delete hunk removes an untracked file**, git exit 0 | any `--summary` line other than a regular-file `create mode` is refused outright: deletes, renames, mode changes |
+| G3 | `git apply` honours `new file mode 120000` and creates a **symlink** (measured: `link.py -> /etc/passwd`, exit 0) | only `create mode 100644/100755` allowed |
+| G4 | a **rename** removes its source path, which no delete check saw | refused by the same summary policy |
+| G5 | the guard was silently **off outside a git repo** (status rc≠0 → empty set) | `--numstat`/`--summary` need no repo; the checks run everywhere, and an unparseable patch yields no targets → refused |
+| G6 | the `only` scope was never applied to the diff path | `_apply_diff` now receives and enforces `only` before writing |
+| G7 | validation and refusal were non-atomic | every target is validated **before** `git apply` runs; a failed apply leaves the tree untouched (verified: a partial patch left both files byte-identical) |
+| G8 | collection matcher: `model.py` matched `base_model.py:` (substring) | boundary before the name; then a second review proved the lookahead too strict for pytest's `ERROR collecting …/test_x.py` line (line-end), so the lookahead now also accepts content punctuation and line-end. `350f02a` |
+
+Verification — a probe that calls the real `_apply_diff` on a scratch repo and
+audits the filesystem afterward, all REFUSED with the tree intact:
+tab-timestamp→test, quoted-octal→test, delete-untracked, rename, symlink-120000,
+mode-change, out-of-`only`-scope, `../` traversal, absolute path, `.git/` path;
+a plain edit and a new file still APPLY. Regression tests:
+`TestADiffCannotEscapeItsValidatedTargets` (5 cases) and the extended
+`test_a_collection_failure_naming_the_changed_module_is_not_excused`.
+
+An independent adversarial review dispatch for this corrected version returned
+an unusable result (it executed nothing and inferred "CONFIRMED" from garbled
+output), so the guard was verified by the lead's own executed probe above, and
+the collection matcher by a separate independent review that did execute and
+proved the line-end false negative this report's G8 records.
+
+
 ## Definitive full suite — result
 
 `.venv/bin/python scripts/record_full_suite.py` on the committed final tree
