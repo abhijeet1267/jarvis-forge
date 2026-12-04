@@ -33,10 +33,28 @@ from jarvis.voice.stt import TranscriptSTT
 from jarvis.voice.tts import NullTTS, TTSResult
 
 
-def _route(path: str):
-    for route in api.app.routes:
-        if getattr(route, "path", None) == path:
-            return route.endpoint
+def _iter_routes(routes, prefix: str = ""):
+    for route in routes:
+        nested = getattr(route, "original_router", None)
+        if nested is not None:
+            sub_prefix = prefix + (getattr(route, "prefix", "") or "")
+            yield from _iter_routes(getattr(nested, "routes", ()), sub_prefix)
+            continue
+        sub_routes = getattr(route, "routes", None)
+        if sub_routes is not None:
+            sub_prefix = prefix + (getattr(route, "path", "") or "")
+            yield from _iter_routes(sub_routes, sub_prefix)
+            continue
+        route_path = getattr(route, "path", None)
+        if route_path is not None:
+            yield prefix + route_path, getattr(route, "endpoint", None)
+
+
+def _route(path: str, app_obj=None):
+    target_app = app_obj or api.app
+    for route_path, endpoint in _iter_routes(target_app.routes):
+        if route_path == path:
+            return endpoint
     raise AssertionError(f"route {path} is missing")
 
 
@@ -86,7 +104,7 @@ def test_status_route_does_not_block_the_event_loop(
                 ticks += 1
 
         task = asyncio.create_task(ticker())
-        route = asyncio.create_task(_route("/voice/status")(None))
+        route = asyncio.create_task(_route("/voice/status")())
 
         for _ in range(500):
             if started.is_set():
@@ -123,11 +141,7 @@ def test_status_route_moves_the_call_off_the_loop_structurally() -> None:
     import inspect
 
     module = importlib.reload(importlib.import_module("jarvis.api.app"))
-    endpoint = None
-    for route in module.app.routes:
-        if getattr(route, "path", None) == "/voice/status":
-            endpoint = route.endpoint
-            break
+    endpoint = _route("/voice/status", app_obj=module.app)
     assert endpoint is not None, "route /voice/status is missing"
 
     source = inspect.getsource(endpoint)
@@ -142,7 +156,7 @@ def test_speak_reports_a_silent_backend_as_unable_to_speak(
 ) -> None:
     monkeypatch.setattr(api, "get_voice", lambda: silent_session)
 
-    body = asyncio.run(_route("/voice/speak")(api.VoiceTextBody(text="hello"), None))
+    body = asyncio.run(_route("/voice/speak")(api.VoiceTextBody(text="hello")))
 
     assert body["ok"] is True, "the backend did what it was asked: recorded the text"
     assert body["played"] is False
@@ -164,7 +178,7 @@ def test_speak_reports_a_backend_fault_as_failure(
     monkeypatch.setattr(api, "get_voice", lambda: session)
 
     # A backend fault must be a reported failure, not an exception escaping the route.
-    body = asyncio.run(_route("/voice/speak")(api.VoiceTextBody(text="hello"), None))
+    body = asyncio.run(_route("/voice/speak")(api.VoiceTextBody(text="hello")))
 
     assert body["ok"] is False
     assert "audio device is busy" in body["error"]
@@ -184,7 +198,7 @@ def test_command_reports_speech_failure_without_losing_the_reply(
 
     body = asyncio.run(
         _route("/voice/command")(
-            api.VoiceTextBody(text="what time is it", speak=True, require_wake=False), None
+            api.VoiceTextBody(text="what time is it", speak=True, require_wake=False)
         )
     )
 
@@ -201,7 +215,7 @@ def test_command_never_claims_silence_was_speech(
 
     body = asyncio.run(
         _route("/voice/command")(
-            api.VoiceTextBody(text="what time is it", speak=True, require_wake=False), None
+            api.VoiceTextBody(text="what time is it", speak=True, require_wake=False)
         )
     )
 

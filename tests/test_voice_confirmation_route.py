@@ -52,6 +52,16 @@ class _Core:
 def _body(text: str, source: str = "voice"):
     return api.CommandBody(text=text, device_id="laptop_main", source=source)
 
+@pytest.fixture(autouse=True)
+def _restore_get_core():
+    """Never leak the stubbed `get_core` into later tests in the same pytest run."""
+    original = api.get_core
+    try:
+        yield
+    finally:
+        api.get_core = original
+
+
 def _run(core, body):
     """Call the route's own coroutine with `get_core` stubbed."""
     api.get_core = lambda: core  # type: ignore[assignment]
