@@ -140,11 +140,14 @@ class BridgeTransport:
     name = "bridge"
 
     def __init__(self, url: str, *, token: str = "", timeout: float = 3.0,
-                 opener: Any = None) -> None:
+                 opener: Any = None, check_egress: Optional[bool] = None) -> None:
         self.url = url
         self.token = token
         self.timeout = float(timeout)
         self._opener = opener or urllib.request.urlopen
+        # Real network calls always pass through the Privacy Egress Firewall;
+        # injected in-memory test openers skip it unless explicitly enabled.
+        self._check_egress = (opener is None) if check_egress is None else bool(check_egress)
         self.error: str = ""
 
     def probe(self) -> bool:
@@ -152,6 +155,16 @@ class BridgeTransport:
         return bool(self.url)
 
     def push(self, item: Dict[str, Any]) -> DeliveryResult:
+        if self._check_egress:
+            from ..security import egress
+
+            try:
+                egress.require(self.url)
+            except egress.EgressRefused as exc:
+                self.error = f"egress firewall refused {self.url}: {exc}"
+                log.warning("watch bridge blocked by egress firewall",
+                            extra_fields={"url": self.url, "error": str(exc)})
+                return DeliveryResult(False, False, "bridge", self.error)
         body = json.dumps(item).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.token:

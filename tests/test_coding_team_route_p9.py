@@ -291,3 +291,32 @@ def test_a_resume_cannot_retarget_the_plan_at_a_different_project(
     assert ran_against.get("path") == str(plan_repo)
 
 
+def test_team_plan_survives_in_memory_cache_clear_via_sqlite(
+        tmp_path, stub_planner, confirm_gate, monkeypatch):
+    """Pending coding-team plans persist in SQLite so a restart does not orphan them."""
+    import asyncio
+    import jarvis.coding.agent_team as team_mod
+
+    repo = tmp_path / "repo-persist"
+    repo.mkdir()
+    ran = {}
+
+    async def fake_run(self, project, tasks, **kwargs):
+        ran["path"] = str(project)
+        ran["tasks"] = tasks
+        return {"ok": True, "tasks": [], "peak_concurrent": 1}
+
+    monkeypatch.setattr(team_mod.AgentTeam, "run", fake_run)
+
+    api = _api_module()
+    asyncio.run(api.coding_team({"goal": "persist me", "path": str(repo), "tasks": 2}, _=None))
+    # Simulate a backend restart wiping in-memory state.
+    api._TEAM_PLANS.clear()
+
+    res = asyncio.run(api.coding_team(
+        {"goal": "persist me", "path": str(repo), "confirmation_id": "confirm-team-1"}, _=None))
+    assert res["ok"] is True
+    assert ran.get("path") == str(repo)
+
+
+

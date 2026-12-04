@@ -288,3 +288,46 @@ def test_undoing_an_unknown_entry_is_a_409():
     headers = {"X-JARVIS-Token": TEST_TOKEN, "Host": "127.0.0.1"}
     response = client.post("/undo/UND-does-not-exist", headers=headers)
     assert response.status_code == 409
+
+
+def test_copy_and_move_capture_destination_pre_image(tmp_path):
+    """copy_file and move_file capture destination pre-image and post-hash for UndoMap."""
+    import asyncio
+    import hashlib
+    from jarvis.tools.base import ToolContext
+    from jarvis.tools.files import copy_file, move_file
+
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_bytes(b"new-copy-bytes")
+    dst.write_bytes(b"old-dst-bytes")
+    old_hash = hashlib.sha256(b"old-dst-bytes").hexdigest()
+    new_hash = hashlib.sha256(b"new-copy-bytes").hexdigest()
+
+    res_copy = asyncio.run(copy_file(ToolContext(), source=str(src), destination=str(dst)))
+    assert res_copy.ok is True
+    assert res_copy.output["before_sha256"] == old_hash
+    assert res_copy.output["after_sha256"] == new_hash
+
+    src2 = tmp_path / "src2.txt"
+    src2.write_bytes(b"moved-bytes")
+    moved_hash = hashlib.sha256(b"moved-bytes").hexdigest()
+    res_move = asyncio.run(move_file(ToolContext(), source=str(src2), destination=str(dst)))
+    assert res_move.ok is True
+    assert res_move.output["before_sha256"] == new_hash
+    assert res_move.output["after_sha256"] == moved_hash
+
+
+def test_undo_store_prunes_unreferenced_and_oldest_blobs_over_budget(tmp_path):
+    """UndoStore.prune_blobs enforces max_blob_bytes, dropping unreferenced blobs first."""
+    from jarvis.core.undo_map import UndoStore
+
+    store = UndoStore(root=tmp_path / "undo", max_blob_bytes=200)
+    h1 = store.put_blob(b"A" * 120)  # unreferenced
+    h2 = store.put_blob(b"B" * 120)  # triggers prune: h1 is unreferenced and evicted
+    assert store.get_blob(h1) is None
+    assert store.get_blob(h2) == b"B" * 120
+
+    report = store.prune_blobs(max_bytes=50)
+    assert report["removed"] >= 1
+    assert report["remaining_bytes"] <= 50

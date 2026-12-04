@@ -222,9 +222,81 @@ def doc_routes(settings) -> Dict[str, Any]:
 #:
 #: A team run is planned first and approved second; the plan that gets executed
 #: must be the one that was shown and approved, not a fresh one re-derived after
-#: the approver's back was turned. Small, in-memory and bounded: a handoff
-#: between two requests seconds apart, not durable state.
+#: the approver's back was turned. Cached in memory and mirrored to SQLite
+#: (`team_plans`) so a backend restart does not orphan a pending approval.
 _TEAM_PLANS: Dict[str, Dict[str, Any]] = {}
+_MAX_TEAM_PLANS = 64
+
+
+def _ensure_team_plans_table(db) -> None:
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS team_plans ("
+        "confirmation_id TEXT PRIMARY KEY, "
+        "goal TEXT NOT NULL, "
+        "path TEXT NOT NULL, "
+        "plan_json TEXT NOT NULL, "
+        "created_at REAL NOT NULL)"
+    )
+
+
+def _save_team_plan(confirmation_id: str, plan: Dict[str, Any]) -> None:
+    _TEAM_PLANS[confirmation_id] = dict(plan)
+    while len(_TEAM_PLANS) > _MAX_TEAM_PLANS:
+        _TEAM_PLANS.pop(next(iter(_TEAM_PLANS)))
+    try:
+        db = get_db()
+        _ensure_team_plans_table(db)
+        db.execute(
+            "INSERT OR REPLACE INTO team_plans "
+            "(confirmation_id, goal, path, plan_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                confirmation_id,
+                str(plan.get("goal") or ""),
+                str(plan.get("path") or ""),
+                json.dumps(plan),
+                time.time(),
+            ),
+        )
+        # Keep SQLite bounded like the memory cache.
+        db.execute(
+            "DELETE FROM team_plans WHERE confirmation_id NOT IN ("
+            "SELECT confirmation_id FROM team_plans ORDER BY created_at DESC LIMIT ?)",
+            (_MAX_TEAM_PLANS,),
+        )
+    except Exception as exc:  # noqa: BLE001 - memory copy still serves current process
+        log.warning("could not persist team plan to sqlite", extra_fields={"error": str(exc)})
+
+
+def _get_team_plan(confirmation_id: str) -> Optional[Dict[str, Any]]:
+    plan = _TEAM_PLANS.get(confirmation_id)
+    if plan is not None:
+        return plan
+    try:
+        db = get_db()
+        _ensure_team_plans_table(db)
+        rows = db.query(
+            "SELECT plan_json FROM team_plans WHERE confirmation_id = ? LIMIT 1",
+            (confirmation_id,),
+        )
+        if rows:
+            loaded = json.loads(rows[0]["plan_json"])
+            if isinstance(loaded, dict):
+                _TEAM_PLANS[confirmation_id] = loaded
+                return loaded
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not load team plan from sqlite", extra_fields={"error": str(exc)})
+    return None
+
+
+def _pop_team_plan(confirmation_id: str) -> None:
+    _TEAM_PLANS.pop(confirmation_id, None)
+    try:
+        db = get_db()
+        _ensure_team_plans_table(db)
+        db.execute("DELETE FROM team_plans WHERE confirmation_id = ?", (confirmation_id,))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not delete team plan from sqlite", extra_fields={"error": str(exc)})
 
 
 app = FastAPI(
@@ -1083,6 +1155,22 @@ app.include_router(_build_acceptance_router(require_auth))
 from .data_studio_routes import build_router as _build_data_studio_router  # noqa: E402
 app.include_router(_build_data_studio_router(require_auth))
 
+# Clipboard history & privacy posture/export/delete (Phase 4 modularization).
+from .clipboard_routes import build_router as _build_clipboard_router  # noqa: E402
+app.include_router(_build_clipboard_router(require_auth))
+
+from .privacy_routes import DeleteBody, build_router as _build_privacy_router  # noqa: E402
+app.include_router(_build_privacy_router(require_auth))
+
+from .voice_routes import build_router as _build_voice_router  # noqa: E402
+app.include_router(_build_voice_router(lambda: get_voice(), require_auth))
+
+from .transfers_routes import build_router as _build_transfers_router  # noqa: E402
+app.include_router(_build_transfers_router(lambda: get_core(), require_auth))
+
+from .email_routes import ContactBody, build_router as _build_email_router  # noqa: E402
+app.include_router(_build_email_router(lambda: get_core(), require_auth))
+
 _core: Optional[JarvisCore] = None
 _voice = None
 
@@ -1212,110 +1300,7 @@ async def companion_status(_: None = Protected) -> Dict[str, Any]:
     }
 
 
-@app.post("/clipboard/capture")
-async def clipboard_capture(body: ClipboardCaptureBody,
-                            _: None = Protected) -> Dict[str, Any]:
-    """Record text the Mac's pasteboard observer saw.
-
-    This is the write side of automatic capture. The observer lives in the app
-    (it can see `NSPasteboard.changeCount`); this route is how the app hands the
-    text over. Everything that decides whether to keep it -- opt-in, pause,
-    duplicate, size, credential filtering -- stays in `capture_if_changed`, so a
-    caller cannot bypass the privacy rules by posting here.
-
-    A refusal is answered with `stored: false` and a reason, NOT an error: the
-    observer should not have to distinguish "not interesting" from "broken".
-    """
-    from ..core.clipboard_history import get_clipboard_history
-
-    text = str(body.text or "")
-    # The observer's counter is advisory. The store also deduplicates on
-    # content, so a caller that omits it cannot double-store the same text.
-    change_count = int(body.change_count) if body.change_count is not None else 0
-    history = get_clipboard_history()
-    result = history.capture_if_changed(text, change_count)
-    # The reason is a short classification ("looks like a credential"), never
-    # the content itself.
-    return {"stored": bool(result.get("stored")), "reason": result.get("reason", ""),
-            **history.status()}
-
-@app.get("/clipboard/status")
-async def clipboard_status(_: None = Protected) -> Dict[str, Any]:
-    """Whether capture is on, and how many entries exist. Never any content."""
-    from ..core.clipboard_history import get_clipboard_history
-
-    return get_clipboard_history().status()
-
-@app.post("/clipboard/enable")
-async def clipboard_enable(enabled: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
-    """Turn history capture on or off.
-
-    A decision the person makes explicitly. Nothing enables it on install, on
-    upgrade, or as a side effect of opening the screen.
-    """
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    history.set_enabled(bool(enabled))
-    if not enabled:
-        history.set_paused(False)
-    return history.status()
-
-@app.post("/clipboard/pause")
-async def clipboard_pause(paused: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
-    """Stop (or resume) capture without turning the feature off."""
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    history.set_paused(bool(paused))
-    return history.status()
-
-@app.get("/clipboard/items")
-async def clipboard_items(query: str = Query(""), kind: str = Query(""),
-                          limit: int = Query(50),
-                          _: None = Protected) -> List[Dict[str, Any]]:
-    """Recent entries, newest first. Deterministic search, no model call."""
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    if not history.enabled():
-        # Reading a history that is off would hand back entries captured before
-        # it was turned off. Say the feature is off instead.
-        raise HTTPException(status_code=409,
-                            detail="Clipboard history is off. Enable it first.")
-    return [{"entry_id": e.entry_id, "kind": e.kind,
-             "created_at": e.created_at, "pinned": e.pinned,
-             "preview": e.preview(), "content": e.content}
-            for e in history.items(query=query, kind=kind, limit=max(1, min(limit, 200)))]
-
-@app.post("/clipboard/{entry_id}/pin")
-async def clipboard_pin(entry_id: int, pinned: bool = Query(True),
-                        _: None = Protected) -> Dict[str, Any]:
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    if history.get(entry_id) is None:
-        raise HTTPException(status_code=404, detail="no such clipboard entry")
-    history.pin(entry_id, pinned)
-    return history.status()
-
-@app.delete("/clipboard/{entry_id}")
-async def clipboard_delete(entry_id: int, _: None = Protected) -> Dict[str, Any]:
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    if not history.delete(entry_id):
-        raise HTTPException(status_code=404, detail="no such clipboard entry")
-    return history.status()
-
-@app.post("/clipboard/clear")
-async def clipboard_clear(keep_pinned: bool = Query(True),
-                          _: None = Protected) -> Dict[str, Any]:
-    from ..core.clipboard_history import get_clipboard_history
-
-    history = get_clipboard_history()
-    removed = history.clear(keep_pinned=keep_pinned)
-    return {"removed": removed, **history.status()}
+# Clipboard history routes moved to jarvis/api/clipboard_routes.py (mounted above).
 
 @app.get("/diagnostics")
 async def diagnostics(sections: str = Query(""), _: None = Protected) -> Dict[str, Any]:
@@ -3346,7 +3331,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                 status_code=403,
                 detail=f"That plan was not approved (state: {record.get('state')}). "
                        "Nothing was run.")
-        approved_plan = _TEAM_PLANS.get(confirmed_id)
+        approved_plan = _get_team_plan(confirmed_id)
         if not approved_plan:
             raise HTTPException(
                 status_code=410,
@@ -3367,7 +3352,7 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
                         f"({approved_path}); it will not run against {path}. "
                         "Run the goal again for this project."),
             )
-        _TEAM_PLANS.pop(confirmed_id, None)
+        _pop_team_plan(confirmed_id)
         report = await AgentTeam().run(
             path,
             approved_plan["tasks"],
@@ -3444,12 +3429,10 @@ async def coding_team(body: dict = Body(None), _: None = Protected) -> Dict[str,
             # re-planning (which could differ, and would run unapproved work).
             # `path` is part of the plan: the approval authorises work in THIS
             # project, and the resume branch refuses to run it elsewhere.
-            _TEAM_PLANS[confirmation_id] = {
+            _save_team_plan(confirmation_id, {
                 "goal": goal, "tasks": plan["tasks"], "order": plan["order"],
                 "path": str(path),
-            }
-            while len(_TEAM_PLANS) > 32:
-                _TEAM_PLANS.pop(next(iter(_TEAM_PLANS)))
+            })
         response["needs_confirmation"] = True
         response["confirmation_id"] = confirmation_id
         response["reply"] = gate.reason or "This needs approval before it runs."
@@ -4091,105 +4074,7 @@ async def projects(_: None = Protected) -> List[Dict[str, Any]]:
     return get_core().graph.list_projects()
 
 
-# ---------------------------------------------------------------------------
-# Voice (Phase 2)
-# ---------------------------------------------------------------------------
-@app.get("/voice/status")
-async def voice_status(_: None = Protected) -> Dict[str, Any]:
-    """Report every voice subsystem and whether it can actually run here.
-
-    ``status()`` is not pure: on a cold process it compiles and runs the microphone
-    consent helper and imports the audio backends, which is tens of milliseconds of
-    disk + a ``shutil.which`` sweep. Called on the loop it stalls every other request
-    while it does that -- the same defect the Google routes had. Off the loop.
-    """
-    return await asyncio.to_thread(get_voice().status)
-
-
-@app.post("/voice/command")
-async def voice_command(body: VoiceTextBody, _: None = Protected) -> Dict[str, Any]:
-    """Run text through the *voice* pipeline: wake word, follow-ups, optional TTS."""
-    session = get_voice()
-    previous = session.settings.require_wake_word
-    if body.require_wake is not None:
-        session.settings.require_wake_word = body.require_wake
-    try:
-        turn = await session.process_text(body.text, speak=body.speak)
-    finally:
-        session.settings.require_wake_word = previous
-    return turn.as_dict()
-
-
-@app.post("/voice/speak")
-async def voice_speak(body: VoiceTextBody, _: None = Protected) -> Dict[str, Any]:
-    """Synthesise text to speech and report where the audio landed.
-
-    ``ok`` is the backend's answer to *did this work*. A backend that records text
-    and plays nothing answers ok -- that is correct for tests, but a person reading
-    "Spoken via null" above silence is being told something false, so the reply also
-    carries ``can_speak`` and the reason when it is False.
-    """
-    session = get_voice()
-    result = await session.speak(body.text)
-    backend = session.tts
-    real = bool(getattr(backend, "real", True))
-    return {
-        "ok": result.ok,
-        "can_speak": real,
-        "backend": result.backend,
-        "played": result.played,
-        "audio_path": str(result.audio_path) if result.audio_path else None,
-        "error": result.error,
-        "duration_ms": result.duration_ms,
-        "reason": "" if real else "this backend records text and plays nothing",
-    }
-
-
-@app.post("/voice/transcribe")
-async def voice_transcribe(file: UploadFile = File(...), _: None = Protected) -> Dict[str, Any]:
-    """Transcribe an uploaded audio file."""
-    session = get_voice()
-    suffix = Path(file.filename or "clip.wav").suffix or ".wav"
-    target = session.settings.voice_path / "captures" / f"upload_{int(asyncio.get_event_loop().time() * 1000)}{suffix}"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(await file.read())
-
-    result = await session.stt.transcribe(target)
-    if getattr(session.stt, "real", True) is False:
-        from ..voice.stt import ears_advice
-
-        # A stand-in that echoes text is not a microphone. Answering `ok` here is how a
-        # laptop with no working speech backend told a caller it had heard a recording.
-        result = type(result)(
-            False, result.backend, confidence=0.0, error=ears_advice(),
-            meta={"can_listen": False, "saved": str(target)})
-    return {
-        "ok": result.ok,
-        "backend": result.backend,
-        "text": result.text,
-        "confidence": result.confidence,
-        "error": result.error,
-        "duration_ms": result.duration_ms,
-        # Read back from the backend's own state, after the attempt. This used to be
-        # `bool(stt.real)` -- a statement about which class answered, which is why a
-        # response carrying "transcription timed out" also carried `can_listen: true`.
-        "state": getattr(session.stt, "state", "untested"),
-        "can_listen": getattr(session.stt, "state", "untested") == "proven",
-    }
-
-
-@app.post("/voice/interrupt")
-async def voice_interrupt(_: None = Protected) -> Dict[str, Any]:
-    """Stop the current utterance (barge-in)."""
-    await get_voice().stop_speaking()
-    return {"ok": True, "interrupted": True}
-
-
-@app.post("/voice/reset")
-async def voice_reset(_: None = Protected) -> Dict[str, Any]:
-    """Clear conversational state."""
-    get_voice().reset()
-    return {"ok": True}
+# Voice routes moved to jarvis/api/voice_routes.py (mounted above).
 
 
 # ---------------------------------------------------------------------------
@@ -4419,48 +4304,7 @@ async def failures(limit: int = 20, _: None = Protected) -> List[Dict[str, Any]]
         )
 
 
-# ---------------------------------------------------------------------------
-# Privacy (section 49)
-# ---------------------------------------------------------------------------
-class DeleteBody(BaseModel):
-    scope: str
-    confirm: bool = False
-
-
-@app.get("/privacy")
-async def privacy_status(_: None = Protected) -> Dict[str, Any]:
-    return describe_privacy()
-
-
-@app.post("/privacy/mode")
-async def privacy_mode(enabled: bool = Query(...), _: None = Protected) -> Dict[str, Any]:
-    """Turn privacy mode on or off for this process."""
-    get_settings().privacy_mode = bool(enabled)
-    return {"privacy_mode": get_settings().privacy_mode}
-
-
-@app.get("/privacy/export")
-async def privacy_export(redact_output: bool = Query(True), _: None = Protected) -> Dict[str, Any]:
-    """Export everything Vantage stores. Redacted unless you opt out."""
-    return PrivacyManager().export(redact_output=redact_output)
-
-
-@app.post("/privacy/preview")
-async def privacy_preview(body: DeleteBody, _: None = Protected) -> Dict[str, Any]:
-    """Show what a deletion would remove, without removing anything."""
-    try:
-        return {"scope": body.scope, "would_remove": PrivacyManager().preview_delete(body.scope)}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/privacy/delete")
-async def privacy_delete(body: DeleteBody, _: None = Protected) -> Dict[str, Any]:
-    """Delete user data for a scope. Requires confirm=true -- it is irreversible."""
-    try:
-        return PrivacyManager().delete(body.scope, confirm=body.confirm)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+# Privacy routes moved to jarvis/api/privacy_routes.py (mounted above).
 
 
 # ---------------------------------------------------------------------------
@@ -5087,197 +4931,19 @@ async def device_endpoint(
     }
 
 
-@app.get("/transfers")
-async def transfers(limit: int = 20, _: None = Protected) -> Dict[str, Any]:
-    server = TransferServer()
-    return {"stats": server.stats(), "transfers": server.recent(limit=limit)}
-
-
-@app.get("/transfers/{transfer_id}")
-async def transfer_detail(transfer_id: str, _: None = Protected) -> Dict[str, Any]:
-    record = TransferServer().get_transfer(transfer_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail=f"no transfer {transfer_id!r}")
-    return record
-
-
-@app.post("/transfers/{transfer_id}/cancel")
-async def transfer_cancel(transfer_id: str, _: None = Protected) -> Dict[str, Any]:
-    """Cancel a transfer that has not finished."""
-    from ..transport.protocol import TransferState, can_transition
-
-    server = TransferServer()
-    record = server.get_transfer(transfer_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail=f"no transfer {transfer_id!r}")
-
-    current = TransferState(record["state"])
-    if not can_transition(current, TransferState.CANCELLED):
-        raise HTTPException(
-            status_code=400,
-            detail=f"a transfer in state {current.value} can no longer be cancelled",
-        )
-
-    server.db.execute(
-        "UPDATE transfers SET state = ?, completed_at = ? WHERE transfer_id = ?",
-        (TransferState.CANCELLED.value, utcnow().isoformat(), transfer_id),
-    )
-    server._record(transfer_id, TransferState.CANCELLED, "cancelled via API")
-    get_core().audit.record(
-        intent="transfer.cancel",
-        tool="cancel_transfer",
-        target=transfer_id,
-        risk="low",
-        result="success",
-    )
-    return {"transfer_id": transfer_id, "state": "cancelled"}
+# Transfer routes moved to jarvis/api/transfers_routes.py (mounted above).
 
 
 # ---------------------------------------------------------------------------
 # Email + Calendar (v0.7)
 # ---------------------------------------------------------------------------
-class ContactBody(BaseModel):
-    name: str
-    address: str
-    aliases: List[str] = []
-
-
 @app.get("/integrations")
 async def integrations(_: None = Protected) -> Dict[str, Any]:
     """Which backend each integration is using, and whether it needs an account."""
     return {"email": describe_email(), "calendar": describe_calendar()}
 
 
-@app.get("/email/search")
-async def email_search(
-    query: str = Query(""),
-    unread_only: bool = Query(False),
-    limit: int = Query(10),
-    _: None = Protected,
-) -> Dict[str, Any]:
-    provider = get_email_provider()
-    messages = provider.search(query=query, limit=max(1, min(limit, 50)), unread_only=unread_only)
-    return {"provider": provider.name, "count": len(messages), "results": [m.as_dict() for m in messages]}
-
-
-@app.get("/email/{uid}")
-async def email_read(uid: str, _: None = Protected) -> Dict[str, Any]:
-    provider = get_email_provider()
-    message = provider.read(uid)
-    if message is None:
-        raise HTTPException(status_code=404, detail=f"no message {uid!r}")
-    return {"provider": provider.name, "message": message}
-
-
-@app.get("/email-drafts")
-async def email_drafts(_: None = Protected) -> List[Dict[str, Any]]:
-    """Unsent drafts. Sending one still requires an explicit confirmation."""
-    rows = get_db().query(
-        "SELECT draft_id, to_addresses, subject, state, created_at FROM email_drafts "
-        "ORDER BY created_at DESC LIMIT 25"
-    )
-    return [dict(r) for r in rows]
-
-
-@app.post("/email/{uid}/task")
-async def task_from_email_route(uid: str, body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
-    """Turn a message into a planner task linked back to it.
-
-    The workflow existed only as a chat sentence, so the inbox could read a message
-    and do nothing with it. The task's title comes from the person or the message's
-    subject — never the body — and the link is recorded in the task's detail.
-    """
-    from ..tools.base import ToolContext
-    from ..tools.email import task_from_email
-
-    body = body or {}
-    result = await task_from_email(
-        ToolContext(), uid=uid, title=str(body.get("title") or ""),
-        due=str(body.get("due") or ""), priority=str(body.get("priority") or "normal"))
-    ok_flag = bool(getattr(result, "ok", False))
-    if not ok_flag:
-        raise HTTPException(
-            status_code=422,
-            detail=getattr(result, "error", "") or "The task could not be created.")
-    output = getattr(result, "output", {}) or {}
-    return {"ok": True, "task": output.get("task"), "email": output.get("email"),
-            "message": getattr(result, "message", "")}
-
-
-@app.post("/email-drafts")
-async def create_email_draft(body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
-    """Compose and store a draft. Sends nothing.
-
-    Drafts previously existed only if the chat route created one, so the operator
-    page could list and send them but never write one -- a workflow with a missing
-    middle. This is the same tool the chat route uses, so an ambiguous recipient is
-    refused here too rather than guessed.
-    """
-    from ..tools.base import ToolContext
-    from ..tools.email import draft_email
-
-    body = body or {}
-    to = str(body.get("to") or "").strip()
-    if not to:
-        raise HTTPException(status_code=422, detail="Who should the email go to?")
-
-    result = await draft_email(
-        ToolContext(), to=to,
-        subject=str(body.get("subject") or ""),
-        body=str(body.get("body") or ""),
-        attachments=str(body.get("attachments") or ""),
-    )
-    if not getattr(result, "ok", False):
-        raise HTTPException(
-            status_code=422,
-            detail=getattr(result, "error", "") or "The draft could not be saved.")
-    output = getattr(result, "output", {}) or {}
-    return {"ok": True, "draft": output, "message": getattr(result, "message", "")}
-
-
-@app.post("/email-drafts/{draft_id}/send")
-async def send_email_draft(draft_id: str, body: dict = Body(None), _: None = Protected) -> Dict[str, Any]:
-    """Send a stored draft. Sending is irreversible, so it needs `confirm: true`.
-
-    A draft that already left (or was discarded) is refused rather than re-sent:
-    `send_email` checks the record's state, and this route does not bypass it. The
-    reply reports what the *provider* said, so "sent" here means an SMTP/maildir
-    write actually happened -- not that a button was pressed.
-    """
-    from ..tools.base import ToolContext
-    from ..tools.email import send_email
-
-    body = body or {}
-    if not body.get("confirm"):
-        raise HTTPException(
-            status_code=409,
-            detail="Sending an email needs explicit confirmation (confirm: true).")
-
-    result = await send_email(ToolContext(), draft_id=draft_id)
-    sent = bool(getattr(result, "ok", False))
-    return {
-        "ok": sent,
-        "draft_id": draft_id,
-        "message": (getattr(result, "message", "") or getattr(result, "error", "")
-                    or ("Sent." if sent else "The provider did not accept the message.")),
-        "verified": bool(getattr(result, "verified", False)),
-    }
-
-
-@app.post("/contacts")
-async def add_contact_endpoint(body: ContactBody, _: None = Protected) -> Dict[str, Any]:
-    """Register a contact so a name can be resolved to an address."""
-    from ..tools.email import add_contact
-
-    contact_id = add_contact(body.name, body.address, body.aliases)
-    get_core().audit.record(
-        intent="contact.add",
-        tool="add_contact",
-        target=body.address,
-        risk="low",
-        result="success",
-    )
-    return {"contact_id": contact_id, "name": body.name, "address": body.address}
+# Email, email-drafts, and contact registration routes moved to jarvis/api/email_routes.py (mounted above).
 
 
 # ---------------------------------------------------------------------------

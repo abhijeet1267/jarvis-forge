@@ -500,12 +500,16 @@ class ApiReader:
         path: str = "/telemetry",
         timeout: float = 5.0,
         opener: Optional[Any] = None,
+        check_egress: Optional[bool] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.path = path if path.startswith("/") else "/" + path
         self.timeout = float(timeout)
         self._opener = opener or urllib.request.urlopen
+        # Real network calls always pass through the Privacy Egress Firewall;
+        # injected in-memory test openers skip it unless explicitly enabled.
+        self._check_egress = (opener is None) if check_egress is None else bool(check_egress)
         self._payload: Dict[str, Any] = {}
         self._fetched_at = 0.0
         self.error: str = ""
@@ -518,6 +522,17 @@ class ApiReader:
         if self._payload and (now - self._fetched_at) < self.TTL:
             return self._payload
         url = self.base_url + self.path
+        if self._check_egress:
+            from ..security import egress
+
+            try:
+                egress.require(url)
+            except egress.EgressRefused as exc:
+                self.error = f"egress firewall refused {url}: {exc}"
+                log.warning("car api blocked by egress firewall",
+                            extra_fields={"url": url, "error": str(exc)})
+                self._payload = {}
+                return self._payload
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")

@@ -711,6 +711,16 @@ async def copy_file(ctx: ToolContext, source: str = "", destination: str = "") -
     if guard:
         return fail("copy_file", guard, device=ctx.device_id)
 
+    before_sha256 = ""
+    if not src.is_dir() and dst.is_file():
+        try:
+            from ..core.undo_map import get_undo_map
+
+            before_sha256 = get_undo_map().store.capture_before(str(dst))
+        except Exception as exc:
+            log.info("pre-image not captured",
+                     extra_fields={"path": str(dst), "error": str(exc)})
+
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
@@ -720,6 +730,7 @@ async def copy_file(ctx: ToolContext, source: str = "", destination: str = "") -
     except OSError as exc:
         return fail("copy_file", f"Copy failed: {exc}", device=ctx.device_id)
 
+    after_sha256 = _sha256(dst) if dst.is_file() else ""
     return ok(
         "copy_file",
         f"Copied {src.name} to {dst}.",
@@ -727,6 +738,8 @@ async def copy_file(ctx: ToolContext, source: str = "", destination: str = "") -
         source=str(src),
         destination=str(dst),
         verified=dst.exists(),
+        before_sha256=before_sha256,
+        after_sha256=after_sha256,
     )
 
 
@@ -741,12 +754,23 @@ async def move_file(ctx: ToolContext, source: str = "", destination: str = "") -
     if guard:
         return fail("move_file", guard, device=ctx.device_id)
 
+    before_sha256 = ""
+    if not src.is_dir() and dst.is_file():
+        try:
+            from ..core.undo_map import get_undo_map
+
+            before_sha256 = get_undo_map().store.capture_before(str(dst))
+        except Exception as exc:
+            log.info("pre-image not captured",
+                     extra_fields={"path": str(dst), "error": str(exc)})
+
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
     except OSError as exc:
         return fail("move_file", f"Move failed: {exc}", device=ctx.device_id)
 
+    after_sha256 = _sha256(dst) if dst.is_file() else ""
     return ok(
         "move_file",
         f"Moved {src.name} to {dst}.",
@@ -754,6 +778,8 @@ async def move_file(ctx: ToolContext, source: str = "", destination: str = "") -
         source=str(src),
         destination=str(dst),
         verified=(not src.exists() and Path(dst).exists()),
+        before_sha256=before_sha256,
+        after_sha256=after_sha256,
     )
 
 

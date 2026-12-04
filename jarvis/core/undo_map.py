@@ -86,6 +86,9 @@ IRREVERSIBLE_RISK = {"destructive", "physical"}
 #: Bundled alongside the map so a screen never has to guess a colour.
 MAX_ENTRIES = 500
 
+#: Default upper bound for retained undo blobs on disk (100 MB).
+DEFAULT_MAX_BLOB_BYTES = 100 * 1024 * 1024
+
 
 class UndoError(ValueError):
     """The requested undo cannot be honoured, with the reason it cannot."""
@@ -104,10 +107,12 @@ class UndoStore:
     bytes it is about to restore before it touches the file.
     """
 
-    def __init__(self, root: Optional[Path] = None) -> None:
+    def __init__(self, root: Optional[Path] = None, *,
+                 max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES) -> None:
         self.root = Path(root) if root is not None else self._default_root()
         self.index_path = self.root / "undo_index.json"
         self.blob_dir = self.root / "blobs"
+        self.max_blob_bytes = max(0, int(max_blob_bytes))
         self._lock = threading.RLock()
 
     @staticmethod
@@ -136,15 +141,77 @@ class UndoStore:
         return self.blob_dir / digest
 
     def put_blob(self, data: bytes) -> str:
-        """Store bytes and return their hash. Idempotent."""
+        """Store bytes and return their hash. Idempotent; prunes if over budget."""
         digest = _sha256(data)
-        self.blob_dir.mkdir(parents=True, exist_ok=True)
-        target = self._blob_path(digest)
-        if not target.exists():
-            tmp = target.with_suffix(".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, target)
+        with self._lock:
+            self.blob_dir.mkdir(parents=True, exist_ok=True)
+            target = self._blob_path(digest)
+            if not target.exists():
+                tmp = target.with_suffix(".tmp")
+                tmp.write_bytes(data)
+                os.replace(tmp, target)
+            if self.max_blob_bytes > 0:
+                self.prune_blobs(max_bytes=self.max_blob_bytes, protect={digest})
         return digest
+
+    def prune_blobs(self, *, max_bytes: Optional[int] = None,
+                    protect: Optional[set] = None) -> Dict[str, int]:
+        """Evict unreferenced blobs first, then oldest blobs until within ``max_bytes``."""
+        budget = self.max_blob_bytes if max_bytes is None else max(0, int(max_bytes))
+        protected = set(protect or ())
+        removed = 0
+        bytes_freed = 0
+        with self._lock:
+            if not self.blob_dir.is_dir():
+                return {"removed": 0, "bytes_freed": 0, "remaining_bytes": 0}
+            entries = self._read().get("entries", {})
+            referenced = {
+                str(rec.get("before_sha256") or "")
+                for rec in entries.values()
+                if not rec.get("undone_at") and rec.get("before_sha256")
+            }
+            blobs: List[Tuple[float, int, Path, str]] = []
+            total = 0
+            for item in self.blob_dir.iterdir():
+                if not item.is_file() or item.name.endswith(".tmp"):
+                    continue
+                try:
+                    st = item.stat()
+                except OSError:
+                    continue
+                blobs.append((st.st_mtime, st.st_size, item, item.name))
+                total += st.st_size
+
+            if total <= budget:
+                return {"removed": 0, "bytes_freed": 0, "remaining_bytes": total}
+
+            blobs.sort(key=lambda row: row[0])
+            kept: List[Tuple[float, int, Path, str]] = []
+            for mtime, size, path, digest in blobs:
+                if total > budget and digest not in referenced and digest not in protected:
+                    try:
+                        path.unlink()
+                        total -= size
+                        removed += 1
+                        bytes_freed += size
+                        continue
+                    except OSError:
+                        pass
+                kept.append((mtime, size, path, digest))
+
+            for mtime, size, path, digest in kept:
+                if total <= budget:
+                    break
+                if digest in protected:
+                    continue
+                try:
+                    path.unlink()
+                    total -= size
+                    removed += 1
+                    bytes_freed += size
+                except OSError:
+                    pass
+            return {"removed": removed, "bytes_freed": bytes_freed, "remaining_bytes": total}
 
     def get_blob(self, digest: str) -> Optional[bytes]:
         try:
