@@ -1975,7 +1975,8 @@ async def devices(_: None = Protected) -> List[Dict[str, Any]]:
     registry.refresh()
     # Asked once for the whole list, not once per row: the gateway is a single
     # loopback call and a per-device request would multiply the latency.
-    sessions = _live_gateway_sessions()
+    # Offloaded off the event loop so a slow/stalled gateway never freezes HTTP.
+    sessions = await asyncio.to_thread(_live_gateway_sessions)
     rows = []
     for device in registry.all():
         row = device.model_dump()
@@ -3845,11 +3846,15 @@ def _audit_summary(core) -> Dict[str, Any]:
         elif len(value) > 32:
             unexpected += n
 
-    rows = core.audit.recent(limit=100000)
-    by_tool: Dict[str, int] = {}
-    for row in rows:
-        tool = row["tool"] or row["intent"] or "unknown"
-        by_tool[tool] = by_tool.get(tool, 0) + 1
+    if hasattr(core.audit, "top_tools"):
+        top_tools = core.audit.top_tools(limit=10)
+    else:
+        rows = core.audit.recent(limit=100000)
+        by_tool: Dict[str, int] = {}
+        for row in rows:
+            tool = row["tool"] or row["intent"] or "unknown"
+            by_tool[tool] = by_tool.get(tool, 0) + 1
+        top_tools = dict(sorted(by_tool.items(), key=lambda kv: kv[1], reverse=True)[:10])
 
     chain = core.audit.verify_chain()
     return {
@@ -3857,7 +3862,7 @@ def _audit_summary(core) -> Dict[str, Any]:
         "ledger_rows": sum(counts.values()),
         "by_result": by_result,
         "unexpected_result_values": unexpected,
-        "top_tools": dict(sorted(by_tool.items(), key=lambda kv: kv[1], reverse=True)[:10]),
+        "top_tools": top_tools,
         "chain_intact": chain["ok"],
         "chain_checked": chain["checked"],
         "chain_verified_of": chain["verified_of"],
@@ -3929,7 +3934,7 @@ async def companion_pairing_code(_: None = Protected) -> Dict[str, Any]:
     from ..config import get_settings
 
     s = get_settings()
-    code = _request_pairing_code_from_gateway(s)
+    code = await asyncio.to_thread(_request_pairing_code_from_gateway, s)
     if not code:
         raise HTTPException(
             status_code=503,

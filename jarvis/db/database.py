@@ -22,6 +22,7 @@ log = get_logger("db")
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -524,6 +525,12 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_action_logs_created ON action_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_action_logs_device_created ON action_logs(device, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_confirmations_state_created ON confirmations(state, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_steps_job ON task_steps(job_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_permissions_tool_device ON permissions(tool, device);
+CREATE INDEX IF NOT EXISTS idx_failures_created ON failures(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope);
 CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(project_id);
 CREATE INDEX IF NOT EXISTS idx_nodes_project ON graph_nodes(project_id);
@@ -683,6 +690,8 @@ class Database:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self.init_schema()
 
@@ -910,9 +919,8 @@ class Database:
 
 
 _DB: Optional[Database] = None
-
-
 _SCHEMA_READY = False
+_DB_INIT_LOCK = threading.Lock()
 
 
 def get_db() -> Database:
@@ -925,18 +933,21 @@ def get_db() -> Database:
     reaches for the database again. Measured: 33 "schema migrated" lines during
     one cold start.
 
-    The DDL is needed once per process. It runs on the first call, and a warm
-    call is a dictionary lookup.
+    The DDL is needed once per process. It runs on the first call under
+    ``_DB_INIT_LOCK`` so concurrent startup requests cannot race, and a warm
+    call returns immediately.
     """
     global _DB, _SCHEMA_READY
-    if _DB is None:
-        _DB = Database()
-        _SCHEMA_READY = False
-    if _SCHEMA_READY:
+    if _DB is not None and _SCHEMA_READY:
         return _DB
-    _create_schema(_DB)
-    _SCHEMA_READY = True
-    return _DB
+    with _DB_INIT_LOCK:
+        if _DB is None:
+            _DB = Database()
+            _SCHEMA_READY = False
+        if not _SCHEMA_READY:
+            _create_schema(_DB)
+            _SCHEMA_READY = True
+        return _DB
 
 
 def _create_schema(db: "Database") -> None:

@@ -615,3 +615,63 @@ def test_a_single_conversation_route_still_works(client: TestClient) -> None:
     made = client.post("/ai/chats", json={"title": "Still addressable"}).json()
     got = client.get(f"/ai/chats/{made['id']}")
     assert got.status_code == 200 and got.json()["title"] == "Still addressable"
+
+
+def test_audit_top_tools_sql_aggregation() -> None:
+    """AuditLog.top_tools aggregates in SQLite with tool -> intent -> unknown fallback."""
+    from jarvis.security.audit import AuditLog
+
+    audit = AuditLog()
+    for _ in range(3):
+        audit.record(intent="i1", tool="perf_tool_a", result="success")
+    audit.record(intent="perf_intent_only", tool="", result="no_action")
+    audit.record(intent="", tool="", result="no_action")
+
+    top = audit.top_tools(limit=10)
+    assert top["perf_tool_a"] >= 3
+    assert top["perf_intent_only"] >= 1
+    assert top["unknown"] >= 1
+    assert len(audit.top_tools(limit=2)) <= 2
+
+
+def test_sqlite_hot_path_indexes_and_wal_normal() -> None:
+    """Hot-path tables use WAL + synchronous=NORMAL and index scans (no temp B-trees)."""
+    from jarvis.db.database import get_db
+
+    db = get_db()
+    assert str(db.query("PRAGMA journal_mode")[0][0]).lower() == "wal"
+    assert int(db.query("PRAGMA synchronous")[0][0]) == 1
+
+    plans = {
+        "confirmations": db.query(
+            "EXPLAIN QUERY PLAN SELECT * FROM confirmations WHERE state = ?", ("pending",)
+        ),
+        "task_steps": db.query(
+            "EXPLAIN QUERY PLAN SELECT * FROM task_steps WHERE job_id = ?", ("JOB-1",)
+        ),
+        "tasks": db.query(
+            "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC",
+            ("failed",),
+        ),
+        "permissions": db.query(
+            "EXPLAIN QUERY PLAN SELECT * FROM permissions WHERE tool = ?", ("read_file",)
+        ),
+        "failures": db.query(
+            "EXPLAIN QUERY PLAN SELECT * FROM failures ORDER BY created_at DESC LIMIT 20"
+        ),
+    }
+    for name, rows in plans.items():
+        detail = " | ".join(r["detail"] for r in rows)
+        assert "USING INDEX" in detail, f"{name} did not use an index: {detail}"
+        assert "TEMP B-TREE" not in detail, f"{name} still uses a temp B-tree: {detail}"
+
+
+def test_get_db_singleton_is_thread_safe() -> None:
+    """Concurrent get_db() calls always resolve to the exact same Database instance."""
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvis.db.database import get_db
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: id(get_db()), range(16)))
+    assert len(set(results)) == 1
+

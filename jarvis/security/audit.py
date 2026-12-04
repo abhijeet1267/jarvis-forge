@@ -240,6 +240,25 @@ class AuditLog:
         rows = self.db.query("SELECT result, COUNT(*) AS n FROM action_logs GROUP BY result")
         return {(r["result"] or ""): r["n"] for r in rows}
 
+    def top_tools(self, limit: int = 10) -> Dict[str, int]:
+        """Top tool/intent counts aggregated directly in SQLite.
+
+        Avoids loading up to 100,000 full audit rows and parsing every JSON
+        ``detail`` payload in Python on each ``/metrics`` poll.
+        """
+        rows = self.db.query(
+            """
+            SELECT COALESCE(NULLIF(tool, ''), NULLIF(intent, ''), 'unknown') AS name,
+                   COUNT(*) AS n
+            FROM action_logs
+            GROUP BY name
+            ORDER BY n DESC, name ASC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        )
+        return {str(r["name"]): int(r["n"]) for r in rows}
+
     def verify_chain(self, limit: Optional[int] = None) -> Dict[str, Any]:
         """Re-walk the audit chain, reporting every break rather than stopping at one.
 
