@@ -7427,6 +7427,19 @@ async def phone_service_worker() -> Any:
                     headers={"Service-Worker-Allowed": "/"})
 
 
+@app.get("/vantage-ui.css", include_in_schema=False)
+async def vantage_ui_stylesheet() -> Any:
+    """Shared offline-first color, theme, button, and GPU animation stylesheet."""
+    path = PHONE_DIR / "vantage-ui.css"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="stylesheet not found")
+    return Response(
+        content=path.read_bytes(),
+        media_type="text/css; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
 @app.get("/icons/{icon_name}", include_in_schema=False)
 async def phone_icon(icon_name: str) -> Any:
     """Only the two files that ship, by exact name: no arbitrary file read off disk."""

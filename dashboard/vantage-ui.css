@@ -1,0 +1,322 @@
+/* ==========================================================================
+   Vantage UI — Unified Color, Motion & Component Layer (Offline-First)
+   GPU-composited animations (transform/opacity only), 4 curated color themes,
+   high-contrast semantic states, and full prefers-reduced-motion support.
+   ========================================================================== */
+
+:root {
+  --v-accent: #e8a840;
+  --v-accent-2: #38bdf8;
+  --v-accent-3: #a78bfa;
+  --v-accent-dim: #c89030;
+  --v-accent-glow: rgba(232, 168, 64, 0.24);
+  --v-mesh-1: rgba(232, 168, 64, 0.08);
+  --v-mesh-2: rgba(56, 189, 248, 0.07);
+  --v-mesh-3: rgba(167, 139, 250, 0.06);
+  --v-ok: #34d399;
+  --v-warn: #fbbf24;
+  --v-bad: #f87171;
+  --v-info: #60a5fa;
+  --v-ease: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --v-spring: 260ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+/* Curated Color Themes (persisted via data-vantage-theme on <html>) */
+html[data-vantage-theme="cyan"] {
+  --v-accent: #38bdf8;
+  --v-accent-2: #818cf8;
+  --v-accent-3: #34d399;
+  --v-accent-dim: #0284c7;
+  --v-accent-glow: rgba(56, 189, 248, 0.26);
+  --v-mesh-1: rgba(56, 189, 248, 0.10);
+  --v-mesh-2: rgba(129, 140, 248, 0.08);
+  --v-mesh-3: rgba(52, 211, 153, 0.06);
+  --accent: #38bdf8;
+  --accent-dim: #0284c7;
+  --accent-glow: rgba(56, 189, 248, 0.22);
+  --focus: #38bdf8;
+}
+
+html[data-vantage-theme="emerald"] {
+  --v-accent: #10b981;
+  --v-accent-2: #2dd4bf;
+  --v-accent-3: #f59e0b;
+  --v-accent-dim: #059669;
+  --v-accent-glow: rgba(16, 185, 129, 0.26);
+  --v-mesh-1: rgba(16, 185, 129, 0.10);
+  --v-mesh-2: rgba(45, 212, 191, 0.08);
+  --v-mesh-3: rgba(245, 158, 11, 0.06);
+  --accent: #10b981;
+  --accent-dim: #059669;
+  --accent-glow: rgba(16, 185, 129, 0.22);
+  --focus: #10b981;
+}
+
+html[data-vantage-theme="violet"] {
+  --v-accent: #a78bfa;
+  --v-accent-2: #f472b6;
+  --v-accent-3: #38bdf8;
+  --v-accent-dim: #7c3aed;
+  --v-accent-glow: rgba(167, 139, 250, 0.28);
+  --v-mesh-1: rgba(167, 139, 250, 0.11);
+  --v-mesh-2: rgba(244, 114, 182, 0.08);
+  --v-mesh-3: rgba(56, 189, 248, 0.06);
+  --accent: #a78bfa;
+  --accent-dim: #7c3aed;
+  --accent-glow: rgba(167, 139, 250, 0.24);
+  --focus: #a78bfa;
+}
+
+/* Subtle ambient depth mesh (pure CSS, zero network/CPU cost) */
+body {
+  background-image:
+    radial-gradient(ellipse 70% 45% at 10% -5%, var(--v-mesh-1), transparent 60%),
+    radial-gradient(ellipse 55% 40% at 92% 0%, var(--v-mesh-2), transparent 58%),
+    radial-gradient(ellipse 50% 45% at 50% 105%, var(--v-mesh-3), transparent 60%);
+  background-attachment: fixed;
+}
+
+/* Crisp glass header & unified active navigation */
+header,
+.top-header,
+#topbar {
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+}
+
+header nav a,
+.top-header nav a,
+.tb-nav a {
+  position: relative;
+  transition:
+    background var(--v-ease),
+    color var(--v-ease),
+    transform var(--v-ease),
+    box-shadow var(--v-ease);
+}
+
+header nav a:hover,
+.top-header nav a:hover,
+.tb-nav a:hover {
+  transform: translateY(-1px);
+}
+
+header nav a[aria-current="page"],
+.top-header nav a[aria-current="page"],
+.tb-nav a[aria-current="page"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-accent) 38%, transparent);
+}
+
+/* Tactile buttons with smooth micro-elevation & press feedback */
+button,
+.btn-primary,
+.btn-secondary,
+.btn-success,
+.tb-btn,
+.control-button,
+.send-button {
+  transition:
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--v-ease),
+    background var(--v-ease),
+    border-color var(--v-ease),
+    filter var(--v-ease);
+}
+
+button:not(:disabled):hover,
+.tb-btn:not(:disabled):hover,
+.control-button:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+button:not(:disabled):active,
+.tb-btn:not(:disabled):active,
+.control-button:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+}
+
+button.primary,
+.btn-primary,
+.cmdbar button,
+.send-button,
+.tb-btn.primary {
+  background: linear-gradient(135deg, var(--v-accent), color-mix(in srgb, var(--v-accent) 76%, var(--v-accent-2)));
+  box-shadow: 0 2px 10px var(--v-accent-glow);
+}
+
+button.primary:not(:disabled):hover,
+.btn-primary:not(:disabled):hover,
+.cmdbar button:not(:disabled):hover,
+.send-button:not(:disabled):hover,
+.tb-btn.primary:not(:disabled):hover {
+  box-shadow: 0 4px 18px var(--v-accent-glow);
+  filter: brightness(1.06);
+}
+
+/* Cards & sections: subtle lift, crisp accent hover edge, staggered entrance */
+.card,
+main > section,
+main > div > section,
+.provider-card {
+  position: relative;
+  transition:
+    transform var(--v-ease),
+    border-color var(--v-ease),
+    box-shadow var(--v-ease);
+  animation: vCardEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.card:hover,
+main > section:hover,
+main > div > section:hover,
+.provider-card:hover {
+  border-color: color-mix(in srgb, var(--v-accent) 34%, rgba(148, 163, 184, 0.25));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.grid > .card:nth-child(2),
+main > div > section:nth-child(2) { animation-delay: 25ms; }
+.grid > .card:nth-child(3),
+main > div > section:nth-child(3) { animation-delay: 50ms; }
+.grid > .card:nth-child(4),
+main > div > section:nth-child(4) { animation-delay: 75ms; }
+.grid > .card:nth-child(5),
+main > div > section:nth-child(5) { animation-delay: 100ms; }
+.grid > .card:nth-child(6),
+main > div > section:nth-child(6) { animation-delay: 125ms; }
+.grid > .card:nth-child(n+7),
+main > div > section:nth-child(n+7) { animation-delay: 145ms; }
+
+/* Semantic top-edge color accents for scannability */
+.card h2::before,
+section h2::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--v-accent);
+  margin-right: 7px;
+  vertical-align: middle;
+  box-shadow: 0 0 8px var(--v-accent-glow);
+}
+
+/* Quick action colorful pill buttons */
+.quick button,
+.chips button,
+.qa-btn {
+  border-color: color-mix(in srgb, var(--v-accent) 22%, rgba(148, 163, 184, 0.22));
+}
+
+.quick button:hover,
+.chips button:hover,
+.qa-btn:hover {
+  border-color: var(--v-accent);
+  box-shadow: 0 2px 12px var(--v-accent-glow);
+}
+
+/* Header Theme Swatch Bar & Utility Buttons */
+.v-theme-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.v-swatch {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.v-swatch[data-theme="amber"]   { background: linear-gradient(135deg, #f59e0b, #fbbf24); }
+.v-swatch[data-theme="cyan"]    { background: linear-gradient(135deg, #0ea5e9, #38bdf8); }
+.v-swatch[data-theme="emerald"] { background: linear-gradient(135deg, #059669, #34d399); }
+.v-swatch[data-theme="violet"]  { background: linear-gradient(135deg, #7c3aed, #c084fc); }
+
+.v-swatch[aria-pressed="true"] {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--v-accent);
+  transform: scale(1.12);
+}
+
+.v-util-btn {
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.v-util-btn:hover {
+  border-color: var(--v-accent);
+  color: var(--v-accent);
+}
+
+.v-spinning {
+  animation: vSpin 650ms linear infinite;
+}
+
+/* Status dot subtle pulse */
+.dot.ok,
+.brand-dot.ok {
+  animation: vPulseGlow 2.6s ease-in-out infinite;
+}
+
+@keyframes vCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vPulseGlow {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes vSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Strict reduced-motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  button:hover,
+  button:active,
+  header nav a:hover {
+    transform: none !important;
+  }
+}

@@ -218,6 +218,13 @@
         min-height: 16px;
       }
     </style>
+    <link rel="stylesheet" href="/vantage-ui.css" />
+    <script data-vantage-theme-init>
+      try {
+        const t = localStorage.getItem("vantage.theme");
+        if (t && t !== "amber") document.documentElement.dataset.vantageTheme = t;
+      } catch (_) {}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>

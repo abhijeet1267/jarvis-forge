@@ -1044,6 +1044,13 @@
         filter: brightness(1.1);
       }
     </style>
+    <link rel="stylesheet" href="/vantage-ui.css" />
+    <script data-vantage-theme-init>
+      try {
+        const t = localStorage.getItem("vantage.theme");
+        if (t && t !== "amber") document.documentElement.dataset.vantageTheme = t;
+      } catch (_) {}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1075,6 +1082,15 @@
       <span class="pill" id="version">core</span>
       <span class="pill" id="llm">model: rules</span>
       <span style="flex: 1"></span>
+      <div class="v-theme-bar" role="group" aria-label="Color theme">
+        <button type="button" class="v-swatch" data-theme="amber" aria-label="Amber theme" aria-pressed="true" title="Amber Command"></button>
+        <button type="button" class="v-swatch" data-theme="cyan" aria-label="Cyan theme" aria-pressed="false" title="Electric Cyan"></button>
+        <button type="button" class="v-swatch" data-theme="emerald" aria-label="Emerald theme" aria-pressed="false" title="Emerald Pulse"></button>
+        <button type="button" class="v-swatch" data-theme="violet" aria-label="Violet theme" aria-pressed="false" title="Violet Studio"></button>
+      </div>
+      <button type="button" class="v-util-btn" id="refreshNow" aria-label="Refresh dashboard now" title="Refresh all cards">
+        <span id="refreshIcon" aria-hidden="true">&#x21bb;</span> Refresh
+      </button>
       <span class="muted" id="clock"></span>
     </header>
 
@@ -1083,7 +1099,7 @@
         <input
           id="cmd"
           aria-label="Command for Vantage"
-          placeholder='Try: "what is my battery"  ·  "find my report"  ·  "help"'
+          placeholder='Press / or ⌘K · Try: "what is my battery" · "find my report" · "help"'
           autocomplete="off"
         />
         <button id="send" aria-label="Send command">Send</button>
@@ -1107,6 +1123,8 @@
       <div class="state muted" id="state" role="status" aria-live="polite">
         <span class="chip" id="stateChip">IDLE</span
         ><span class="muted" id="stateNote"></span>
+        <span style="flex: 1"></span>
+        <button type="button" class="v-util-btn" id="clearReply" aria-label="Clear command output">Clear output</button>
       </div>
       <!-- A goal that became several steps. Each line is the server's own step
        status; nothing here is inferred from the request having been sent. -->
@@ -2882,6 +2900,58 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
       document.getElementById("submitKeyBtn").onclick = storeKey;
       document.getElementById("keyInput").addEventListener("keydown", (e) => {
         if (e.key === "Enter") storeKey();
+      });
+
+      // Theme switcher (persisted across all Vantage dashboard pages)
+      (function initThemeBar() {
+        const swatches = document.querySelectorAll(".v-swatch");
+        const applyTheme = (name) => {
+          const chosen = name || "amber";
+          if (chosen === "amber") {
+            delete document.documentElement.dataset.vantageTheme;
+          } else {
+            document.documentElement.dataset.vantageTheme = chosen;
+          }
+          try { localStorage.setItem("vantage.theme", chosen); } catch (_) {}
+          swatches.forEach((b) =>
+            b.setAttribute("aria-pressed", String(b.dataset.theme === chosen)),
+          );
+        };
+        let saved = "amber";
+        try { saved = localStorage.getItem("vantage.theme") || "amber"; } catch (_) {}
+        applyTheme(saved);
+        swatches.forEach((b) => (b.onclick = () => applyTheme(b.dataset.theme)));
+      })();
+
+      // Instant Refresh button + Clear Output button + / / Cmd+K focus shortcut
+      const refreshNowBtn = document.getElementById("refreshNow");
+      if (refreshNowBtn) {
+        refreshNowBtn.onclick = () => {
+          const icon = document.getElementById("refreshIcon");
+          if (icon) icon.classList.add("v-spinning");
+          refresh();
+          loadPermissions().catch(() => {});
+          loadPersistence().catch(() => {});
+          loadProviders().catch(() => {});
+          setTimeout(() => { if (icon) icon.classList.remove("v-spinning"); }, 650);
+        };
+      }
+      const clearReplyBtn = document.getElementById("clearReply");
+      if (clearReplyBtn) {
+        clearReplyBtn.onclick = () => {
+          document.getElementById("reply").textContent = "Ready.";
+          renderState("IDLE", "");
+          renderWorkflow("");
+        };
+      }
+      document.addEventListener("keydown", (e) => {
+        const tag = (document.activeElement && document.activeElement.tagName) || "";
+        const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+        if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !inField)) {
+          e.preventDefault();
+          const cmd = document.getElementById("cmd");
+          if (cmd) { cmd.focus(); cmd.select(); }
+        }
       });
 
       // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
