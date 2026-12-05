@@ -78,9 +78,11 @@ def _record_mission_outcome(stage: str, ok: bool, detail: str = "") -> None:
         from ..config import get_settings
         from ..interop.capability_registry import DEFAULT_REGISTRY
         model = str(getattr(get_settings(), "llm_model", "") or "").strip()
+        endpoint = str(getattr(get_settings(), "llm_base_url", "") or "").strip()
         if not model:
             return
-        DEFAULT_REGISTRY.record(model, task=f"mission:{stage}", structured_ok=bool(ok),
+        DEFAULT_REGISTRY.record(model, task=f"mission:{stage}", endpoint=endpoint,
+                                structured_ok=bool(ok),
                                 failure_reason=(detail or "")[:200])
     except Exception:  # noqa: BLE001 - evidence is best-effort
         pass

@@ -96,11 +96,25 @@ def parse_size_billions(model_id: str) -> Optional[float]:
     return float(match.group(1)) if match else None
 
 
+def _evidence_key(model_id: str, endpoint: str = "") -> str:
+    """Canonical storage key scoping evidence to ``model + endpoint``.
+
+    When ``endpoint`` is empty, returns ``model_id`` verbatim for backward
+    compatibility with legacy callers and persisted registries. When an endpoint
+    is supplied, a same-named model on a different server gets a distinct key
+    so evidence never bleeds across servers.
+    """
+    ep = (endpoint or "").strip().rstrip("/")
+    return f"{ep}::{model_id}" if ep else model_id
+
+
 @dataclass
 class ModelEvidence:
     """Accumulated, measured facts about one model. Mutable by design."""
 
     model_id: str
+    #: Optional server endpoint this evidence was measured against.
+    endpoint: str = ""
     #: Did the server accept/load the model? ``None`` = never measured.
     loadable: Optional[bool] = None
     #: Outcome of the most recent inference. ``None`` = never measured.
@@ -213,11 +227,12 @@ class CapabilityRegistry:
             if not isinstance(models, dict):
                 raise ValueError("expected 'models' mapping")
             loaded: Dict[str, ModelEvidence] = {}
-            for mid, row in models.items():
+            for key, row in models.items():
                 if not isinstance(row, dict):
                     continue
-                loaded[str(mid)] = ModelEvidence(
-                    model_id=str(row.get("model_id") or mid),
+                loaded[str(key)] = ModelEvidence(
+                    model_id=str(row.get("model_id") or key),
+                    endpoint=str(row.get("endpoint") or ""),
                     loadable=row.get("loadable"),
                     inference_ok=row.get("inference_ok"),
                     structured_ok=row.get("structured_ok"),
@@ -270,28 +285,30 @@ class CapabilityRegistry:
 
     # -- recording ---------------------------------------------------------
 
-    def evidence(self, model_id: str) -> Optional[ModelEvidence]:
+    def evidence(self, model_id: str, *, endpoint: str = "") -> Optional[ModelEvidence]:
         self._ensure_loaded()
-        return self._evidence.get(model_id)
+        return self._evidence.get(_evidence_key(model_id, endpoint))
 
-    def _ensure(self, model_id: str) -> ModelEvidence:
+    def _ensure(self, model_id: str, *, endpoint: str = "") -> ModelEvidence:
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        key = _evidence_key(model_id, endpoint)
+        ev = self._evidence.get(key)
         if ev is None:
-            ev = ModelEvidence(model_id=model_id)
-            self._evidence[model_id] = ev
+            ev = ModelEvidence(model_id=model_id, endpoint=(endpoint or "").strip().rstrip("/"))
+            self._evidence[key] = ev
         return ev
 
     def record(self, model_id: str, *, task: str = "general",
+               endpoint: str = "",
                loadable: Optional[bool] = None,
                inference_ok: Optional[bool] = None,
                structured_ok: Optional[bool] = None,
                latency_ms: Optional[float] = None,
                failure_reason: str = "",
                now: Optional[float] = None) -> ModelEvidence:
-        """Record one observation. A success clears the failure cooldown."""
+        """Record one observation keyed by model+endpoint. A success clears cooldown."""
         ts = time.time() if now is None else float(now)
-        ev = self._ensure(model_id)
+        ev = self._ensure(model_id, endpoint=endpoint)
         if loadable is not None:
             ev.loadable = bool(loadable)
         if structured_ok is not None:
@@ -319,17 +336,18 @@ class CapabilityRegistry:
         self._save_to_disk()
         return ev
 
-    def mark_unusable(self, model_id: str, *, reason: str = "") -> None:
-        ev = self._ensure(model_id)
+    def mark_unusable(self, model_id: str, *, reason: str = "", endpoint: str = "") -> None:
+        ev = self._ensure(model_id, endpoint=endpoint)
         ev.unusable = True
         ev.unusable_reason = reason
         self._save_to_disk()
 
     # -- queries -----------------------------------------------------------
 
-    def in_cooldown(self, model_id: str, *, now: Optional[float] = None) -> bool:
+    def in_cooldown(self, model_id: str, *, now: Optional[float] = None,
+                    endpoint: str = "") -> bool:
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        ev = self._evidence.get(_evidence_key(model_id, endpoint))
         if ev is None or ev.last_failure_ts is None:
             return False
         ts = time.time() if now is None else float(now)
@@ -337,22 +355,24 @@ class CapabilityRegistry:
             return False
         return (ts - ev.last_failure_ts) < self.cooldown_seconds
 
-    def usable(self, model_id: str, *, now: Optional[float] = None) -> bool:
+    def usable(self, model_id: str, *, now: Optional[float] = None,
+               endpoint: str = "") -> bool:
         """True when nothing known forbids trying this model right now."""
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        ev = self._evidence.get(_evidence_key(model_id, endpoint))
         if ev is None:
             return True
         if ev.unusable:
             return False
         if ev.loadable is False:
             return False
-        return not self.in_cooldown(model_id, now=now)
+        return not self.in_cooldown(model_id, now=now, endpoint=endpoint)
 
     def recent_success_for_task(self, model_id: str, task: str, *,
-                                now: Optional[float] = None) -> bool:
+                                now: Optional[float] = None,
+                                endpoint: str = "") -> bool:
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        ev = self._evidence.get(_evidence_key(model_id, endpoint))
         if ev is None:
             return False
         ts = ev.successes_by_task.get(task)
@@ -361,16 +381,18 @@ class CapabilityRegistry:
         cur = time.time() if now is None else float(now)
         return (cur - ts) <= self.success_horizon_seconds
 
-    def success_ts_for_task(self, model_id: str, task: str) -> Optional[float]:
+    def success_ts_for_task(self, model_id: str, task: str,
+                            *, endpoint: str = "") -> Optional[float]:
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        ev = self._evidence.get(_evidence_key(model_id, endpoint))
         return ev.successes_by_task.get(task) if ev else None
 
     def recent_structured_failure_for_task(self, model_id: str, task: str, *,
-                                           now: Optional[float] = None) -> bool:
+                                           now: Optional[float] = None,
+                                           endpoint: str = "") -> bool:
         """True when this model's latest structured answer for ``task`` failed."""
         self._ensure_loaded()
-        ev = self._evidence.get(model_id)
+        ev = self._evidence.get(_evidence_key(model_id, endpoint))
         if ev is None:
             return False
         failed = ev.structured_failures_by_task.get(task)
@@ -426,7 +448,8 @@ def _size_key(model_id: str, *, prefer_smaller: bool) -> tuple:
 
 def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
                  now: Optional[float] = None, requested: Optional[str] = None,
-                 registry: Optional[CapabilityRegistry] = None) -> ModelChoice:
+                 registry: Optional[CapabilityRegistry] = None,
+                 endpoint: str = "") -> ModelChoice:
     """Choose a model id deterministically from measured evidence.
 
     Precedence, highest first:
@@ -469,11 +492,11 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
     prefer_smaller = task.lower() in _SMALLER_PREFERRED_TASKS
     size_key = lambda mid: _size_key(mid, prefer_smaller=prefer_smaller)  # noqa: E731
 
-    # Partition the candidates by current health.
-    cooling = [m for m in ids if reg.in_cooldown(m, now=cur)]
-    unusable = [m for m in ids if not reg.usable(m, now=cur)
+    # Partition the candidates by current health (scoped to model+endpoint).
+    cooling = [m for m in ids if reg.in_cooldown(m, now=cur, endpoint=endpoint)]
+    unusable = [m for m in ids if not reg.usable(m, now=cur, endpoint=endpoint)
                 and m not in cooling]
-    usable = [m for m in ids if reg.usable(m, now=cur)]
+    usable = [m for m in ids if reg.usable(m, now=cur, endpoint=endpoint)]
 
     # 2. Recent success for this task beats a blind size hint — but only among
     #    usable models, so we never pick a cooling/unusable one for this reason.
@@ -481,12 +504,14 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
     #    demoted below candidates without that failure: it can still answer, it
     #    just has not shown it can answer in the required shape.
     clean = [m for m in usable
-             if not reg.recent_structured_failure_for_task(m, task, now=cur)]
-    evidenced = [m for m in clean if reg.recent_success_for_task(m, task, now=cur)]
+             if not reg.recent_structured_failure_for_task(
+                 m, task, now=cur, endpoint=endpoint)]
+    evidenced = [m for m in clean
+                 if reg.recent_success_for_task(m, task, now=cur, endpoint=endpoint)]
     if evidenced:
         def evidence_key(mid: str) -> tuple:
-            recent = reg.success_ts_for_task(mid, task) or 0.0
-            ev = reg.evidence(mid)
+            recent = reg.success_ts_for_task(mid, task, endpoint=endpoint) or 0.0
+            ev = reg.evidence(mid, endpoint=endpoint)
             structured = 0
             if task.lower() in _SMALLER_PREFERRED_TASKS and ev is not None \
                     and ev.structured_ok:

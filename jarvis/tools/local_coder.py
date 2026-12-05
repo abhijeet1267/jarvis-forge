@@ -322,13 +322,13 @@ class LocalCoder:
         return names, "" if names else f"{base}: server is up but lists no models"
 
     @staticmethod
-    def _choose_model(names: List[str]) -> Optional[str]:
+    def _choose_model(names: List[str], *, endpoint: str = "", task: str = SELECTION_TASK) -> Optional[str]:
         """Prefer a coding-capable model, else the first usable (non-embedding) one.
 
         The name tiers are only the *cold start*: when the measured capability
         registry (``jarvis.interop.capability_registry``) has structured-output
-        evidence for the coding task -- recorded by :meth:`_record_outcome` --
-        that evidence decides, because a name like ``mist-8b`` says nothing
+        evidence for ``task`` on ``endpoint`` -- recorded by :meth:`_record_outcome`
+        -- that evidence decides, because a name like ``mist-8b`` says nothing
         about whether the model emits the required file-block contract (campaign
         7: it did not, 16/16 on one fixture). With no evidence the historical
         name heuristic is used unchanged.
@@ -353,11 +353,11 @@ class LocalCoder:
         try:
             from ..interop.capability_registry import DEFAULT_REGISTRY, choose_model
 
-            if any(DEFAULT_REGISTRY.recent_success_for_task(n, SELECTION_TASK)
+            if any(DEFAULT_REGISTRY.recent_success_for_task(n, task, endpoint=endpoint)
                    or DEFAULT_REGISTRY.recent_structured_failure_for_task(
-                       n, SELECTION_TASK)
+                       n, task, endpoint=endpoint)
                    for n in ordered):
-                model = str(choose_model(ordered, task=SELECTION_TASK).model_id or "")
+                model = str(choose_model(ordered, task=task, endpoint=endpoint).model_id or "")
                 if model in usable:
                     return model
         except Exception:  # noqa: BLE001 - selection evidence is best-effort
@@ -365,7 +365,7 @@ class LocalCoder:
         return ordered[0]
 
     @staticmethod
-    def _record_outcome(model: str, ok: bool, reason: str = "") -> None:
+    def _record_outcome(model: str, ok: bool, reason: str = "", *, endpoint: str = "") -> None:
         """File one structured-output observation into the capability registry.
 
         ``ok`` means *the reply parsed and applied*, not *the model answered*:
@@ -379,6 +379,7 @@ class LocalCoder:
             from ..interop.capability_registry import DEFAULT_REGISTRY
 
             DEFAULT_REGISTRY.record(model, task=SELECTION_TASK,
+                                    endpoint=endpoint,
                                     structured_ok=bool(ok),
                                     failure_reason=(reason or "")[:200])
         except Exception:  # noqa: BLE001 - evidence must never fail an edit
@@ -396,7 +397,7 @@ class LocalCoder:
             if err:
                 reasons.append(err)
                 continue
-            model = self._requested_model or self._choose_model(names)
+            model = self._requested_model or self._choose_model(names, endpoint=base)
             if not model:
                 reasons.append(f"{base}: only embedding models are loaded")
                 continue
@@ -481,10 +482,10 @@ class LocalCoder:
             return result
         except _ApplyError as exc:
             result["error"] = str(exc)
-            self._record_outcome(self._active_model, False, str(exc))
+            self._record_outcome(self._active_model, False, str(exc), endpoint=self._active_base)
             return result
 
-        self._record_outcome(self._active_model, True)
+        self._record_outcome(self._active_model, True, endpoint=self._active_base)
         result["ok"] = True
         result["changed"] = changed
         result["diff"] = self._git_diff(root, changed)
@@ -544,7 +545,7 @@ class LocalCoder:
             # listing, so any listed, non-embedding model is a valid retry.
             if self._requested_model and self._requested_model in names:
                 return self._requested_model
-            chosen = self._choose_model(names)
+            chosen = self._choose_model(names, endpoint=base)
             if chosen:
                 return chosen
         return ""

@@ -122,3 +122,174 @@ def test_g6_d12_capability_registry_persists_atomically_and_handles_corrupt_json
         r3 = CapabilityRegistry(path=reg_file)
     assert r3.evidence("qwen3.8-9b-distill") is None
     assert any("corrupt capability registry" in rec.message for rec in caplog.records)
+
+
+def test_g3_fx_staleness_policy_fresh_vs_stale():
+    from datetime import timezone
+
+    fresh_now = datetime(2026, 12, 7, 23, 0, 0, tzinfo=timezone.utc)
+    fresh = try_deterministic("Convert 25 USD to INR", now=fresh_now)
+    assert fresh is not None
+    assert fresh.intent == "deterministic_currency"
+    assert fresh.data["stale"] is False
+    assert "2112.5" in fresh.reply
+    assert "[cached]" in fresh.reply
+
+    stale_now = datetime(2026, 12, 15, 0, 0, 0, tzinfo=timezone.utc)
+    stale = try_deterministic("Convert 25 USD to INR", now=stale_now)
+    assert stale is not None
+    assert stale.intent == "deterministic_currency_stale"
+    assert stale.data["stale"] is True
+    assert stale.data["age_days"] >= 14.0
+    assert "stale" in stale.reply.lower()
+    assert "2026-12-01T00:00:00Z" in stale.reply
+    assert "2112.5" not in stale.reply
+
+
+def test_g3_stage05_no_shadowing_on_planner_probes():
+    probes = [
+        "open Safari",
+        "set a reminder for 5 pm to call Mom",
+        "email Alice about the 25 USD invoice",
+        "summarize my last 3 emails",
+        "create a folder named project-2026 in Desktop",
+        "delete old screenshots from last 7 days",
+        "convert report.pdf to docx",
+        "how many hours until the build finishes",
+        "increase volume by 15%",
+    ]
+    for utterance in probes:
+        assert try_deterministic(utterance) is None, f"Stage 0.5 stole {utterance!r}"
+
+
+def test_d5_e2e_voice_okay_leaves_destructive_confirmation_pending(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    from fastapi.testclient import TestClient
+    import jarvis.config as _cfg
+    import jarvis.db.database as _db
+    import jarvis.security.auth as _auth
+    from jarvis.core.models import ActionResult, PlannedAction, PolicyDecision, RiskLevel
+    from jarvis.registry.tools import ToolSpec
+
+    importlib.import_module("jarvis.api.app")
+    api_mod = sys.modules["jarvis.api.app"]
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
+    importlib.reload(_cfg)
+    _db._db = None
+    _auth._token_store = None
+    api_mod._core = None
+
+    core = api_mod.get_core()
+    handler_calls = []
+
+    async def fake_destructive_handler(ctx, **params):
+        handler_calls.append(dict(params))
+        return ActionResult(ok=True, tool="d5_destructive_probe", message="executed")
+
+    core.tools.register(
+        ToolSpec(
+            name="d5_destructive_probe",
+            agent="file",
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=False,
+            description="Test destructive action for D5 approval guard.",
+        ),
+        fake_destructive_handler,
+    )
+
+    gate = core.policy.evaluate(
+        PlannedAction(
+            tool="d5_destructive_probe",
+            params={"target": "sample_file.txt"},
+            device="laptop_main",
+        ),
+        session_id="sess-d5",
+        requested_surface="voice",
+    )
+    assert gate.decision is PolicyDecision.CONFIRM
+    confirmation_id = gate.confirmation_id
+    assert confirmation_id
+
+    token = _auth.get_token_store().token()
+    client = TestClient(api_mod.app, base_url="http://localhost")
+    resp = client.post(
+        "/command",
+        json={"text": "okay", "source": "voice", "session_id": "sess-d5"},
+        headers={_auth.TOKEN_HEADER: token},
+    )
+    assert resp.status_code == 200
+
+    pending_ids = [row["confirmation_id"] for row in core.policy.pending()]
+    assert confirmation_id in pending_ids, f"Confirmation {confirmation_id} was wrongly resolved!"
+    assert handler_calls == [], f"Destructive handler executed on stray 'okay': {handler_calls}"
+
+    audit_rows = core.audit.recent(limit=50)
+    approvals = [
+        r for r in audit_rows
+        if r.get("tool") == "d5_destructive_probe"
+        and r.get("result") in ("success", "approved")
+    ]
+    assert approvals == [], f"Audit unexpectedly recorded approval: {approvals}"
+
+
+def test_g6_endpoint_isolation_and_persisted_planning_selection(tmp_path, monkeypatch):
+    import importlib
+    import jarvis.config as _cfg
+    import jarvis.interop.capability_registry as _cap
+    from jarvis.tools.local_coder import LocalCoder
+
+    ep_a = "lmstudio-server-a"
+    ep_b = "aistudio-server-b"
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
+    importlib.reload(_cfg)
+
+    _cap.DEFAULT_REGISTRY.record(
+        "qwen3.8-9b-distill",
+        task="planning",
+        endpoint=ep_a,
+        loadable=True,
+        inference_ok=True,
+        structured_ok=True,
+        latency_ms=4200.0,
+    )
+    _cap.DEFAULT_REGISTRY.record(
+        "large-27b",
+        task="planning",
+        endpoint=ep_a,
+        loadable=True,
+        inference_ok=False,
+        failure_reason="timeout",
+    )
+    assert (tmp_path / "capability_registry.json").exists()
+
+    # Simulate cold start with a fresh profile-bound registry instance
+    _cap.DEFAULT_REGISTRY = CapabilityRegistry(profile_bound=True)
+
+    choice_a = choose_model(
+        ["large-27b", "qwen3.8-9b-distill"],
+        task="planning",
+        endpoint=ep_a,
+        registry=_cap.DEFAULT_REGISTRY,
+    )
+    assert choice_a == "qwen3.8-9b-distill"
+    assert "recent successful planning inference" in choice_a.reason
+    assert LocalCoder._choose_model(
+        ["large-27b", "qwen3.8-9b-distill"], endpoint=ep_a, task="planning"
+    ) == "qwen3.8-9b-distill"
+    assert _cap.DEFAULT_REGISTRY.evidence("qwen3.8-9b-distill", endpoint=ep_a) is not None
+
+    # Same model name on a DIFFERENT endpoint must NOT inherit endpoint A's evidence
+    choice_b = choose_model(
+        ["large-27b", "qwen3.8-9b-distill"],
+        task="planning",
+        endpoint=ep_b,
+        registry=_cap.DEFAULT_REGISTRY,
+    )
+    assert choice_b == "large-27b"
+    assert "no recent planning evidence" in choice_b.reason
+    assert _cap.DEFAULT_REGISTRY.evidence("qwen3.8-9b-distill", endpoint=ep_b) is None

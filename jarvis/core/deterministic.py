@@ -20,8 +20,11 @@ __all__ = ["DeterministicResult", "try_deterministic"]
 
 # Reference FX table (USD base) used when offline or when live network lookup is
 # unavailable. Always labelled `cached` with its explicit reference timestamp so
-# exchange rates are never misrepresented as live market quotes.
+# exchange rates are never misrepresented as live market quotes. Beyond 7 days,
+# cached rates are refused with an explicit staleness warning rather than quoted
+# as a bare number.
 _CACHED_FX_TIMESTAMP = "2026-12-01T00:00:00Z"
+_MAX_FX_AGE_DAYS = 7
 _CACHED_FX_PER_USD: Dict[str, Decimal] = {
     "USD": Decimal("1"),
     "INR": Decimal("84.50"),
@@ -130,7 +133,11 @@ def _strip_wake(text: str) -> str:
     return cleaned.strip().rstrip("?!.")
 
 
-def _try_currency(text: str) -> Optional[DeterministicResult]:
+def _parse_fx_timestamp() -> datetime:
+    return datetime.fromisoformat(_CACHED_FX_TIMESTAMP.replace("Z", "+00:00"))
+
+
+def _try_currency(text: str, now: Optional[datetime] = None) -> Optional[DeterministicResult]:
     m = re.match(
         r"^(?:convert\s+|what\s+is\s+|how\s+much\s+is\s+)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*([a-zA-Z$₹€£¥]+(?:\s+dollars?)?)\s+(?:to|in|into)\s+([a-zA-Z$₹€£¥]+(?:\s+dollars?)?)$",
         text,
@@ -151,6 +158,39 @@ def _try_currency(text: str) -> Optional[DeterministicResult]:
     dst_rate = _CACHED_FX_PER_USD.get(dst)
     if src_rate is None or dst_rate is None:
         return None
+
+    ref_dt = _parse_fx_timestamp()
+    if now is None:
+        cur_utc = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        cur_utc = now.replace(tzinfo=timezone.utc)
+    else:
+        cur_utc = now.astimezone(timezone.utc)
+    age = cur_utc - ref_dt
+    age_days = max(0.0, age.total_seconds() / 86400.0)
+    if age > timedelta(days=_MAX_FX_AGE_DAYS):
+        whole_days = int(age.days)
+        reply = (
+            f"Cached {src}→{dst} FX reference rate is stale ({whole_days} days old, "
+            f"from {_CACHED_FX_TIMESTAMP}, exceeding the {_MAX_FX_AGE_DAYS}-day limit). "
+            f"I will not quote an outdated number as current — refresh live FX rates "
+            f"to convert {_fmt_dec(amount, 2)} {src} to {dst}."
+        )
+        return DeterministicResult(
+            intent="deterministic_currency_stale",
+            reply=reply,
+            data={
+                "amount": str(amount),
+                "from": src,
+                "to": dst,
+                "stale": True,
+                "age_days": round(age_days, 2),
+                "max_age_days": _MAX_FX_AGE_DAYS,
+                "rate_source": "cached",
+                "rate_timestamp": _CACHED_FX_TIMESTAMP,
+            },
+        )
+
     result = (amount / src_rate) * dst_rate
     unit_rate = dst_rate / src_rate
     out = _fmt_dec(result, 2)
@@ -168,6 +208,9 @@ def _try_currency(text: str) -> Optional[DeterministicResult]:
             "to": dst,
             "result": out,
             "rate": rate_str,
+            "stale": False,
+            "age_days": round(age_days, 2),
+            "max_age_days": _MAX_FX_AGE_DAYS,
             "rate_source": "cached",
             "rate_timestamp": _CACHED_FX_TIMESTAMP,
         },
@@ -451,11 +494,10 @@ def _try_time_and_date_delta(text: str, core: Any = None, now: Optional[datetime
                 reply=f"{val_str} {unit}(s) until {target_label} ({target_dt.strftime('%d %b %Y %I:%M %p')}).",
                 data={"unit": unit, "value": val_str, "target": target_label, "target_iso": target_dt.isoformat()},
             )
-        return DeterministicResult(
-            intent="deterministic_time_delta",
-            reply=f"I checked your tasks and calendar and found no scheduled date for '{target_raw}'. Tell me the date (for example YYYY-MM-DD) and I'll calculate it instantly.",
-            data={"unit": unit, "target": target_raw, "found": False},
-        )
+        # If no explicit date and no matching task/calendar event was found,
+        # return None so non-calendar questions ("how many hours until the build
+        # finishes") fall through to the planner/LLM rather than being stolen.
+        return None
 
     return None
 
@@ -465,8 +507,10 @@ def try_deterministic(text: str, *, core: Any = None, now: Optional[datetime] = 
     cleaned = _strip_wake(text)
     if not cleaned:
         return None
+    fx = _try_currency(cleaned, now=now)
+    if fx is not None:
+        return fx
     for fn in (
-        _try_currency,
         _try_unit_conversion,
         _try_percentage_and_finance,
         _try_arithmetic,
