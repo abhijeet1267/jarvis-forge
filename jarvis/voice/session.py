@@ -32,15 +32,30 @@ from .wakeword import TextWakeWordDetector, WakeMatch, describe_wake
 
 log = get_logger("voice.session")
 
-# Affirmations/negations accepted as a follow-up to a pending confirmation.
-# "ok"/"okay" are deliberately absent: in speech they are acknowledgements
-# ("okay, so where were we"), not consent, and an approval here *executes* a
-# consequential action. The rest of the voice suite states the same contract:
-# "Never interprets silence or 'okay' as approval". Anything not listed falls
-# through to the planner as an ordinary command; the parked request stays
-# parked rather than firing on a stray word.
-AFFIRMATIVE = {"yes", "yeah", "yep", "yup", "confirm", "approve", "do it", "go ahead", "sure"}
-NEGATIVE = {"no", "nope", "cancel", "deny", "stop", "don't", "dont", "never mind", "nevermind"}
+# Single canonical spoken-approval vocabulary shared by both VoiceSession and
+# jarvis/api/app.py (F1: one frozenset, zero drift).
+# "ok"/"okay" and other conversational backchannels are deliberately excluded
+# from VOICE_APPROVALS and listed in VOICE_BACKCHANNELS so a stray utterance
+# never executes a consequential action AND replies with what TO say.
+VOICE_APPROVALS: frozenset[str] = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "confirm",
+    "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
+    "yes please",
+})
+VOICE_DENIALS: frozenset[str] = frozenset({
+    "no", "nope", "nah", "cancel", "stop", "don't", "dont", "deny", "denied",
+    "no thanks", "never mind", "nevermind", "abort",
+})
+VOICE_BACKCHANNELS: frozenset[str] = frozenset({
+    "ok", "okay", "alright", "all right", "got it", "hmm", "uh huh", "mmhmm",
+})
+BACKCHANNEL_GUIDANCE_REPLY = (
+    "That sounded like a casual acknowledgement, so I kept the pending action "
+    "paused. Say 'yes' or 'approve' to run it, or 'no' to cancel."
+)
+# Backwards-compatible aliases pointing to the exact same frozenset objects.
+AFFIRMATIVE = VOICE_APPROVALS
+NEGATIVE = VOICE_DENIALS
 
 
 @dataclass
@@ -181,8 +196,25 @@ class VoiceSession:
         turn.wake = match
 
         # A bare "yes"/"no" resolves a pending confirmation instead of being
-        # sent to the planner as an unrecognised command.
+        # sent to the planner as an unrecognised command. A casual backchannel
+        # ("okay", "ok") leaves the confirmation parked and tells the user what
+        # TO say rather than hitting a dead end.
         if self.pending_confirmation and self._is_short_reply(command):
+            cleaned_reply = command.strip().lower().strip(".!?")
+            if cleaned_reply in VOICE_BACKCHANNELS and cleaned_reply not in VOICE_APPROVALS:
+                response = CommandResponse(
+                    session_id=self.session_id or "",
+                    reply=BACKCHANNEL_GUIDANCE_REPLY,
+                    intent="confirmation_clarification",
+                    needs_confirmation=True,
+                    confirmation_id=self.pending_confirmation,
+                    decision=PolicyDecision.CONFIRM,
+                )
+                turn.response = response
+                await self._maybe_speak(response.reply, speak, turn)
+                turn.duration_ms = int((time.perf_counter() - started) * 1000)
+                self.last_turn = turn
+                return turn
             approved = self._is_affirmative(command)
             if self._is_affirmative(command) or self._is_negative(command):
                 response = await self.core.resolve_confirmation(

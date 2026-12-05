@@ -1545,23 +1545,25 @@ async def auth_revoke_one(session_ref: str,
     return {"revoked": session_ref not in [row["session_ref"] for row in _session_list()]}
 
 
-#: Utterances that answer a pending confirmation, and what they mean.
-#:
-#: Deliberately tiny and exact. A spoken approval executes a consequential
-#: action, so anything ambiguous must NOT resolve a confirmation -- it has to
-#: fall through to the planner as an ordinary command, where the person can see
-#: what was understood. "yes please open safari" is therefore not an approval:
-#: it is a new instruction, and treating it as one keeps a stray word from
-#: firing whatever happened to be parked.
-_VOICE_APPROVALS = frozenset({
-    "yes", "yeah", "yep", "yup", "sure", "confirm",
-    "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
-    "yes please",
-})
-_VOICE_DENIALS = frozenset({
-    "no", "nope", "nah", "cancel", "stop", "don't", "dont", "deny", "denied",
-    "no thanks", "never mind", "nevermind", "abort",
-})
+# Single canonical spoken-approval vocabulary imported from voice/session.py (F1)
+# so app.py and VoiceSession cannot drift apart.
+from ..voice.session import (  # noqa: E402
+    BACKCHANNEL_GUIDANCE_REPLY as _BACKCHANNEL_GUIDANCE_REPLY,
+    VOICE_APPROVALS as _VOICE_APPROVALS,
+    VOICE_BACKCHANNELS as _VOICE_BACKCHANNELS,
+    VOICE_DENIALS as _VOICE_DENIALS,
+)
+
+
+def _normalize_spoken_reply(text: str) -> str:
+    said = (text or "").strip().lower()
+    for wake in ("hey jarvis", "ok jarvis", "hey vantage", "jarvis", "vantage"):
+        if said == wake:
+            return ""
+        if said.startswith(wake):
+            said = said[len(wake):].lstrip(" ,.!?-").strip()
+    return said.rstrip(".!?,").strip()
+
 
 def _spoken_decision(text: str) -> Optional[bool]:
     """What a spoken utterance means for a pending confirmation, if anything.
@@ -1571,16 +1573,9 @@ def _spoken_decision(text: str) -> Optional[bool]:
     word. Returns None for everything else, including a sentence that merely
     starts with "yes" -- that is a new instruction, not an answer.
     """
-    said = (text or "").strip().lower()
-    for wake in ("hey jarvis", "ok jarvis", "hey vantage", "jarvis", "vantage"):
-        if said == wake:
-            return None
-            # A bare wake word is not a decision.
-        if said.startswith(wake):
-            # "Hey Jarvis, yes" carries a comma after the wake word, so the
-            # separator has to come off here rather than in one pass at the end.
-            said = said[len(wake):].lstrip(" ,.!?-").strip()
-    said = said.rstrip(".!?,").strip()
+    said = _normalize_spoken_reply(text)
+    if not said:
+        return None
     if said in _VOICE_APPROVALS:
         return True
     if said in _VOICE_DENIALS:
@@ -1607,14 +1602,29 @@ async def _resolve_spoken_decision(core, text: str, source: str,
       * exactly one confirmation is pending -- two make "yes" ambiguous, and
         guessing which to run is the failure this must not have.
     """
-    approve = _spoken_decision(text)
-    if source != "voice" or approve is None:
+    if source != "voice":
         return None
     pending = core.policy.pending()
     if len(pending) != 1:
         return None
     confirmation_id = str(pending[0].get("confirmation_id") or "")
     if not confirmation_id:
+        return None
+
+    approve = _spoken_decision(text)
+    if approve is None:
+        # F1: a refused backchannel ("okay", "ok") must tell the user what TO
+        # say while leaving the confirmation parked — never a dead end.
+        said = _normalize_spoken_reply(text)
+        if said in _VOICE_BACKCHANNELS:
+            return CommandResponse(
+                session_id=session_id or "",
+                reply=_BACKCHANNEL_GUIDANCE_REPLY,
+                intent="confirmation_clarification",
+                needs_confirmation=True,
+                confirmation_id=confirmation_id,
+                decision=PolicyDecision.CONFIRM,
+            )
         return None
     return await core.resolve_confirmation(
         confirmation_id, approve=bool(approve), session_id=session_id or "",

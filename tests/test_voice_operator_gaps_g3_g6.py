@@ -68,7 +68,7 @@ def test_g3_orchestrator_fast_path_zero_llm(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
     importlib.reload(_cfg)
-    _db._db = None
+    _db._DB = None
     from jarvis.core.orchestrator import JarvisCore
 
     core = JarvisCore()
@@ -178,7 +178,7 @@ def test_d5_e2e_voice_okay_leaves_destructive_confirmation_pending(tmp_path, mon
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
     importlib.reload(_cfg)
-    _db._db = None
+    _db._DB = None
     _auth._token_store = None
     api_mod._core = None
 
@@ -293,3 +293,87 @@ def test_g6_endpoint_isolation_and_persisted_planning_selection(tmp_path, monkey
     assert choice_b == "large-27b"
     assert "no recent planning evidence" in choice_b.reason
     assert _cap.DEFAULT_REGISTRY.evidence("qwen3.8-9b-distill", endpoint=ep_b) is None
+
+
+def test_f1_single_shared_affirmation_set_and_guided_backchannel_reply(tmp_path, monkeypatch):
+    """F1: app.py and voice/session.py share the exact same affirmation frozenset,
+    and a refused backchannel ('okay') returns what TO say instead of a dead end."""
+    import importlib
+    import sys
+    from fastapi.testclient import TestClient
+    import jarvis.config as _cfg
+    import jarvis.db.database as _db
+    import jarvis.security.auth as _auth
+    import jarvis.voice.session as voice_session
+    from jarvis.core.models import ActionResult, PlannedAction, PolicyDecision, RiskLevel
+    from jarvis.registry.tools import ToolSpec
+
+    importlib.import_module("jarvis.api.app")
+    api_mod = sys.modules["jarvis.api.app"]
+
+    # Identity pin: ONE shared frozenset object, zero drift
+    assert api_mod._VOICE_APPROVALS is voice_session.VOICE_APPROVALS
+    assert api_mod._VOICE_APPROVALS is voice_session.AFFIRMATIVE
+    assert api_mod._VOICE_DENIALS is voice_session.VOICE_DENIALS
+    assert isinstance(api_mod._VOICE_APPROVALS, frozenset)
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
+    importlib.reload(_cfg)
+    _db._DB = None
+    _auth._token_store = None
+    api_mod._core = None
+
+    core = api_mod.get_core()
+    called = []
+
+    async def fake_handler(ctx, **params):
+        called.append(params)
+        return ActionResult(ok=True, tool="f1_probe", message="ran")
+
+    core.tools.register(
+        ToolSpec(
+            name="f1_probe",
+            agent="file",
+            risk=RiskLevel.DESTRUCTIVE,
+            requires_confirmation=True,
+            reversible=False,
+            description="F1 backchannel guidance test tool.",
+        ),
+        fake_handler,
+    )
+    gate = core.policy.evaluate(
+        PlannedAction(tool="f1_probe", params={"x": 1}, device="laptop_main"),
+        session_id="sess-f1",
+        requested_surface="voice",
+    )
+    assert gate.decision is PolicyDecision.CONFIRM
+
+    token = _auth.get_token_store().token()
+    client = TestClient(api_mod.app, base_url="http://localhost")
+    resp = client.post(
+        "/command",
+        json={"text": "okay", "source": "voice", "session_id": "sess-f1"},
+        headers={_auth.TOKEN_HEADER: token},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["needs_confirmation"] is True
+    assert body["confirmation_id"] == gate.confirmation_id
+    assert "say 'yes' or 'approve'" in body["reply"].lower()
+    assert called == []
+
+
+def test_f2_fresh_profile_prefers_configured_role_model_over_27b(tmp_path, monkeypatch):
+    """F2: on a fresh profile with no evidence, planning selection prefers the
+    configured role model (JARVIS_LLM_REASONING_MODEL) instead of picking 27B."""
+    monkeypatch.setenv("JARVIS_LLM_REASONING_MODEL", "qwen3.8-9b-distill")
+    reg = CapabilityRegistry(path=tmp_path / "fresh_capreg.json")
+
+    choice = choose_model(
+        ["qwen3.8-27b-mlx", "qwen3.8-9b-distill"],
+        task="planning",
+        registry=reg,
+    )
+    assert choice == "qwen3.8-9b-distill"
+    assert "configured role model" in choice.reason

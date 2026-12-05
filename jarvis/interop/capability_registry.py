@@ -446,10 +446,33 @@ def _size_key(model_id: str, *, prefer_smaller: bool) -> tuple:
     return (0, primary, model_id)
 
 
+def _configured_role_model(task: str) -> str:
+    """Resolve the configured role model for ``task`` from env or settings (F2).
+
+    Prevents no-evidence fallback from blindly picking a large unverified model
+    (e.g. 27B) over the operator's configured role model (e.g. 9B).
+    """
+    t = (task or "").strip().lower()
+    if t in ("planning", "plan", "reasoning", "mission:plan"):
+        env_model = os.environ.get("JARVIS_LLM_REASONING_MODEL", "").strip()
+        if env_model:
+            return env_model
+    elif t in _SMALLER_PREFERRED_TASKS or t in ("fast", "voice"):
+        env_model = os.environ.get("JARVIS_LLM_FAST_MODEL", "").strip()
+        if env_model:
+            return env_model
+    try:
+        from ..config import get_settings
+        return str(getattr(get_settings(), "llm_model", "") or "").strip()
+    except Exception:
+        return ""
+
+
 def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
                  now: Optional[float] = None, requested: Optional[str] = None,
                  registry: Optional[CapabilityRegistry] = None,
-                 endpoint: str = "") -> ModelChoice:
+                 endpoint: str = "",
+                 configured_model: Optional[str] = None) -> ModelChoice:
     """Choose a model id deterministically from measured evidence.
 
     Precedence, highest first:
@@ -458,13 +481,14 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
     2. among *usable* (not unusable, not cooling down) models, one with recent
        successful inference evidence for ``task`` wins — most recent first — and
        a model whose latest *structured* answer for the task failed to parse is
-       demoted below every candidate without that failure (measured: mist-8b
-       answers, then closes blocks with the wrong delimiter; preference must
-       follow the contract, not the transport);
-    3. otherwise the size-aware heuristic (smaller for coding/struct);
+       demoted below every candidate without that failure;
+    3. when no recent evidence exists, prefer the configured role model
+       (``configured_model`` / ``JARVIS_LLM_REASONING_MODEL`` / ``JARVIS_LLM_FAST_MODEL``
+       / ``settings.llm_model``) if it is among the clean usable candidates (F2),
+       falling back to the size-aware heuristic only when no configured model
+       matches;
     4. if every model is cooling down, the best heuristic candidate is still
-       returned but ``degraded`` and ``in_cooldown`` are set (so the caller can
-       surface "running the model that just failed");
+       returned but ``degraded`` and ``in_cooldown`` are set;
     5. if every model is marked unusable, the best is returned with
        ``degraded=True`` — never silently, always flagged.
 
@@ -500,9 +524,6 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
 
     # 2. Recent success for this task beats a blind size hint — but only among
     #    usable models, so we never pick a cooling/unusable one for this reason.
-    #    A model whose latest structured answer for this task failed to parse is
-    #    demoted below candidates without that failure: it can still answer, it
-    #    just has not shown it can answer in the required shape.
     clean = [m for m in usable
              if not reg.recent_structured_failure_for_task(
                  m, task, now=cur, endpoint=endpoint)]
@@ -516,16 +537,21 @@ def choose_model(models: Iterable[Union[str, object]], *, task: str = "coding",
             if task.lower() in _SMALLER_PREFERRED_TASKS and ev is not None \
                     and ev.structured_ok:
                 structured = 1
-            # Most recent success first; for struct tasks, prefer structured-ok;
-            # then the size heuristic; then id.
             return (-recent, -structured) + size_key(mid)
         chosen = min(evidenced, key=evidence_key)
         return ModelChoice(chosen, reason=f"recent successful {task} inference")
 
-    # 3. Heuristic among usable models, preferring ones whose latest structured
-    #    answer did not fail. If every candidate just failed the contract, pick
-    #    one anyway but flag it -- the caller must not read that as readiness.
+    # 3. No recent evidence: prefer the configured role model (F2) over a blind
+    #    parameter-size guess so a fresh profile never defaults to an unverified
+    #    27B over the operator's configured 9B role model.
     if clean:
+        role_model = (configured_model if configured_model is not None
+                      else _configured_role_model(task))
+        if role_model and role_model in clean:
+            return ModelChoice(
+                role_model,
+                reason=f"no recent {task} evidence; using configured role model ({role_model})",
+            )
         chosen = min(clean, key=size_key)
         return ModelChoice(
             chosen,
