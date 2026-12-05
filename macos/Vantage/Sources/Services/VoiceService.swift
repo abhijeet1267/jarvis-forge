@@ -122,14 +122,43 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
     }
 
+    /// Persisted voice identifier (empty = best available English voice).
+    @Published var selectedVoiceIdentifier: String {
+        didSet {
+            UserDefaults.standard.set(selectedVoiceIdentifier, forKey: Self.voiceIdKey)
+        }
+    }
+
+    /// Persisted speech rate (0.35...0.65, default natural pace).
+    @Published var speechRate: Float {
+        didSet {
+            UserDefaults.standard.set(speechRate, forKey: Self.speechRateKey)
+        }
+    }
+
     /// Play a short sample, so the toggle proves it works rather than only
     /// claiming to. Deliberately bypasses the gate: the person asked to hear
     /// it, and the setting stays exactly as they left it.
     func previewVoice() {
-        speakNow("This is how Vantage will read its replies.")
+        speakNow("Hi, I'm Vantage. Ready for your next voice command.")
+    }
+
+    /// English voices available on this Mac, preferring Enhanced / Premium voices first.
+    static func availableEnglishVoices() -> [AVSpeechSynthesisVoice] {
+        let english = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix("en")
+        }
+        return english.sorted { a, b in
+            if a.quality.rawValue != b.quality.rawValue {
+                return a.quality.rawValue > b.quality.rawValue
+            }
+            return a.name < b.name
+        }
     }
 
     static let speakRepliesKey = "VantageSpeakReplies"
+    static let voiceIdKey = "VantageVoiceIdentifier"
+    static let speechRateKey = "VantageSpeechRate"
 
     /// Live RMS microphone level (0.0...1.0) for the animated Voice Operator waveform.
     @Published private(set) var audioLevel: Float = 0
@@ -151,6 +180,9 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         // launch, which for a voice setting means talking when the person had
         // turned it off.
         speakReplies = UserDefaults.standard.object(forKey: Self.speakRepliesKey) as? Bool ?? false
+        selectedVoiceIdentifier = UserDefaults.standard.string(forKey: Self.voiceIdKey) ?? ""
+        let storedRate = UserDefaults.standard.object(forKey: Self.speechRateKey) as? Float
+        speechRate = storedRate ?? AVSpeechUtteranceDefaultSpeechRate
         super.init()
         // The synthesizer's own callbacks are what make `isSpeaking` true to
         // what is audible. No second synthesizer: one object owns one queue.
@@ -393,8 +425,14 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             stopRecording()
         }
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        if !selectedVoiceIdentifier.isEmpty,
+           let chosen = AVSpeechSynthesisVoice(identifier: selectedVoiceIdentifier) {
+            utterance.voice = chosen
+        } else {
+            utterance.voice = Self.availableEnglishVoices().first
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+        }
+        utterance.rate = min(max(speechRate, 0.35), 0.65)
         synthesizer.speak(utterance)
     }
 
@@ -404,6 +442,7 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         // can race it. Clearing here means the UI never shows "Speaking…" for
         // silence that the person just asked to end.
         if isSpeaking { isSpeaking = false }
+        Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
     }
 
     // MARK: - AVSpeechSynthesizerDelegate
@@ -423,13 +462,17 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didStart utterance: AVSpeechUtterance) {
         setSpeaking(true)
+        Task { @MainActor in WakeWordService.shared.pauseForActiveVoice() }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didFinish utterance: AVSpeechUtterance) {
         // If another utterance is already speaking (a queued reply), the
         // synthesizer is still producing speech: do not clear the state.
-        if !synthesizer.isSpeaking { setSpeaking(false) }
+        if !synthesizer.isSpeaking {
+            setSpeaking(false)
+            Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
+        }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
@@ -438,6 +481,9 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         // next one; the cancel callback for the old utterance can land while
         // the new one is already playing. Clearing unconditionally there left
         // the UI saying "not speaking" during audible speech.
-        if !synthesizer.isSpeaking { setSpeaking(false) }
+        if !synthesizer.isSpeaking {
+            setSpeaking(false)
+            Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
+        }
     }
 }

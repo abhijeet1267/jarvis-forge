@@ -51,7 +51,7 @@ def _enum_cases() -> int:
 
 def _groups() -> list:
     text = (REPO / "macos/Vantage/Sources/Views/ContentView.swift").read_text(encoding="utf-8")
-    return re.findall(r'group\("([^"]+)", \[(.*?)\]\)', text, re.DOTALL)
+    return re.findall(r'group\("([^"]+)", \[([^\]]+)\]', text, re.DOTALL)
 
 
 # --- P1: document generation ------------------------------------------------
@@ -183,14 +183,14 @@ def test_p5_unknown_verifier_is_unknown_not_verified():
 # --- P6: native navigation ----------------------------------------------------
 
 def test_p6_navbar_groups_and_case_count():
-    """Record the sidebar's actual size; flag overload beyond a sane bar.
+    """Verify the streamlined sidebar groups are well-formed and backed by NavItem.
 
-    Converged to 10 primary groups (Home through Settings) covering all 59
-    NavItem cases exactly once. This keeps the groups well-formed and pinned
-    rather than silently regressing.
+    Streamlined to 6 focused primary groups (Home through Control & Settings)
+    surfacing the 31 daily working screens while keeping all 59 NavItem cases
+    addressable via ⌘K Search and deep links.
     """
     groups = _groups()
-    assert len(groups) == 10, f"expected 10 sidebar groups, got {len(groups)}"
+    assert len(groups) == 6, f"expected 6 sidebar groups, got {len(groups)}"
     for title, items in groups:
         assert re.findall(r"\.\w+", items), f"group {title!r} is empty"
     total_in_groups = sum(len(re.findall(r"\.\w+", items)) for _, items in groups)
@@ -198,12 +198,8 @@ def test_p6_navbar_groups_and_case_count():
     assert cases >= total_in_groups, (
         f"the sidebar lists {total_in_groups} items but NavItem only has {cases} "
         "cases: the app would not compile")
-    # The overload finding: assert the current real number, so a change is
-    # deliberate rather than accidental. 59: campaign 8 added +dataStudio
-    # (Productivity) and +ownerAcceptance (Diagnostics); the ACP pass added
-    # +interop (System).
     assert cases == 59, f"NavItem case count changed from 59 to {cases}"
-    assert total_in_groups == 59, "every NavItem case should appear in exactly one group"
+    assert total_in_groups == 31, f"expected 31 streamlined sidebar items, got {total_in_groups}"
 
 
 if __name__ == "__main__":

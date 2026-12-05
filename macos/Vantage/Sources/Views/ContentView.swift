@@ -404,22 +404,11 @@ private struct VantageSidebar: View {
                     // sidebar reads as the product's shape (Home through
                     // Settings) rather than as a flat feature list.
                     group("Home", [.home, .today, .briefing], tint: V.accent)
-                    group("Intelligence", [.command, .voiceOperator, .memory, .planner], tint: V.violet)
-                    group("Projects", [.workspaces, .work, .people], tint: V.azure)
-                    group("Developer Studio", [.developerTeam, .codingWorkflow, .doctor,
-                                               .parallelworld], tint: V.emerald)
-                    group("Mission Control", [.missions, .steer, .shadow, .tower,
-                                              .assurance, .undo, .goals], tint: V.amber)
-                    group("Research & Data", [.research, .dataStudio, .documents,
-                                              .artifacts, .capture, .browser, .createStudio], tint: V.rose)
-                    group("Automations", [.flows, .studio, .automation, .skills, .evolution], tint: V.jade)
-                    group("Devices", [.devices, .control, .desktop, .desktopOperator,
-                                      .reality, .operator_, .interop, .smartfiles, .clipboard], tint: V.azure)
-                    group("Approvals", [.approvals, .attentionCenter, .safety, .autonomy,
-                                        .egress, .recovery, .passports], tint: V.warning)
-                    group("Settings", [.settings, .preferences, .providers, .capabilities,
-                                       .connections, .google, .mcp, .vantageDoctor,
-                                       .ownerAcceptance, .activity], tint: V.textSecondary)
+                    group("Intelligence", [.voiceOperator, .command, .memory, .planner], tint: V.violet)
+                    group("Workspace", [.workspaces, .documents, .research, .browser, .capture, .people], tint: V.rose)
+                    group("Developer & Missions", [.missions, .codingWorkflow, .doctor, .parallelworld, .goals], tint: V.emerald)
+                    group("Mac & Automations", [.desktopOperator, .devices, .flows, .skills, .smartfiles, .clipboard], tint: V.azure)
+                    group("Control & Settings", [.approvals, .safety, .providers, .google, .mcp, .settings, .activity], tint: V.warning)
                 }
                 .padding(.horizontal, V.Space.s)
                 .padding(.vertical, V.Space.m)
@@ -587,7 +576,6 @@ private struct SidebarRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(item.title)
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .animation(V.motionAllowed ? V.spring : nil, value: hovering)
