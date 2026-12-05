@@ -1554,7 +1554,7 @@ async def auth_revoke_one(session_ref: str,
 #: it is a new instruction, and treating it as one keeps a stray word from
 #: firing whatever happened to be parked.
 _VOICE_APPROVALS = frozenset({
-    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm",
+    "yes", "yeah", "yep", "yup", "sure", "confirm",
     "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
     "yes please",
 })
@@ -8425,6 +8425,11 @@ async def google_callback(code: str = Query(""), state: str = Query(""),
     from ..integrations.google_auth import GoogleAuth, GoogleAuthError
 
     def page(title: str, body: str, ok: bool) -> HTMLResponse:
+        # `body` is HTML, not text: `_google_redirect_refusal` builds it from fixed
+        # markup with every query-derived value escaped. Anything that reaches this
+        # helper as raw text must be escaped by its caller -- see the
+        # `GoogleAuthError` branch below, whose message embeds Google's own
+        # `error_description` (integrations/google_auth.py:422).
         colour = "#1a7f37" if ok else "#b42318"
         return HTMLResponse(
             f"<!doctype html><meta charset=utf-8><title>{title}</title>"
@@ -8449,7 +8454,13 @@ async def google_callback(code: str = Query(""), state: str = Query(""),
         # the loop it would stall every other request while Google answers.
         status = await asyncio.to_thread(GoogleAuth().complete, code, state)
     except GoogleAuthError as exc:
-        return page("Could not connect Google", str(exc), ok=False)
+        # This message can embed Google's own `error_description`, which is text
+        # from the provider's response -- not markup. Escape it here: `page()`
+        # renders its body as HTML so the refusal builder's presentational tags
+        # survive, which makes an unescaped caller an injection point.
+        from html import escape as _esc
+
+        return page("Could not connect Google", _esc(str(exc), quote=True), ok=False)
     account = f" as {status.account}" if status.account else ""
     return page("Connected to Google",
                 f"Vantage can now read your calendar and tasks{account}.", ok=True)

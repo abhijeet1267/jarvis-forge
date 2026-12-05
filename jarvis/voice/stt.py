@@ -161,12 +161,12 @@ class MacOSSpeechSTT(STTBackend):
     The helper is built lazily with ``swiftc``. Two things are worth knowing:
 
     * Apple's Speech framework gates access behind TCC, and requesting
-      authorisation from a bare command-line binary (no signed ``.app`` bundle)
-      makes the process abort with SIGABRT. That is a platform constraint, not
-      a bug here -- so this backend reports it precisely and the session falls
-      back to another backend.
-    * Run from a signed, bundled host with Speech Recognition granted, the same
-      helper works unchanged.
+      authorisation from a separate helper subprocess (``jarvis_speech``)
+      causes macOS TCC to abort with SIGABRT even when launched from a bundled
+      host. For native macOS Speech recognition, use the in-process
+      ``VoiceService`` inside the signed ``Vantage.app`` bundle; for backend
+      offline transcription without Speech TCC attribution, configure
+      ``whisper_cpp``.
     """
 
     name = "macos_speech"

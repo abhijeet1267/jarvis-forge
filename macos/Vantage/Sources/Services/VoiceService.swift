@@ -272,9 +272,21 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     // MARK: - Recording + transcription
 
+    /// Domain vocabulary hints to improve recognition of product/dev terms and paths (G1).
+    static let defaultContextualVocabulary: [String] = [
+        "Vantage", "Jarvis", "ActionMesh", "TextEdit", "LM Studio", "AI Studio",
+        "Mission Control", "ParallelWorld", "GoalGuard", "Desktop Operator",
+        "CapabilityRegistry", "JARVIS_HOME", "pytest", "swift", "git", "Safari",
+        "Finder", "INR", "USD", "EUR", "IST", "UTC",
+    ]
+
+    /// Last measured barge-in TTS stop interval in milliseconds (D7).
+    @Published private(set) var lastStopLatencyMs: Double = 0
+
     private func makeAvailableRecognizer() -> SFSpeechRecognizer? {
         let candidates: [SFSpeechRecognizer?] = [
             SFSpeechRecognizer(locale: Locale.current),
+            SFSpeechRecognizer(locale: Locale(identifier: "en-IN")),
             SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
             SFSpeechRecognizer(),
         ]
@@ -311,6 +323,10 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        request.contextualStrings = Self.defaultContextualVocabulary
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
         if #available(macOS 13.0, *) {
             request.addsPunctuation = true
         }
@@ -439,12 +455,39 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         synthesizer.speak(utterance)
     }
 
+    /// Convert Markdown-formatted replies into a concise natural summary for TTS (G4).
+    static func spokenSummary(from markdown: String) -> String {
+        var text = markdown
+        // Replace fenced code blocks with a brief spoken note.
+        text = text.replacingOccurrences(of: #"```[\s\S]*?```"#, with: " (code snippet shown on screen) ", options: .regularExpression)
+        // Convert Markdown links [label](url) -> label.
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        // Strip headings, bold/italic/code markers, and bullet prefixes.
+        text = text.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?m)^\s*[-*•]\s+"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"[*_`~]"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 420 {
+            let idx = text.index(text.startIndex, offsetBy: 420)
+            return String(text[..<idx]).trimmingCharacters(in: .whitespaces) + "… Full details are on screen."
+        }
+        return text
+    }
+
     func stopSpeaking() {
+        let started = CFAbsoluteTimeGetCurrent()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
-        // The cancel callback normally clears this, but a stop issued mid-start
-        // can race it. Clearing here means the UI never shows "Speaking…" for
-        // silence that the person just asked to end.
-        if isSpeaking { isSpeaking = false }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
+        if Thread.isMainThread {
+            lastStopLatencyMs = elapsedMs
+            if isSpeaking { isSpeaking = false }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.lastStopLatencyMs = elapsedMs
+                if self?.isSpeaking == true { self?.isSpeaking = false }
+            }
+        }
         Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
     }
 

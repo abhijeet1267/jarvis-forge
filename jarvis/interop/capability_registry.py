@@ -34,10 +34,17 @@ is reproducible without a live call.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import re
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Union
+
+_log = logging.getLogger("jarvis.interop.capability_registry")
 
 __all__ = [
     "CapabilityRegistry",
@@ -159,21 +166,116 @@ class ModelChoice(str):
 
 
 class CapabilityRegistry:
-    """In-memory evidence store. No I/O; all time is injectable."""
+    """Evidence store with optional atomic JSON persistence beside the profile."""
 
     def __init__(self, *, cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
-                 success_horizon_seconds: float = DEFAULT_SUCCESS_HORIZON_SECONDS
+                 success_horizon_seconds: float = DEFAULT_SUCCESS_HORIZON_SECONDS,
+                 path: Optional[Path] = None,
+                 profile_bound: bool = False
                  ) -> None:
         self.cooldown_seconds = float(cooldown_seconds)
         self.success_horizon_seconds = float(success_horizon_seconds)
+        self._explicit_path: Optional[Path] = Path(path) if path is not None else None
+        self._profile_bound = bool(profile_bound)
+        self._loaded_path: Optional[Path] = None
         self._evidence: Dict[str, ModelEvidence] = {}
+        if self._explicit_path is not None:
+            self._load_from_disk(self._explicit_path)
+
+    def _resolve_path(self) -> Optional[Path]:
+        if self._explicit_path is not None:
+            return self._explicit_path
+        if not self._profile_bound:
+            return None
+        try:
+            from ..config import get_settings
+            return Path(get_settings().home) / "capability_registry.json"
+        except Exception:
+            return None
+
+    def _ensure_loaded(self) -> None:
+        target = self._resolve_path()
+        if target is None:
+            return
+        if self._loaded_path != target:
+            self._evidence.clear()
+            self._load_from_disk(target)
+
+    def _load_from_disk(self, target: Path) -> None:
+        self._loaded_path = target
+        if not target.exists():
+            return
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("expected JSON object at root")
+            models = raw.get("models", raw)
+            if not isinstance(models, dict):
+                raise ValueError("expected 'models' mapping")
+            loaded: Dict[str, ModelEvidence] = {}
+            for mid, row in models.items():
+                if not isinstance(row, dict):
+                    continue
+                loaded[str(mid)] = ModelEvidence(
+                    model_id=str(row.get("model_id") or mid),
+                    loadable=row.get("loadable"),
+                    inference_ok=row.get("inference_ok"),
+                    structured_ok=row.get("structured_ok"),
+                    latency_ms=row.get("latency_ms"),
+                    last_success_ts=row.get("last_success_ts"),
+                    last_failure_ts=row.get("last_failure_ts"),
+                    successes_by_task={str(k): float(v) for k, v in (row.get("successes_by_task") or {}).items()},
+                    structured_failures_by_task={str(k): float(v) for k, v in (row.get("structured_failures_by_task") or {}).items()},
+                    structured_successes_by_task={str(k): float(v) for k, v in (row.get("structured_successes_by_task") or {}).items()},
+                    structured_failure_count=int(row.get("structured_failure_count") or 0),
+                    structured_failure_reason=str(row.get("structured_failure_reason") or ""),
+                    unusable=bool(row.get("unusable", False)),
+                    unusable_reason=str(row.get("unusable_reason") or ""),
+                    last_failure_reason=str(row.get("last_failure_reason") or ""),
+                    success_count=int(row.get("success_count") or 0),
+                    failure_count=int(row.get("failure_count") or 0),
+                )
+            self._evidence = loaded
+        except Exception as exc:
+            _log.warning("corrupt capability registry at %s (%s); falling back to empty registry", target, exc)
+            self._evidence = {}
+
+    def _save_to_disk(self) -> None:
+        target = self._resolve_path()
+        if target is None:
+            return
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": 1,
+                "updated_at": time.time(),
+                "models": {mid: asdict(ev) for mid, ev in self._evidence.items()},
+            }
+            fd, tmp_name = tempfile.mkstemp(prefix=".capreg.", suffix=".tmp", dir=str(target.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, indent=2, sort_keys=True)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_name, target)
+                self._loaded_path = target
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        except Exception as exc:
+            _log.warning("could not persist capability registry to %s: %s", target, exc)
 
     # -- recording ---------------------------------------------------------
 
     def evidence(self, model_id: str) -> Optional[ModelEvidence]:
+        self._ensure_loaded()
         return self._evidence.get(model_id)
 
     def _ensure(self, model_id: str) -> ModelEvidence:
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         if ev is None:
             ev = ModelEvidence(model_id=model_id)
@@ -187,15 +289,7 @@ class CapabilityRegistry:
                latency_ms: Optional[float] = None,
                failure_reason: str = "",
                now: Optional[float] = None) -> ModelEvidence:
-        """Record one observation. A success clears the failure cooldown.
-
-        ``inference_ok`` is *transport* evidence (did the model answer at all);
-        ``structured_ok`` is *contract* evidence (did the answer parse into the
-        shape the task required). They are deliberately separate: campaign 7
-        (2026-11-30) showed mist-8b inferring correctly and then closing a file
-        block with ``--- END FILE ---``, which the strict parser refused -- the
-        route was healthy, the output contract was not.
-        """
+        """Record one observation. A success clears the failure cooldown."""
         ts = time.time() if now is None else float(now)
         ev = self._ensure(model_id)
         if loadable is not None:
@@ -203,10 +297,6 @@ class CapabilityRegistry:
         if structured_ok is not None:
             ev.structured_ok = bool(structured_ok)
             if structured_ok:
-                # A parse success is also a task success for selection purposes:
-                # the model showed it can emit the contract for this task. It
-                # clears only the *structured* failure record; the transport
-                # evidence below stays the record of whether the route answers.
                 ev.structured_successes_by_task[task] = ts
                 ev.successes_by_task[task] = ts
             else:
@@ -226,30 +316,33 @@ class CapabilityRegistry:
                 ev.last_failure_ts = ts
                 ev.failure_count += 1
                 ev.last_failure_reason = failure_reason or ev.last_failure_reason
+        self._save_to_disk()
         return ev
 
     def mark_unusable(self, model_id: str, *, reason: str = "") -> None:
         ev = self._ensure(model_id)
         ev.unusable = True
         ev.unusable_reason = reason
+        self._save_to_disk()
 
     # -- queries -----------------------------------------------------------
 
     def in_cooldown(self, model_id: str, *, now: Optional[float] = None) -> bool:
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         if ev is None or ev.last_failure_ts is None:
             return False
         ts = time.time() if now is None else float(now)
-        # A later success supersedes an earlier failure.
         if ev.last_success_ts is not None and ev.last_success_ts >= ev.last_failure_ts:
             return False
         return (ts - ev.last_failure_ts) < self.cooldown_seconds
 
     def usable(self, model_id: str, *, now: Optional[float] = None) -> bool:
         """True when nothing known forbids trying this model right now."""
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         if ev is None:
-            return True  # unmeasured: allowed, ranked by heuristic
+            return True
         if ev.unusable:
             return False
         if ev.loadable is False:
@@ -258,6 +351,7 @@ class CapabilityRegistry:
 
     def recent_success_for_task(self, model_id: str, task: str, *,
                                 now: Optional[float] = None) -> bool:
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         if ev is None:
             return False
@@ -268,18 +362,14 @@ class CapabilityRegistry:
         return (cur - ts) <= self.success_horizon_seconds
 
     def success_ts_for_task(self, model_id: str, task: str) -> Optional[float]:
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         return ev.successes_by_task.get(task) if ev else None
 
     def recent_structured_failure_for_task(self, model_id: str, task: str, *,
                                            now: Optional[float] = None) -> bool:
-        """True when this model's latest structured answer for ``task`` failed.
-
-        The failure only counts while it is more recent than a success for the
-        same task and inside the cooldown window: one malformed answer 300
-        seconds ago should not outvote a clean run since, and evidence older
-        than the cooldown is stale by the same rule the transport cooldown uses.
-        """
+        """True when this model's latest structured answer for ``task`` failed."""
+        self._ensure_loaded()
         ev = self._evidence.get(model_id)
         if ev is None:
             return False
@@ -292,13 +382,24 @@ class CapabilityRegistry:
         cur = time.time() if now is None else float(now)
         return (cur - failed) < self.cooldown_seconds
 
+    def snapshot(self) -> Dict[str, dict]:
+        """Return a JSON-safe snapshot of all recorded model evidence."""
+        self._ensure_loaded()
+        return {mid: asdict(ev) for mid, ev in self._evidence.items()}
+
     def reset(self) -> None:
         """Forget every observation. Used by tests to isolate the shared registry."""
         self._evidence.clear()
+        target = self._resolve_path()
+        if target is not None and target.exists():
+            try:
+                target.unlink()
+            except OSError:
+                pass
 
 
-#: A process-wide default registry so callers need not thread one through.
-DEFAULT_REGISTRY = CapabilityRegistry()
+#: A process-wide default registry persisted atomically beside the active profile.
+DEFAULT_REGISTRY = CapabilityRegistry(profile_bound=True)
 
 _UNSET = object()
 

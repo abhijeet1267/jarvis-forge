@@ -1812,6 +1812,36 @@ class JarvisCore:
             response.duration_ms = int((time.perf_counter() - started) * 1000)
             return response
 
+        # --- Stage 0.5: deterministic fast path (risk == 0, zero LLM latency) ---
+        from .deterministic import try_deterministic
+
+        det = try_deterministic(request.text, core=self)
+        if det is not None:
+            response.plan = Plan(
+                goal=request.text,
+                intent=det.intent,
+                planner="deterministic",
+                direct_reply=det.reply,
+                reply_kind="deterministic",
+            )
+            response.intent = det.intent
+            response.reply = det.reply
+            response.decision = PolicyDecision.EXECUTE
+            response.model_used = "deterministic"
+            self.audit.record(
+                intent=request.text,
+                tool=det.intent,
+                result="success",
+                risk="read",
+                device=request.device_id,
+                session_id=request.session_id,
+                request_id=response.request_id,
+                detail={"stage": "deterministic", **det.data},
+            )
+            self._log_message(request.session_id, "assistant", response.reply, det.intent)
+            response.duration_ms = int((time.perf_counter() - started) * 1000)
+            return response
+
         # --- Stage 1: intent + planning -------------------------------------
         # Same V2 pronoun rewrite as the other command surface, so "close it"
         # behaves identically whether it arrives by voice or by typing. It is a

@@ -915,7 +915,7 @@ struct VoiceOperatorV2View: View {
                         HStack(spacing: 8) {
                             Button {
                                 if !voice.speakReplies { voice.speakReplies = true }
-                                voice.speak(message.text)
+                                voice.speak(VoiceService.spokenSummary(from: message.text))
                             } label: {
                                 Label("Read aloud", systemImage: "speaker.wave.2")
                                     .font(.system(size: 10.5, weight: .medium))
@@ -1473,7 +1473,7 @@ struct VoiceOperatorV2View: View {
               (last.role == .assistant || last.role == .tool),
               !last.text.isEmpty else { return }
         if voice.speakReplies {
-            voice.speak(last.text)
+            voice.speak(VoiceService.spokenSummary(from: last.text))
         } else if continuousConversation {
             scheduleLiveLoopReopenIfNeeded()
         }

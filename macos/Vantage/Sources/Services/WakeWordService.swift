@@ -132,6 +132,13 @@ final class WakeWordService: ObservableObject {
                 guard self.isEnabled, !self.pausedForActiveVoice else { return }
 
                 if let transcript = result?.bestTranscription.formattedString, !transcript.isEmpty {
+                    let lower = transcript.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                    if lower.hasSuffix("jarvis stop") || lower.hasSuffix("vantage stop") || lower == "stop" {
+                        if VoiceService.shared.isSpeaking {
+                            VoiceService.shared.stopSpeaking()
+                            return
+                        }
+                    }
                     if let trailing = Self.extractCommandAfterWakePhrase(in: transcript) {
                         let now = Date()
                         if now.timeIntervalSince(self.lastTriggerTime) > 2.0 {
