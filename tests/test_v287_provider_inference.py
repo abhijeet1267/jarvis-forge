@@ -71,7 +71,7 @@ def _run_repo_tests(repo: Path) -> subprocess.CompletedProcess:
     pass, not a test we wrote to agree with it.
     """
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
         cwd=str(repo),
         capture_output=True,
         text=True,

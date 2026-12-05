@@ -2904,13 +2904,16 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
 
       // Theme switcher (persisted across all Vantage dashboard pages)
       (function initThemeBar() {
+        if (typeof document.querySelectorAll !== "function") return;
         const swatches = document.querySelectorAll(".v-swatch");
         const applyTheme = (name) => {
           const chosen = name || "amber";
-          if (chosen === "amber") {
-            delete document.documentElement.dataset.vantageTheme;
-          } else {
-            document.documentElement.dataset.vantageTheme = chosen;
+          if (document.documentElement && document.documentElement.dataset) {
+            if (chosen === "amber") {
+              delete document.documentElement.dataset.vantageTheme;
+            } else {
+              document.documentElement.dataset.vantageTheme = chosen;
+            }
           }
           try { localStorage.setItem("vantage.theme", chosen); } catch (_) {}
           swatches.forEach((b) =>
@@ -2944,15 +2947,17 @@ Ready. Type a command above, or say "help" to see what I can do.</pre>
           renderWorkflow("");
         };
       }
-      document.addEventListener("keydown", (e) => {
-        const tag = (document.activeElement && document.activeElement.tagName) || "";
-        const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-        if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !inField)) {
-          e.preventDefault();
-          const cmd = document.getElementById("cmd");
-          if (cmd) { cmd.focus(); cmd.select(); }
-        }
-      });
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", (e) => {
+          const tag = (document.activeElement && document.activeElement.tagName) || "";
+          const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+          if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !inField)) {
+            e.preventDefault();
+            const cmd = document.getElementById("cmd");
+            if (cmd) { cmd.focus(); cmd.select(); }
+          }
+        });
+      }
 
       // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     </script>
