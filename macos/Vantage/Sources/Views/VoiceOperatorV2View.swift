@@ -2,6 +2,45 @@ import SwiftUI
 import AVFoundation
 import AppKit
 
+/// User-defined voice shortcut: click the chip or speak its trigger phrase aloud
+/// to expand and run the full command automatically.
+struct CustomVoiceShortcut: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var title: String
+    var triggerPhrase: String
+    var command: String
+    var colorKey: String
+
+    var tint: Color {
+        switch colorKey {
+        case "azure": return V.azure
+        case "violet": return V.violet
+        case "emerald": return V.emerald
+        case "rose": return V.rose
+        case "amber": return V.amber
+        default: return V.jade
+        }
+    }
+}
+
+private enum CustomVoiceShortcutStore {
+    static let storageKey = "VantageCustomVoiceShortcuts"
+
+    static func load() -> [CustomVoiceShortcut] {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([CustomVoiceShortcut].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func save(_ items: [CustomVoiceShortcut]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+}
+
 /// Voice Operator V2 — the live hands-free voice command studio.
 ///
 /// Every command flows through `ConversationService.send` -> `/command` ->
@@ -29,17 +68,37 @@ struct VoiceOperatorV2View: View {
     @State private var typedCommand = ""
     @AppStorage(VoiceOperatorV2View.handsFreeKey)
     private var handsFreeOperator = false
+    @AppStorage(VoiceOperatorV2View.liveLoopKey)
+    private var continuousConversation = false
 
     static let handsFreeKey = "VantageHandsFreeOperator"
+    static let liveLoopKey = "VantageLiveConversationLoop"
+
     @State private var isSending = false
     @State private var awaitingFinalTranscript = false
     @State private var handsFreeSubmitted = false
     @State private var transcribeGuard: Task<Void, Never>?
     @State private var silenceWatcher: Task<Void, Never>?
+    @State private var loopReopenTask: Task<Void, Never>?
+    @State private var isViewActive = false
+    @State private var userEndedLoopThisTurn = false
     @State private var previousTranscriptHandler: ((String) -> Void)?
+    @State private var previousFinishedSpeakingHandler: (() -> Void)?
     @State private var showVoiceSettings = false
+    @State private var showAddShortcut = false
+    @State private var customShortcuts: [CustomVoiceShortcut] = CustomVoiceShortcutStore.load()
+    @State private var newShortcutTitle = ""
+    @State private var newShortcutTrigger = ""
+    @State private var newShortcutCommand = ""
+    @State private var newShortcutColor = "violet"
     @State private var copiedMessageID: UUID?
     @FocusState private var transcriptFocused: Bool
+
+    private static let stopLoopPhrases: Set<String> = [
+        "stop", "stop listening", "goodbye", "bye", "bye vantage",
+        "thank you", "thanks", "thanks vantage", "that's all",
+        "thats all", "end conversation", "done", "cancel",
+    ]
 
     private var displayedMessages: [ChatMessage] {
         previewMessages ?? chat.conversation.messages
@@ -143,7 +202,10 @@ struct VoiceOperatorV2View: View {
         .background(Color.clear)
         .navigationTitle("Voice Operator")
         .onAppear {
+            isViewActive = true
             previousTranscriptHandler = voice.onFinalTranscript
+            previousFinishedSpeakingHandler = voice.onFinishedSpeaking
+
             voice.onFinalTranscript = { text in
                 silenceWatcher?.cancel()
                 silenceWatcher = nil
@@ -153,13 +215,27 @@ struct VoiceOperatorV2View: View {
                     voice.lastComposerWasSpeech = true
                 }
                 endTranscribing()
-                if handsFreeOperator, !handsFreeSubmitted, !cleaned.isEmpty {
+
+                // If the user spoke a stop phrase during continuous conversation, end the loop gracefully.
+                if continuousConversation && isStopLoopPhrase(cleaned) {
+                    userEndedLoopThisTurn = true
+                    continuousConversation = false
+                    draftTranscript = ""
+                    return
+                }
+
+                if (handsFreeOperator || continuousConversation), !handsFreeSubmitted, !cleaned.isEmpty {
                     handsFreeSubmitted = true
                     send()
                 } else if !cleaned.isEmpty {
                     transcriptFocused = true
                 }
             }
+
+            voice.onFinishedSpeaking = {
+                scheduleLiveLoopReopenIfNeeded()
+            }
+
             Task { await chat.refreshCapability() }
             voice.refreshPermissionState()
         }
@@ -172,6 +248,9 @@ struct VoiceOperatorV2View: View {
             if message != nil, !voice.isRecording { endTranscribing() }
         }
         .onDisappear {
+            isViewActive = false
+            loopReopenTask?.cancel()
+            loopReopenTask = nil
             if voice.isRecording {
                 voice.stopRecording()
             }
@@ -181,13 +260,17 @@ struct VoiceOperatorV2View: View {
             transcribeGuard = nil
             awaitingFinalTranscript = false
             voice.onFinalTranscript = previousTranscriptHandler
+            voice.onFinishedSpeaking = previousFinishedSpeakingHandler
+        }
+        .sheet(isPresented: $showAddShortcut) {
+            addShortcutSheet
         }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             ZStack {
                 if voice.isRecording && V.motionAllowed {
                     Circle()
@@ -198,13 +281,13 @@ struct VoiceOperatorV2View: View {
                 }
                 VIconBadge(
                     symbol: voice.isRecording ? "waveform" : "waveform.circle.fill",
-                    color: voice.isRecording ? V.danger : V.violet,
+                    color: voice.isRecording ? V.danger : (continuousConversation ? V.jade : V.violet),
                     size: 38,
                     iconSize: 18
                 )
             }
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Text("Voice Operator")
                         .font(.system(size: 19, weight: .bold, design: .rounded))
                         .foregroundStyle(V.text)
@@ -212,6 +295,8 @@ struct VoiceOperatorV2View: View {
                         statusPill("LIVE", color: V.danger)
                     } else if voice.isSpeaking {
                         statusPill("SPEAKING", color: V.accent)
+                    } else if continuousConversation {
+                        statusPill("LIVE LOOP", color: V.jade)
                     } else if wake.isEnabled {
                         statusPill("HEY VANTAGE", color: V.violet)
                     }
@@ -237,6 +322,25 @@ struct VoiceOperatorV2View: View {
                 }
             }
             Spacer()
+
+            // Live Back-and-Forth Conversation toggle
+            Button {
+                toggleContinuousConversation()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: continuousConversation ? "infinity.circle.fill" : "infinity.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(continuousConversation ? "Live Loop: On" : "Live Loop")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(continuousConversation ? V.jade : V.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(continuousConversation ? V.jade.opacity(0.14) : V.surfaceAlt, in: Capsule())
+                .overlay(Capsule().strokeBorder(continuousConversation ? V.jade.opacity(0.45) : V.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Continuous back-and-forth voice mode: automatically re-opens the mic after Vantage finishes speaking. Say \"stop\" or \"goodbye\" to end.")
 
             // Wake-word quick switch right in Voice Operator
             Button {
@@ -280,6 +384,7 @@ struct VoiceOperatorV2View: View {
 
             if !displayedMessages.isEmpty {
                 Button("New Session") {
+                    loopReopenTask?.cancel()
                     chat.startNewConversation()
                     draftTranscript = ""
                 }
@@ -327,6 +432,17 @@ struct VoiceOperatorV2View: View {
                 .toggleStyle(.switch)
                 .font(V.Font.caption)
 
+            Toggle("Live Loop (auto-reopen mic after reply)", isOn: Binding(
+                get: { continuousConversation },
+                set: { enable in
+                    if enable != continuousConversation {
+                        toggleContinuousConversation()
+                    }
+                }
+            ))
+            .toggleStyle(.switch)
+            .font(V.Font.caption)
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("Speaker Voice")
                     .font(V.Font.caption.weight(.semibold))
@@ -357,7 +473,89 @@ struct VoiceOperatorV2View: View {
             }
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 310)
+    }
+
+    private var addShortcutSheet: some View {
+        let colorChoices: [(key: String, color: Color)] = [
+            ("violet", V.violet), ("azure", V.azure), ("emerald", V.emerald),
+            ("rose", V.rose), ("amber", V.amber), ("jade", V.jade),
+        ]
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VIconBadge(symbol: "mic.badge.plus", color: V.violet, size: 32, iconSize: 14)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New Voice Shortcut")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(V.text)
+                    Text("Click the chip or say the trigger phrase aloud to run the full command.")
+                        .font(V.Font.caption)
+                        .foregroundStyle(V.textSecondary)
+                }
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Shortcut Label")
+                    .font(V.Font.caption.weight(.semibold))
+                    .foregroundStyle(V.textSecondary)
+                TextField("e.g. Morning Standup", text: $newShortcutTitle)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Spoken Trigger Phrase (optional)")
+                    .font(V.Font.caption.weight(.semibold))
+                    .foregroundStyle(V.textSecondary)
+                TextField("e.g. morning standup", text: $newShortcutTrigger)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Full Command to Run")
+                    .font(V.Font.caption.weight(.semibold))
+                    .foregroundStyle(V.textSecondary)
+                TextField("e.g. Check my calendar today, unread emails, and overdue tasks", text: $newShortcutCommand)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 8) {
+                Text("Badge Color")
+                    .font(V.Font.caption.weight(.semibold))
+                    .foregroundStyle(V.textSecondary)
+                ForEach(colorChoices, id: \.key) { choice in
+                    Button {
+                        newShortcutColor = choice.key
+                    } label: {
+                        Circle()
+                            .fill(choice.color)
+                            .frame(width: 20, height: 20)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(newShortcutColor == choice.key ? V.text : Color.clear, lineWidth: 2)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    showAddShortcut = false
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+
+                Button("Save Shortcut") {
+                    saveNewShortcut()
+                }
+                .buttonStyle(VPrimaryButtonStyle())
+                .disabled(newShortcutTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || newShortcutCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 
     private var subtitle: String {
@@ -434,7 +632,7 @@ struct VoiceOperatorV2View: View {
                     size: 40,
                     isListening: voice.isRecording,
                     audioLevel: voice.audioLevel,
-                    statusColor: voice.isRecording ? V.danger : (voice.isSpeaking ? V.accent : V.jade)
+                    statusColor: voice.isRecording ? V.danger : (voice.isSpeaking ? V.accent : (continuousConversation ? V.jade : V.violet))
                 )
             }
             .buttonStyle(.plain)
@@ -442,8 +640,10 @@ struct VoiceOperatorV2View: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(voice.isRecording
-                     ? (handsFreeOperator ? "Listening (auto-sends on silence)…" : "Listening… tap orb or Stop when done")
-                     : (voice.isSpeaking ? "Speaking reply aloud…" : "Tap the orb or press ⌘⇧V to speak"))
+                     ? ((handsFreeOperator || continuousConversation) ? "Listening (auto-sends on silence)…" : "Listening… tap orb or Stop when done")
+                     : (voice.isSpeaking
+                        ? (continuousConversation ? "Speaking reply · mic will reopen automatically" : "Speaking reply aloud…")
+                        : (continuousConversation ? "Live Loop ready · tap orb to start talking" : "Tap the orb or press ⌘⇧V to speak")))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(voice.isRecording ? V.danger : V.text)
                 if voice.isRecording && !voice.liveTranscript.isEmpty {
@@ -456,7 +656,7 @@ struct VoiceOperatorV2View: View {
             Spacer()
             LiveVoiceSpectrum(level: voice.isRecording ? voice.audioLevel : (voice.isSpeaking ? 0.35 : 0.04),
                               active: voice.isRecording || voice.isSpeaking,
-                              tint: voice.isRecording ? V.danger : V.violet)
+                              tint: voice.isRecording ? V.danger : (continuousConversation ? V.jade : V.violet))
                 .frame(width: 96, height: 22)
         }
         .padding(.horizontal, 14)
@@ -470,7 +670,7 @@ struct VoiceOperatorV2View: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
-                .strokeBorder(voice.isRecording ? V.danger.opacity(0.45) : V.violet.opacity(0.22), lineWidth: 1)
+                .strokeBorder(voice.isRecording ? V.danger.opacity(0.45) : (continuousConversation ? V.jade.opacity(0.35) : V.violet.opacity(0.22)), lineWidth: 1)
         )
     }
 
@@ -510,7 +710,7 @@ struct VoiceOperatorV2View: View {
                                 size: 68,
                                 isListening: voice.isRecording,
                                 audioLevel: voice.audioLevel,
-                                statusColor: voice.isRecording ? V.danger : (wake.isEnabled ? V.violet : V.jade)
+                                statusColor: voice.isRecording ? V.danger : (continuousConversation ? V.jade : (wake.isEnabled ? V.violet : V.jade))
                             )
                         }
                     }
@@ -518,14 +718,16 @@ struct VoiceOperatorV2View: View {
                     .help(voice.isRecording ? "Stop listening (⌘⇧V)" : "Tap orb to start speaking (⌘⇧V)")
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(voice.isRecording ? "Listening to You…" : "Ready for Any Voice Command")
+                        Text(voice.isRecording ? "Listening to You…" : (continuousConversation ? "Live Voice Conversation Ready" : "Ready for Any Voice Command"))
                             .font(.system(size: 19, weight: .bold, design: .rounded))
                             .foregroundStyle(V.text)
                         Text(voice.isRecording
-                             ? (handsFreeOperator
+                             ? ((handsFreeOperator || continuousConversation)
                                 ? "Speak naturally — Vantage will auto-send when you pause."
                                 : "Speak naturally, then tap the orb or press Stop (⌘⇧V).")
-                             : "Tap the orb, press ⌘⇧V, or enable \"Hey Vantage\" to summon by voice anywhere on your Mac.")
+                             : (continuousConversation
+                                ? "Live Loop is active: talk back-and-forth hands-free. Say \"stop\" or \"goodbye\" anytime to end."
+                                : "Tap the orb, press ⌘⇧V, or start Live Loop for continuous hands-free conversation."))
                             .font(V.Font.body)
                             .foregroundStyle(V.textSecondary)
                             .lineSpacing(2)
@@ -539,24 +741,29 @@ struct VoiceOperatorV2View: View {
                             }
                             .buttonStyle(VGlowActionButtonStyle())
 
-                            if !handsFreeOperator {
-                                Button("Enable Hands-Free") {
-                                    handsFreeOperator = true
-                                    voice.speakReplies = true
+                            Button {
+                                if !continuousConversation {
+                                    toggleContinuousConversation()
                                 }
-                                .buttonStyle(VSecondaryButtonStyle())
+                                if !voice.isRecording {
+                                    Task { await toggleRecording() }
+                                }
+                            } label: {
+                                Label(continuousConversation ? "Live Loop Active" : "Start Live Loop",
+                                      systemImage: "infinity.circle.fill")
                             }
+                            .buttonStyle(VSecondaryButtonStyle())
                         }
                         .padding(.top, 2)
                     }
                     Spacer(minLength: 0)
                 }
 
-                // Live 16-bar symmetric voice spectrum
+                // Live 15-bar symmetric voice spectrum
                 LiveVoiceSpectrum(
                     level: voice.isRecording ? voice.audioLevel : (voice.isSpeaking ? 0.35 : 0.05),
                     active: voice.isRecording || voice.isSpeaking,
-                    tint: voice.isRecording ? V.danger : V.violet
+                    tint: voice.isRecording ? V.danger : (continuousConversation ? V.jade : V.violet)
                 )
                 .frame(height: 26)
                 .frame(maxWidth: .infinity)
@@ -572,9 +779,60 @@ struct VoiceOperatorV2View: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
-                    .strokeBorder(voice.isRecording ? V.danger.opacity(0.45) : V.violet.opacity(0.28), lineWidth: 1.2)
+                    .strokeBorder(voice.isRecording ? V.danger.opacity(0.45) : (continuousConversation ? V.jade.opacity(0.38) : V.violet.opacity(0.28)), lineWidth: 1.2)
             )
             .shadow(color: V.Shadow.card, radius: 10, x: 0, y: 4)
+
+            // Custom Voice Shortcuts section
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("MY VOICE SHORTCUTS")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(V.textTertiary)
+                    Spacer()
+                    Button {
+                        showAddShortcut = true
+                    } label: {
+                        Label("Add Shortcut", systemImage: "plus.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(V.violet)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if customShortcuts.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(V.violet)
+                        Text("Create custom voice shortcuts — say a short trigger phrase aloud or tap to run multi-step commands.")
+                            .font(V.Font.caption)
+                            .foregroundStyle(V.textSecondary)
+                        Spacer()
+                        Button("Create First Shortcut") {
+                            showAddShortcut = true
+                        }
+                        .buttonStyle(VSecondaryButtonStyle())
+                    }
+                    .padding(12)
+                    .background(V.elevated.opacity(0.82), in: RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                            .strokeBorder(V.border, lineWidth: 1)
+                    )
+                } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                        ForEach(customShortcuts) { shortcut in
+                            CustomShortcutChip(
+                                shortcut: shortcut,
+                                disabled: operatorState.isBusy,
+                                onRun: { runQuickCommand(shortcut.command) },
+                                onDelete: { deleteShortcut(shortcut) }
+                            )
+                        }
+                    }
+                }
+            }
 
             // Quick voice command grid (3x3)
             VStack(alignment: .leading, spacing: 8) {
@@ -878,6 +1136,7 @@ struct VoiceOperatorV2View: View {
                 speakToggle
                 if voice.isSpeaking {
                     Button {
+                        loopReopenTask?.cancel()
                         voice.stopSpeaking()
                     } label: {
                         Label("Stop speaking", systemImage: "speaker.slash.fill")
@@ -919,14 +1178,17 @@ struct VoiceOperatorV2View: View {
         HStack(spacing: 10) {
             LiveVoiceSpectrum(level: voice.audioLevel, active: true, tint: V.danger)
                 .frame(width: 64, height: 18)
-            Text(handsFreeOperator
+            Text((handsFreeOperator || continuousConversation)
                  ? "Hands-free listening… pause for ~1.8s to auto-send, or click Stop (⌘⇧V)."
                  : "Listening… speak naturally, then click Stop (⌘⇧V).")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(V.text)
             Spacer()
-            Button("Stop") { stopListening() }
-                .buttonStyle(VDestructiveButtonStyle())
+            Button("Stop") {
+                loopReopenTask?.cancel()
+                stopListening()
+            }
+            .buttonStyle(VDestructiveButtonStyle())
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -1009,13 +1271,105 @@ struct VoiceOperatorV2View: View {
               : "Vantage stays silent. Click to hear replies aloud.")
     }
 
+    // MARK: - Custom Shortcuts & Continuous Conversation Helpers
+
+    private func toggleContinuousConversation() {
+        continuousConversation.toggle()
+        userEndedLoopThisTurn = false
+        if continuousConversation {
+            handsFreeOperator = true
+            voice.speakReplies = true
+        } else {
+            loopReopenTask?.cancel()
+            loopReopenTask = nil
+        }
+    }
+
+    private func isStopLoopPhrase(_ text: String) -> Bool {
+        let normalized = text
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        return Self.stopLoopPhrases.contains(normalized)
+    }
+
+    /// Expands a spoken or typed shortcut trigger into its full saved command.
+    private func expandCustomShortcut(for rawText: String) -> String {
+        let normalized = rawText
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        for shortcut in customShortcuts {
+            let trigger = (shortcut.triggerPhrase.isEmpty ? shortcut.title : shortcut.triggerPhrase)
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            guard !trigger.isEmpty else { continue }
+            if normalized == trigger || normalized == "run \(trigger)" || normalized == "hey vantage \(trigger)" {
+                return shortcut.command
+            }
+        }
+        return rawText
+    }
+
+    private func saveNewShortcut() {
+        let title = newShortcutTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = newShortcutCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trigger = newShortcutTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !command.isEmpty else { return }
+        let item = CustomVoiceShortcut(
+            title: title,
+            triggerPhrase: trigger.isEmpty ? title : trigger,
+            command: command,
+            colorKey: newShortcutColor
+        )
+        customShortcuts.append(item)
+        CustomVoiceShortcutStore.save(customShortcuts)
+        newShortcutTitle = ""
+        newShortcutTrigger = ""
+        newShortcutCommand = ""
+        showAddShortcut = false
+    }
+
+    private func deleteShortcut(_ shortcut: CustomVoiceShortcut) {
+        customShortcuts.removeAll { $0.id == shortcut.id }
+        CustomVoiceShortcutStore.save(customShortcuts)
+    }
+
+    private func scheduleLiveLoopReopenIfNeeded() {
+        guard isViewActive,
+              continuousConversation,
+              !userEndedLoopThisTurn,
+              !voice.isRecording,
+              !operatorState.isBusy,
+              displayedApproval == nil,
+              chat.pendingConfirmation == nil else { return }
+
+        loopReopenTask?.cancel()
+        loopReopenTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            guard !Task.isCancelled,
+                  isViewActive,
+                  continuousConversation,
+                  !userEndedLoopThisTurn,
+                  !voice.isRecording,
+                  !voice.isSpeaking,
+                  !operatorState.isBusy else { return }
+            await startListeningInternal()
+        }
+    }
+
     // MARK: - Actions
 
     private func toggleRecording() async {
+        loopReopenTask?.cancel()
+        loopReopenTask = nil
         if voice.isRecording {
             stopListening()
             return
         }
+        userEndedLoopThisTurn = false
+        await startListeningInternal()
+    }
+
+    private func startListeningInternal() async {
         guard await voice.requestPermissions() else { return }
         draftTranscript = ""
         handsFreeSubmitted = false
@@ -1023,12 +1377,12 @@ struct VoiceOperatorV2View: View {
         transcribeGuard?.cancel()
         transcribeGuard = nil
         awaitingFinalTranscript = false
-        if handsFreeOperator {
+        if handsFreeOperator || continuousConversation {
             armHandsFreeSilenceWatcher()
         }
     }
 
-    /// In hands-free mode, automatically stop recording after ~1.8s of silence
+    /// In hands-free / live loop mode, automatically stop recording after ~1.8s of silence
     /// once speech has been captured, so the user never has to click Stop.
     private func armHandsFreeSilenceWatcher() {
         silenceWatcher?.cancel()
@@ -1037,7 +1391,7 @@ struct VoiceOperatorV2View: View {
             var quietTicks = 0
             for _ in 0..<50 { // up to 15 seconds max
                 try? await Task.sleep(nanoseconds: 300_000_000)
-                guard !Task.isCancelled, voice.isRecording, handsFreeOperator else { return }
+                guard !Task.isCancelled, voice.isRecording, (handsFreeOperator || continuousConversation) else { return }
                 let current = voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
                     if current == lastSeen {
@@ -1052,7 +1406,7 @@ struct VoiceOperatorV2View: View {
                     }
                 }
             }
-            if voice.isRecording && handsFreeOperator {
+            if voice.isRecording && (handsFreeOperator || continuousConversation) {
                 stopListening()
             }
         }
@@ -1075,7 +1429,13 @@ struct VoiceOperatorV2View: View {
                     voice.lastComposerWasSpeech = true
                 }
                 endTranscribing()
-                if handsFreeOperator, !handsFreeSubmitted, !fallback.isEmpty {
+                if (handsFreeOperator || continuousConversation), !handsFreeSubmitted, !fallback.isEmpty {
+                    if continuousConversation && isStopLoopPhrase(fallback) {
+                        userEndedLoopThisTurn = true
+                        continuousConversation = false
+                        draftTranscript = ""
+                        return
+                    }
                     handsFreeSubmitted = true
                     send()
                 }
@@ -1091,8 +1451,9 @@ struct VoiceOperatorV2View: View {
 
     private func send() {
         guard operatorState.acceptsSubmission else { return }
-        let text = composerText
-        guard !text.isEmpty else { return }
+        let rawText = composerText
+        guard !rawText.isEmpty else { return }
+        let text = expandCustomShortcut(for: rawText)
         isSending = true
         let cleared = VoiceOperatorComposer.afterSend()
         draftTranscript = cleared.draftTranscript
@@ -1111,7 +1472,63 @@ struct VoiceOperatorV2View: View {
         guard let last = chat.conversation.messages.last,
               (last.role == .assistant || last.role == .tool),
               !last.text.isEmpty else { return }
-        voice.speak(last.text)
+        if voice.speakReplies {
+            voice.speak(last.text)
+        } else if continuousConversation {
+            scheduleLiveLoopReopenIfNeeded()
+        }
+    }
+}
+
+/// Custom user-created voice shortcut card with hover delete control.
+private struct CustomShortcutChip: View {
+    let shortcut: CustomVoiceShortcut
+    let disabled: Bool
+    let onRun: () -> Void
+    let onDelete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Button(action: onRun) {
+                HStack(spacing: 9) {
+                    VIconBadge(symbol: "mic.badge.plus", color: shortcut.tint, size: 26, iconSize: 11.5)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(shortcut.title)
+                            .font(V.Font.label)
+                            .foregroundStyle(V.text)
+                            .lineLimit(1)
+                        Text("\"\(shortcut.triggerPhrase)\"")
+                            .font(.system(size: 10))
+                            .foregroundStyle(V.textTertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(hovering ? shortcut.tint.opacity(0.07) : V.elevated,
+                            in: RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: V.Radius.button, style: .continuous)
+                        .strokeBorder(hovering ? shortcut.tint.opacity(0.45) : V.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+
+            if hovering {
+                Button(action: onDelete) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(V.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .padding(4)
+                .help("Remove shortcut")
+            }
+        }
+        .onHover { hovering = $0 }
     }
 }
 

@@ -166,6 +166,9 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     /// Called on the main thread when a transcription completes with its final text.
     var onFinalTranscript: ((String) -> Void)?
 
+    /// Called on the main thread when spoken playback finishes naturally (not on cancel).
+    var onFinishedSpeaking: (() -> Void)?
+
     private let audioEngine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private var recognizer: SFSpeechRecognizer?
@@ -471,7 +474,10 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         // synthesizer is still producing speech: do not clear the state.
         if !synthesizer.isSpeaking {
             setSpeaking(false)
-            Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
+            Task { @MainActor in
+                WakeWordService.shared.resumeIfEnabled()
+                self.onFinishedSpeaking?()
+            }
         }
     }
 
