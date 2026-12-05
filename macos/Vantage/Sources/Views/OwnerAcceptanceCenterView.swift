@@ -53,7 +53,7 @@ struct OwnerAcceptanceCenterView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
     }
 

@@ -47,7 +47,7 @@ struct DevicesView: View {
             detail
                 .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         // Devices report themselves over the gateway, so "is it connected" is a
         // fact that changes without this screen being touched.

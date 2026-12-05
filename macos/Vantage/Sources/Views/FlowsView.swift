@@ -48,7 +48,7 @@ struct FlowsView: View {
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task {
             // The palette and Command Center route approvals here.
             FlowRuntime.shared.attach { selection = draft?.id ?? store.flows.first?.id }

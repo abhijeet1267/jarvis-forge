@@ -101,7 +101,7 @@ struct ApprovalsView: View {
                 }
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Approvals")
         .task { await load() }
         .refreshable { await load() }
@@ -277,18 +277,20 @@ struct ConfirmationCard: View {
         Card(tone: isPending ? .gold : .plain) {
             VStack(alignment: .leading, spacing: V.Space.s) {
                 HStack(alignment: .firstTextBaseline, spacing: V.Space.s) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isPending ? V.gold : stateKind.colour)
+                    VIconBadge(symbol: "exclamationmark.shield.fill", color: isPending ? V.warning : stateKind.colour, size: 28, iconSize: 13)
                     Text(confirmation.displayTitle)
                         .font(V.Font.cardTitle)
                         .foregroundStyle(V.text)
                     Spacer(minLength: V.Space.s)
                     StatusPill(kind: stateKind, text: stateLabel)
                     if let risk = confirmation.risk, risk > 0 {
-                        Text("risk \(risk)")
-                            .font(V.Font.caption)
-                            .foregroundStyle(V.textTertiary)
+                        let riskColor = risk >= 3 ? V.danger : (risk == 2 ? V.warning : V.azure)
+                        Text("Risk L\(risk)")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(riskColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(riskColor.opacity(0.12), in: Capsule())
                     }
                 }
 
@@ -296,12 +298,13 @@ struct ConfirmationCard: View {
                     Text(confirmation.displayDetail)
                         .font(V.Font.message)
                         .foregroundStyle(V.textSecondary)
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: V.Space.s) {
                     if let created = confirmation.created_at {
-                        Text(created)
+                        Text(MemoryRowWithProvenance.shortDate(created))
                             .font(V.Font.caption)
                             .foregroundStyle(V.textTertiary)
                     }

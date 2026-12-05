@@ -69,7 +69,7 @@ struct CapabilityRoutingView: View {
             .frame(maxWidth: 800)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Capabilities")
         .task { await load() }
         .refreshable { await load() }

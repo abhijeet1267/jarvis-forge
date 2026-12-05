@@ -65,7 +65,7 @@ struct InteropConnectionsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         .vConfirm("Revoke this connection?",
                   message: "The stored secret will be deleted from the Keychain. The service "

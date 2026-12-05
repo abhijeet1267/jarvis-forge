@@ -88,6 +88,7 @@ struct PlannerView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: V.Space.l) {
+                        plannerMomentumDiagram
                         nextUp
                         if !attentionItems.isEmpty { attentionSection }
                         composer
@@ -105,7 +106,7 @@ struct PlannerView: View {
                 }
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         .vConfirm(
             "Cancel this event?",
@@ -162,10 +163,69 @@ struct PlannerView: View {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
+    private var plannerMomentumDiagram: some View {
+        let overdueCount = tasks.filter { $0.overdue == true }.count
+        let priorityCount = tasks.filter { ($0.priority == "urgent" || $0.priority == "high") && $0.overdue != true }.count
+        let normalCount = max(0, tasks.count - overdueCount - priorityCount)
+        let gCount = googleVisibleTasks.count
+        let total = max(1, overdueCount + priorityCount + normalCount + gCount)
+        let segments: [(label: String, count: Int, color: Color)] = [
+            ("On Track", normalCount, V.emerald),
+            ("Priority", priorityCount, V.amber),
+            ("Overdue", overdueCount, V.danger),
+            ("Google Tasks", gCount, V.azure),
+        ].filter { $0.count > 0 }
+
+        return Card(accentEdge: V.azure) {
+            VStack(alignment: .leading, spacing: V.Space.m) {
+                HStack {
+                    HStack(spacing: 8) {
+                        VIconBadge(symbol: "chart.bar.xaxis", color: V.azure, size: 28, iconSize: 13)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Workload Distribution")
+                                .font(V.Font.cardTitle)
+                                .foregroundStyle(V.text)
+                            Text("\(tasks.count) planner task(s) · \(gCount) Google task(s) · \(schedules.count) schedule(s)")
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                        }
+                    }
+                    Spacer()
+                }
+
+                if !segments.isEmpty {
+                    GeometryReader { geo in
+                        HStack(spacing: 4) {
+                            ForEach(segments, id: \.label) { seg in
+                                let frac = max(0.06, CGFloat(seg.count) / CGFloat(total))
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(seg.color.gradient)
+                                    .frame(width: max(12, (geo.size.width - CGFloat(segments.count - 1) * 4) * frac))
+                            }
+                        }
+                    }
+                    .frame(height: 9)
+
+                    HStack(spacing: 14) {
+                        ForEach(segments, id: \.label) { seg in
+                            HStack(spacing: 5) {
+                                Circle().fill(seg.color).frame(width: 7, height: 7)
+                                Text("\(seg.label): \(seg.count)")
+                                    .font(V.Font.caption.weight(.semibold))
+                                    .foregroundStyle(V.textSecondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
     private var nextUp: some View {
-        Card {
+        Card(accentEdge: V.violet) {
             VStack(alignment: .leading, spacing: V.Space.s) {
-                SectionBlock(title: "Next up") {
+                SectionBlock(title: "Next Up", accent: V.violet) {
                     VStack(alignment: .leading, spacing: V.Space.xs) {
                         if let next = nextTask {
                             Text(next.title).font(.system(size: 16, weight: .semibold))

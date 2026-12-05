@@ -54,7 +54,7 @@ struct ParallelWorldView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
     }
 
     // MARK: - Plan

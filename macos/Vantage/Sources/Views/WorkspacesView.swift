@@ -51,7 +51,7 @@ struct WorkspacesView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         .alert("Delete this workspace?", isPresented: deleteBinding, presenting: pendingDelete) { workspace in
             Button("Delete", role: .destructive) { Task { await remove(workspace) } }

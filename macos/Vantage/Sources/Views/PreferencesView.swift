@@ -50,7 +50,7 @@ struct PreferencesView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .vConfirm("Restore safe defaults?",
                   message: "Every saved preference will be deleted. Vantage will go back to asking "
                     + "you each time. This cannot be undone.",

@@ -71,7 +71,7 @@ struct GoogleView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Google")
         .task { await load() }
         .refreshable { await load() }

@@ -70,7 +70,7 @@ struct CaptureInboxView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { consumeFocus() }
         .onReceive(AppNavigation.shared.$request) { _ in consumeFocus() }
         .vConfirm("Delete this item?", message: deleteMessage, confirm: "Delete",

@@ -132,7 +132,7 @@ struct ProviderTabsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("AI Providers")
         .task { await load() }
         .refreshable { await load() }

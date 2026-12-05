@@ -82,7 +82,7 @@ struct DeveloperTeamView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
     }
 
     // MARK: - Configuration

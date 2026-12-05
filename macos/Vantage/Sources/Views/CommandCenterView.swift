@@ -222,7 +222,7 @@ struct CommandCenterView: View {
 
             composer
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Command Center")
         .onAppear {
             voice.onFinalTranscript = { text in
@@ -326,9 +326,15 @@ struct CommandCenterView: View {
     private var transcript: some View {
         LazyVStack(alignment: .leading, spacing: V.Space.m) {
             if chat.conversation.isEmpty {
-                EmptyConversationState(hasProvider: chat.aiAvailable,
-                                       providerKnown: chat.capabilityKnown)
-                    .padding(.vertical, V.Space.l)
+                EmptyConversationState(
+                    hasProvider: chat.aiAvailable,
+                    providerKnown: chat.capabilityKnown,
+                    onSelectPrompt: { prompt in
+                        inputText = prompt
+                        Task { await sendCommand() }
+                    }
+                )
+                .padding(.vertical, V.Space.l)
             }
 
             // The AI path is off, or the provider is not answering. Said
@@ -1565,96 +1571,132 @@ private struct DesktopPlanStepRow: View {
 /// says what Vantage can do, so the first thing a person sees is an
 /// invitation rather than a void.
 struct EmptyConversationState: View {
-    /// False when the backend has already said there is no provider to answer
-    /// with. The card used to say "using your configured AI provider"
-    /// unconditionally, directly above a notice saying none was configured --
-    /// the screen contradicting itself in one viewport.
     var hasProvider: Bool = true
-    /// False when the capability check has never answered, so `hasProvider`
-    /// is the optimistic default rather than something read.
     var providerKnown: Bool = true
+    var onSelectPrompt: ((String) -> Void)? = nil
 
     private var mayChat: Bool { hasProvider && providerKnown }
 
     var body: some View {
         VStack(alignment: .leading, spacing: V.Space.m) {
-            HStack(spacing: V.Space.s) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 15, weight: .light))
-                    .foregroundStyle(V.gold)
-                Text("Ask Vantage anything")
-                    .font(V.Font.cardTitle)
-                    .foregroundStyle(V.text)
+            HStack(alignment: .center, spacing: V.Space.m) {
+                VantageBotAvatar(size: 54, statusColor: mayChat ? V.jade : V.amber)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Ask Vantage Anything")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundStyle(V.text)
+                    Text(providerKnown
+                         ? (hasProvider
+                            ? "Answers general questions with your configured AI provider, and executes Mac tools on command."
+                            : "Runs Mac tools on command. Conversational answers need an AI provider — see below.")
+                         : "Runs Mac tools on command. Checking which AI provider is answering.")
+                        .font(V.Font.body)
+                        .foregroundStyle(V.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-
-            Text(providerKnown
-                 ? (hasProvider
-                    ? "Vantage answers general questions using your configured AI provider, "
-                      + "and runs tools for you when you ask it to do something."
-                    : "Vantage can run tools for you when you ask it to do something. "
-                      + "Conversational answers need an AI provider — see the notice below.")
-                 : "Vantage runs tools for you when you ask it to do something. I have not "
-                   + "been able to check which AI provider, if any, is answering.")
-                .font(V.Font.body)
-                .foregroundStyle(V.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: V.Space.s) {
-                // `mayChat` is the safe side of an unread provider: offer only
-                // what works either way. Promising a conversational example
-                // when nothing could be read would put the card back in the
-                // business of asserting what it has not checked.
-                Example(label: "Ask", text: mayChat
+                Example(
+                    label: "Ask",
+                    symbol: "sparkles",
+                    tint: V.violet,
+                    text: mayChat
                         ? "Explain how solar panels generate electricity."
-                        : "What is on my calendar today?")
-                // With no provider the follow-up and the lookup examples are
-                // exactly what cannot work: a follow-up needs a model to reason
-                // over the thread, and this screen's whole point with no
-                // provider is that tool actions still run.
-                Example(label: "Follow up", text: mayChat
+                        : "What is on my calendar today?",
+                    onTap: onSelectPrompt
+                )
+                Example(
+                    label: "Follow Up",
+                    symbol: "arrow.turn.down.right",
+                    tint: V.azure,
+                    text: mayChat
                         ? "Explain the second part in simpler words."
-                        : "Check my battery.")
-                Example(label: "Act", text: mayChat
+                        : "Check my battery.",
+                    onTap: onSelectPrompt
+                )
+                Example(
+                    label: "Act",
+                    symbol: "bolt.fill",
+                    tint: V.emerald,
+                    text: mayChat
                         ? "Check my battery."
-                        : "Search my downloads for invoices.")
+                        : "Search my downloads for invoices.",
+                    onTap: onSelectPrompt
+                )
             }
-            .padding(.top, V.Space.xxs)
+            .padding(.top, V.Space.xs)
         }
-        // The card fills the column: it shares an edge with the composer and
-        // with the first message that replaces it, and it cannot be clipped
-        // when the window narrows.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, V.Space.l)
-        .padding(.vertical, V.Space.l)
+        .padding(V.Space.l + 2)
         .background(
-            RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
-                .fill(V.surfaceAlt)
+            ZStack {
+                V.elevated.opacity(0.95)
+                V.heroGlow
+                HeroAuroraVisualArt()
+            }
+            .clipShape(RoundedRectangle(cornerRadius: V.Radius.container, style: .continuous))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
-                .strokeBorder(V.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: V.Radius.container, style: .continuous)
+                .strokeBorder(V.accent.opacity(0.28), lineWidth: 1)
         )
+        .shadow(color: V.accent.opacity(0.08), radius: 12, x: 0, y: 4)
     }
 
-    /// One example, so the three shapes of a conversation are legible.
     private struct Example: View {
         let label: String
+        let symbol: String
+        let tint: Color
         let text: String
+        var onTap: ((String) -> Void)?
+        @State private var hovering = false
 
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: V.Space.m) {
-                Text(label.uppercased())
-                    .font(V.Font.caption.weight(.semibold))
-                    .tracking(0.4)
-                    .foregroundStyle(V.textTertiary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(width: 76, alignment: .leading)
-                Text(text)
-                    .font(V.Font.body)
-                    .foregroundStyle(V.text)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button {
+                onTap?(text)
+            } label: {
+                HStack(alignment: .center, spacing: V.Space.s) {
+                    HStack(spacing: 5) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 10, weight: .bold))
+                        Text(label.uppercased())
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.5)
+                    }
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(tint.opacity(0.12), in: Capsule())
+                    .frame(width: 96, alignment: .leading)
+
+                    Text(text)
+                        .font(V.Font.body)
+                        .foregroundStyle(V.text)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(tint)
+                        .opacity(hovering ? 1 : 0.35)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(hovering ? tint.opacity(0.07) : V.surface.opacity(0.85),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(hovering ? tint.opacity(0.45) : V.border.opacity(0.75), lineWidth: 1)
+                )
+                .scaleEffect(hovering && V.motionAllowed ? 1.008 : 1.0)
+                .animation(V.motionAllowed ? V.spring : nil, value: hovering)
             }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
         }
     }
 }

@@ -55,7 +55,7 @@ struct DataStudioView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.commaSeparatedText, .spreadsheet,
                                             UTType(filenameExtension: "xlsx") ?? .data],

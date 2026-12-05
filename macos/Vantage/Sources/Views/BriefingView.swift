@@ -85,7 +85,7 @@ struct BriefingView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         // Cold start: do NOT read yet. The read runs when readiness turns true
         // (`.onChange` below), so a launch never races the bundled backend's
         // port bind. When the app is already connected, readiness is true on

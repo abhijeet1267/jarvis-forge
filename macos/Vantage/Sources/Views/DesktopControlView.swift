@@ -66,7 +66,7 @@ struct DesktopControlView: View {
             .padding(V.Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .vantageDesktopPreviewResult)) { note in
             // Only the headless render harness posts this, so a screenshot can

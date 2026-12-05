@@ -13,7 +13,7 @@ struct AmbientAuroraBackground: View {
             V.background
 
             if V.motionAllowed {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     auroraLayer(time: t)
                 }
@@ -28,8 +28,8 @@ struct AmbientAuroraBackground: View {
     @ViewBuilder
     private func auroraLayer(time t: TimeInterval) -> some View {
         let isDark = appearance.choice == .dark
-        let orbOpacity: Double = isDark ? 0.16 : 0.11
-        let lineOpacity: Double = isDark ? 0.09 : 0.07
+        let orbOpacity: Double = isDark ? 0.20 : 0.14
+        let lineOpacity: Double = isDark ? 0.11 : 0.085
 
         Canvas { context, size in
             let w = size.width

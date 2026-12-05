@@ -44,57 +44,79 @@ struct SkillsLibraryView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
     }
 
     private func skillRow(_ skill: APIModels.Skill) -> some View {
-        VStack(alignment: .leading, spacing: V.Space.xs) {
-            HStack(spacing: V.Space.s) {
-                Text(skill.name.isEmpty ? skill.skill_id : skill.name)
-                    .font(V.Font.cardTitle)
-                    .foregroundColor(V.text)
-                Text("v\(skill.version)")
-                    .font(V.Font.caption)
-                    .foregroundColor(V.textTertiary)
-                Spacer()
-                reliabilityBadge(skill.reliability)
-            }
-
-            if !skill.description.isEmpty {
-                Text(skill.description)
-                    .font(V.Font.caption)
-                    .foregroundColor(V.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !skill.required_capabilities.isEmpty {
-                Text("Needs: \(skill.required_capabilities.joined(separator: ", "))")
-                    .font(V.Font.mono)
-                    .foregroundColor(V.textTertiary)
-            }
-
-            HStack(spacing: V.Space.m) {
-                Button(busy == skill.skill_id ? "Running…" : "Run") {
-                    Task { await run(skill) }
+        let rate = skill.reliability?.success_rate
+        let accentColor: Color = {
+            guard let rate else { return V.jade }
+            return rate >= 0.8 ? V.emerald : (rate > 0 ? V.amber : V.danger)
+        }()
+        return Card(padding: V.Space.m + 2, accentEdge: accentColor) {
+            VStack(alignment: .leading, spacing: V.Space.s) {
+                HStack(spacing: V.Space.s) {
+                    VIconBadge(symbol: "square.stack.3d.up.fill", color: accentColor, size: 30, iconSize: 13)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(skill.name.isEmpty ? skill.skill_id : skill.name)
+                                .font(V.Font.cardTitle)
+                                .foregroundStyle(V.text)
+                            Text("v\(skill.version)")
+                                .font(V.Font.mono)
+                                .foregroundStyle(V.textTertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(V.surfaceAlt, in: Capsule())
+                        }
+                    }
+                    Spacer()
+                    reliabilityBadge(skill.reliability)
                 }
-                .buttonStyle(VPrimaryButtonStyle())
-                .disabled(busy != nil)
 
-                if let run = lastRun[skill.skill_id] {
-                    Text(runLine(run))
-                        .font(V.Font.caption)
-                        .foregroundColor(run.verdict == "verified" ? V.success : V.warning)
+                if let rate {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(accentColor.opacity(0.14))
+                            Capsule()
+                                .fill(accentColor.gradient)
+                                .frame(width: max(6, geo.size.width * CGFloat(min(max(rate, 0), 1))))
+                        }
+                    }
+                    .frame(height: 6)
                 }
-                Spacer()
+
+                if !skill.description.isEmpty {
+                    Text(skill.description)
+                        .font(V.Font.body)
+                        .foregroundStyle(V.textSecondary)
+                        .lineSpacing(1.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !skill.required_capabilities.isEmpty {
+                    Text("Capabilities: \(skill.required_capabilities.joined(separator: ", "))")
+                        .font(V.Font.mono)
+                        .foregroundStyle(V.textTertiary)
+                }
+
+                HStack(spacing: V.Space.m) {
+                    Button(busy == skill.skill_id ? "Running…" : "Run Skill") {
+                        Task { await run(skill) }
+                    }
+                    .buttonStyle(VPrimaryButtonStyle(tint: accentColor))
+                    .disabled(busy != nil)
+
+                    if let run = lastRun[skill.skill_id] {
+                        Text(runLine(run))
+                            .font(V.Font.caption.weight(.medium))
+                            .foregroundStyle(run.verdict == "verified" ? V.success : V.warning)
+                    }
+                    Spacer()
+                }
             }
         }
-        .padding(V.Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(V.surface)
-        .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
-        .overlay(RoundedRectangle(cornerRadius: V.Radius.card)
-            .stroke(V.border, lineWidth: 1))
     }
 
     /// Measured counters, said in words. Never a guessed percentage.

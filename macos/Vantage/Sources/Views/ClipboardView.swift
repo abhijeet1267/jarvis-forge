@@ -43,7 +43,7 @@ struct ClipboardView: View {
             Divider().overlay(V.divider)
             content
         }
-        .background(V.background)
+        .background(Color.clear)
         .task {
             installCaptureCallback()
             await refresh()

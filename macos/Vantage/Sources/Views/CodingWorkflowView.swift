@@ -429,7 +429,7 @@ struct CodingWorkflowView: View {
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Coding")
         .task { await model.refresh() }
         // Follow the app-wide selection when it changes while this screen is

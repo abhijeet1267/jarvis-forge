@@ -47,7 +47,7 @@ struct SafetyCenterView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
         .alert("Stop all authorized work?", isPresented: $confirmStop) {
             Button("Cancel", role: .cancel) {}

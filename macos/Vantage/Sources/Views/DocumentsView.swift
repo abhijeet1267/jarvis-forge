@@ -83,7 +83,7 @@ struct DocumentsView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { consumePrefill() }
         .fileImporter(isPresented: $isPicking, allowedContentTypes: allowedTypes,
                       allowsMultipleSelection: false) { result in

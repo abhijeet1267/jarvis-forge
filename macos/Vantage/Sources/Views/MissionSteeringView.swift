@@ -92,7 +92,7 @@ struct MissionSteeringView: View {
             .padding(V.Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
     }
 
@@ -345,7 +345,7 @@ struct MissionSteeringView: View {
         }
         .padding(V.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(V.background)
+        .background(Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: V.Radius.control))
         .overlay(RoundedRectangle(cornerRadius: V.Radius.control)
             .stroke(V.border, lineWidth: 1))

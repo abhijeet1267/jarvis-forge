@@ -37,7 +37,7 @@ struct ProjectDoctorView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
     }
 
     // MARK: - Chooser

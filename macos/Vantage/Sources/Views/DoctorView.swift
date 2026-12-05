@@ -59,7 +59,7 @@ struct DoctorView: View {
             Divider().overlay(V.divider)
             content
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { if report == nil { await run() } }
     }
 

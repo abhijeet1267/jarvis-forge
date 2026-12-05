@@ -53,6 +53,7 @@ struct TodayView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: V.Space.section) {
                 header
+                todayPulseStrip
 
                 if let actionError {
                     Notice(kind: .error, message: actionError, actionTitle: "Dismiss") {
@@ -64,8 +65,6 @@ struct TodayView: View {
                         self.banner = nil
                     }
                 }
-                // One summary line for source failures. The detail stays in
-                // each section, where its own Retry lives.
                 if let summary = board.failureSummary {
                     Notice(kind: .warning, message: summary, actionTitle: "Retry all") {
                         Task { await reload() }
@@ -85,7 +84,7 @@ struct TodayView: View {
             .frame(maxWidth: 860)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Today")
         .task { await reload() }
         .refreshable { await reload() }
@@ -155,12 +154,43 @@ struct TodayView: View {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
+    // MARK: - Visual Pulse Strip
+
+    private var todayPulseStrip: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: V.Space.m), count: 4), spacing: V.Space.m) {
+            pulseTile(title: "Events", count: board.calendar.rows.count, symbol: "calendar", color: V.azure)
+            pulseTile(title: "Google Tasks", count: board.googleTasks.rows.count, symbol: "checkmark.circle.fill", color: V.emerald)
+            pulseTile(title: "Planner", count: board.planner.rows.count, symbol: "list.bullet.rectangle.fill", color: V.violet)
+            pulseTile(title: "Attention", count: board.attention.rows.count, symbol: "bell.badge.fill", color: board.attention.rows.isEmpty ? V.jade : V.warning)
+        }
+    }
+
+    private func pulseTile(title: String, count: Int, symbol: String, color: Color) -> some View {
+        HStack(spacing: V.Space.s + 2) {
+            VIconBadge(symbol: symbol, color: color, size: 32, iconSize: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(count)")
+                    .font(V.Font.metric.monospacedDigit())
+                    .foregroundStyle(V.text)
+                Text(title)
+                    .font(V.Font.caption.weight(.medium))
+                    .foregroundStyle(V.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(V.Space.m)
+        .background(V.elevated.opacity(0.95), in: RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous).strokeBorder(color.opacity(0.24), lineWidth: 1))
+        .shadow(color: color.opacity(0.08), radius: 6, x: 0, y: 2)
+    }
+
     // MARK: - Calendar
 
     private var calendarSection: some View {
-        Card {
+        Card(accentEdge: V.azure) {
             VStack(alignment: .leading, spacing: V.Space.s) {
-                SectionBlock(title: "Calendar", trailing: calendarTrailing) {
+                SectionBlock(title: "Calendar", accent: V.azure, trailing: calendarTrailing) {
                     VStack(alignment: .leading, spacing: V.Space.s) {
                         schedulingControls
                         sourceBody(board.calendar,
@@ -299,9 +329,9 @@ struct TodayView: View {
     // MARK: - Google Tasks
 
     private var googleTasksSection: some View {
-        Card {
+        Card(accentEdge: V.emerald) {
             VStack(alignment: .leading, spacing: V.Space.s) {
-                SectionBlock(title: "Google Tasks", trailing: googleTasksTrailing) {
+                SectionBlock(title: "Google Tasks", accent: V.emerald, trailing: googleTasksTrailing) {
                     sourceBody(board.googleTasks,
                                loading: "Reading Google Tasks…",
                                open: { V.navigate(.google) })
@@ -324,8 +354,8 @@ struct TodayView: View {
     // MARK: - Planner, Capture, Attention
 
     private var plannerSection: some View {
-        Card {
-            SectionBlock(title: "Planner", trailing: AnyView(
+        Card(accentEdge: V.violet) {
+            SectionBlock(title: "Planner", accent: V.violet, trailing: AnyView(
                 Button("Open Planner") { V.navigate(.planner) }
                     .buttonStyle(VQuietButtonStyle()))) {
                 sourceBody(board.planner, loading: "Reading planner tasks…",
@@ -335,8 +365,8 @@ struct TodayView: View {
     }
 
     private var captureSection: some View {
-        Card {
-            SectionBlock(title: "Quick Capture", trailing: AnyView(
+        Card(accentEdge: V.amber) {
+            SectionBlock(title: "Quick Capture", accent: V.amber, trailing: AnyView(
                 Button("Open Inbox") { V.navigate(.capture) }
                     .buttonStyle(VQuietButtonStyle()))) {
                 sourceBody(board.capture, loading: "Reading the inbox…",
@@ -346,8 +376,8 @@ struct TodayView: View {
     }
 
     private var attentionSection: some View {
-        Card {
-            SectionBlock(title: "Needs attention", trailing: AnyView(
+        Card(accentEdge: board.attention.rows.isEmpty ? V.jade : V.warning) {
+            SectionBlock(title: "Needs Attention", accent: board.attention.rows.isEmpty ? V.jade : V.warning, trailing: AnyView(
                 Button("Open Activity") { V.navigate(.activity) }
                     .buttonStyle(VQuietButtonStyle()))) {
                 sourceBody(board.attention, loading: "Checking what needs attention…",

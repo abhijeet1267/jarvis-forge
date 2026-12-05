@@ -120,7 +120,7 @@ struct AttentionCenterView: View {
 
             content
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Attention")
         .task { await load() }
         .refreshable { await load() }

@@ -54,7 +54,7 @@ struct MCPView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("MCP")
         .task { await load() }
         .refreshable { await load() }

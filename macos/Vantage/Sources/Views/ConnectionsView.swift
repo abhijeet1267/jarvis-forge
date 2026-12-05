@@ -70,7 +70,7 @@ struct ConnectionsView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Connections")
         .task { await refresh() }
         .vConfirm(

@@ -43,7 +43,7 @@ struct ArtifactsView: View {
             detail
                 .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task {
             await load()
             consumeFocus()

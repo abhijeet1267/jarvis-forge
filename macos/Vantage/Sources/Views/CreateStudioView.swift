@@ -72,7 +72,7 @@ struct CreateStudioView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
     }
 }
 

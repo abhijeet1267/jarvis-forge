@@ -100,7 +100,7 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Browser")
         .task {
             // The page may already be open from a sentence typed elsewhere.

@@ -59,7 +59,7 @@ struct EgressFirewallView: View {
             .padding(V.Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(V.background)
+        .background(Color.clear)
         .task { await load() }
     }
 

@@ -38,7 +38,7 @@ struct SmartFilesView: View {
             }
             .padding(V.Space.gutter)
         }
-        .background(V.background)
+        .background(Color.clear)
     }
 
     private var chooser: some View {

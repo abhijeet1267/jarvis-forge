@@ -10,46 +10,80 @@ import SwiftUI
 
 // MARK: - Page chrome
 
-/// The heading every screen shares: title, optional subtitle, trailing actions.
+/// Semantic icon & accent mapping so every screen's `PageHeader` automatically
+/// carries visual identity and colour across all 59 tabs.
+private enum PageHeaderStyle {
+    static func resolve(for title: String) -> (symbol: String, color: Color) {
+        let t = title.lowercased()
+        if t.contains("command") { return ("bubble.left.and.bubble.right.fill", V.violet) }
+        if t.contains("voice") { return ("waveform.circle.fill", V.violet) }
+        if t.contains("today") { return ("sun.horizon.fill", V.amber) }
+        if t.contains("briefing") { return ("sun.max.fill", V.gold) }
+        if t.contains("planner") { return ("calendar.day.timeline.left", V.azure) }
+        if t.contains("memory") { return ("brain.head.profile", V.violet) }
+        if t.contains("mission") || t.contains("steer") || t.contains("tower") || t.contains("shadow") {
+            return ("target", V.amber)
+        }
+        if t.contains("approval") || t.contains("attention") || t.contains("safety") || t.contains("egress") || t.contains("autonomy") {
+            return ("checkmark.shield.fill", V.warning)
+        }
+        if t.contains("skill") || t.contains("flow") || t.contains("automation") {
+            return ("square.stack.3d.up.fill", V.jade)
+        }
+        if t.contains("device") || t.contains("desktop") || t.contains("mac") || t.contains("reality") || t.contains("clipboard") {
+            return ("macbook.and.iphone", V.azure)
+        }
+        if t.contains("provider") || t.contains("capabilit") {
+            return ("sparkles", V.violet)
+        }
+        if t.contains("research") || t.contains("data") || t.contains("document") || t.contains("artifact") || t.contains("browser") {
+            return ("books.vertical.fill", V.rose)
+        }
+        if t.contains("coding") || t.contains("developer") || t.contains("doctor") || t.contains("parallel") || t.contains("workspace") || t.contains("work") {
+            return ("chevron.left.forwardslash.chevron.right", V.emerald)
+        }
+        if t.contains("google") || t.contains("connection") || t.contains("mcp") || t.contains("interop") {
+            return ("link", V.azure)
+        }
+        if t.contains("setting") || t.contains("preference") || t.contains("appearance") || t.contains("privacy") || t.contains("permission") || t.contains("session") || t.contains("about") {
+            return ("gearshape.fill", V.accent)
+        }
+        return ("sparkle", V.accent)
+    }
+}
+
+/// The heading every screen shares: semantic icon badge, rounded display title,
+/// crisp subtitle, and trailing actions.
 struct PageHeader<Actions: View>: View {
     let title: String
     var subtitle: String? = nil
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        // `layoutPriority` is what keeps the title and subtitle readable when
-        // the actions cluster is wide. Without it the HStack divided the row by
-        // ideal widths: on the Command Center the title broke onto two lines,
-        // the subtitle became a 3-word column and the provider pill rendered
-        // one character per line — measured from a window capture at 900 pt
-        // wide, the app's own minimum.
-        HStack(alignment: .firstTextBaseline, spacing: V.Space.l) {
-            VStack(alignment: .leading, spacing: V.Space.xs) {
-                Text(title)
-                    .font(V.Font.pageTitle)
-                    .foregroundStyle(V.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(V.Font.body)
-                        .foregroundStyle(V.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineLimit(3)
+        let style = PageHeaderStyle.resolve(for: title)
+        HStack(alignment: .center, spacing: V.Space.l) {
+            HStack(alignment: .center, spacing: V.Space.m) {
+                VIconBadge(symbol: style.symbol, color: style.color, size: 38, iconSize: 17)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(V.Font.pageTitle)
+                        .foregroundStyle(V.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(V.Font.body)
+                            .foregroundStyle(V.textSecondary)
+                            .lineSpacing(1.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(3)
+                    }
                 }
             }
             .layoutPriority(1)
 
             Spacer(minLength: V.Space.l)
 
-            // Natural size, and never narrower than the content needs. Giving
-            // the actions `.fixedSize(horizontal:)` was what let the row grow
-            // past the window; letting them compress instead broke a provider
-            // name mid-word ("openai_com / patible"). Neither is acceptable, so
-            // the actions keep their ideal width and the *title block* yields:
-            // it already carries the lower `layoutPriority`, and the whole row
-            // is wrapped in a clipping container below so an over-full row
-            // truncates the subtitle rather than drawing outside the window.
             actions()
                 .layoutPriority(2)
                 .fixedSize()
@@ -132,7 +166,7 @@ struct Card<Content: View>: View {
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(background, in: RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
+            .background(background.opacity(0.95), in: RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: V.Radius.card, style: .continuous)
                     .strokeBorder(outline, lineWidth: 1)
@@ -146,7 +180,7 @@ struct Card<Content: View>: View {
                         .padding(.leading, 1)
                 }
             }
-            .shadow(color: V.Shadow.card, radius: 6, x: 0, y: 2)
+            .shadow(color: V.Shadow.card, radius: 7, x: 0, y: 2)
     }
 
     private var background: Color {

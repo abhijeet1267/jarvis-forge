@@ -77,7 +77,7 @@ struct N8NView: View {
             .frame(maxWidth: 780)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(V.background)
+        .background(Color.clear)
         .navigationTitle("Automation")
         .task { await load() }
         .refreshable { await load() }
@@ -405,7 +405,7 @@ struct N8NView: View {
         }
         .padding(V.Space.xl)
         .frame(width: 520)
-        .background(V.background)
+        .background(Color.clear)
     }
 
     // MARK: - Actions
