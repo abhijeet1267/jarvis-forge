@@ -64,7 +64,7 @@ struct ResponsePreferencesPanel: View {
             .disabled((choice.pinned_by_environment ?? false) || savingKey == choice.key)
 
             if choice.pinned_by_environment == true {
-                Text("Fixed by \(choice.pinned_by). Remove it to change this here.")
+                Text("Fixed by \(choice.pinned_by ?? "environment"). Remove it to change this here.")
                     .font(V.Font.caption)
                     .foregroundStyle(V.textTertiary)
             } else if savingKey == choice.key {

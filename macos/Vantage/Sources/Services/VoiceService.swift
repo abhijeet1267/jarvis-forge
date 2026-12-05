@@ -252,6 +252,8 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     }
 
     func startRecording() {
+        // Pause passive wake-word listening so active capture has exclusive mic access.
+        Task { @MainActor in WakeWordService.shared.pauseForActiveVoice() }
         if isRecording || recognitionTask != nil || audioEngine.isRunning {
             teardownAudio()
         }
@@ -352,6 +354,7 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         recognitionTask = nil
         recognizer = nil
         audioLevel = 0
+        Task { @MainActor in WakeWordService.shared.resumeIfEnabled() }
     }
 
     private static func rmsLevel(from buffer: AVAudioPCMBuffer) -> Float {

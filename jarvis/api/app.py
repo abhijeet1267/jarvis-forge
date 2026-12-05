@@ -8129,6 +8129,7 @@ async def process_attachments(
                                 "The image was read, and it contains no text."
                             )
                     else:
+                        processing_result["text"] = ""
                         processing_result["text_note"] = (
                             "I measured the image but could not read any text "
                             "in it."

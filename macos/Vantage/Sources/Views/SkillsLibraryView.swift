@@ -102,7 +102,7 @@ struct SkillsLibraryView: View {
         let text: String
         let tone: Color
         if let reliability, let rate = reliability.success_rate {
-            text = "\(Int(rate * 100))% of \(reliability.runs) runs"
+            text = "\(Int(rate * 100))% of \(reliability.runs ?? 0) runs"
             tone = rate >= 0.8 ? V.success : (rate > 0 ? V.warning : V.danger)
         } else {
             text = "never run"
@@ -121,7 +121,7 @@ struct SkillsLibraryView: View {
         switch run.state {
         case "completed": return "Verified against its own checks."
         case "awaiting_approval": return "Waiting for approval before it can run."
-        case "blocked": return "Refused: \(run.reason)"
+        case "blocked": return "Refused: \(run.reason ?? "blocked by policy")"
         case "partially_completed": return "Ran, but the outcome is \(run.verdict)."
         default: return "Ended \(run.state)."
         }

@@ -799,4 +799,6 @@ class PermissionEngine:
         except json.JSONDecodeError:
             item["params"] = {}
         item["risk"] = RiskLevel(item.get("risk", 0))
+        item.setdefault("mission_id", "")
+        item.setdefault("mission_step", "")
         return item

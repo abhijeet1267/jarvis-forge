@@ -128,7 +128,10 @@ final class DesktopBotController: NSObject, ObservableObject, NSWindowDelegate {
                 WakeWordService.shared.resumeIfEnabled()
                 return
             }
+            // Preserve and restore whatever screen owned `onFinalTranscript` before us.
+            let previousHandler = VoiceService.shared.onFinalTranscript
             VoiceService.shared.onFinalTranscript = { [weak self] text in
+                VoiceService.shared.onFinalTranscript = previousHandler
                 guard let self else { return }
                 self.silenceTimer?.cancel()
                 let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,7 +416,12 @@ private struct DesktopBotRootView: View {
                                 .foregroundStyle(V.textSecondary)
                             HStack(spacing: 8) {
                                 Button("Approve") {
-                                    Task { await chat.resolvePendingConfirmation(approve: true) }
+                                    Task {
+                                        await chat.resolvePendingConfirmation(approve: true)
+                                        if let last = chat.conversation.messages.last, !last.text.isEmpty {
+                                            VoiceService.shared.speak(last.text)
+                                        }
+                                    }
                                 }
                                 .buttonStyle(VPrimaryButtonStyle())
                                 Button("Deny") {
@@ -424,6 +432,34 @@ private struct DesktopBotRootView: View {
                         }
                         .padding(10)
                         .background(V.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if let desktopApproval = chat.pendingDesktopApproval {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Label("Desktop Plan Approval", systemImage: "macwindow.badge.plus")
+                                .font(V.Font.caption.weight(.bold))
+                                .foregroundStyle(V.violet)
+                            Text(desktopApproval.summary)
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                            HStack(spacing: 8) {
+                                Button("Approve") {
+                                    Task {
+                                        await chat.approvePendingDesktop()
+                                        if let last = chat.conversation.messages.last, !last.text.isEmpty {
+                                            VoiceService.shared.speak(last.text)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(VPrimaryButtonStyle())
+                                Button("Deny") {
+                                    Task { await chat.denyPendingDesktop() }
+                                }
+                                .buttonStyle(VSecondaryButtonStyle())
+                            }
+                        }
+                        .padding(10)
+                        .background(V.violetSoft.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     if chat.conversation.messages.isEmpty {
