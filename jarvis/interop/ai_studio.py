@@ -161,7 +161,12 @@ class AiStudioClient(ServiceClient):
 
     def generate_image(self, prompt: str, *, size: str = "1024x1024",
                        model: str = "") -> "AiStudioClient.ImageResult":
-        """Request one image generation from AI Studio (consequential)."""
+        """Request one image generation from AI Studio (consequential).
+
+        Note (B9): ``/vantage/v1/images/generations`` is authored against the
+        declared ``vantage_contract`` envelope and is NOT yet live-verified
+        against a running AI Studio server on this host.
+        """
         import base64
 
         if not isinstance(prompt, str) or not prompt.strip():

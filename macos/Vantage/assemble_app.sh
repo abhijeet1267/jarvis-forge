@@ -6,7 +6,6 @@ set -euo pipefail
 
 MODE="${1:-release}"
 APP_NAME="Vantage"
-APP_BUNDLE="${APP_NAME}.app"
 
 # Where the package actually is, independent of the caller's directory.
 #
@@ -18,6 +17,7 @@ APP_BUNDLE="${APP_NAME}.app"
 # macos/Vantage/.build/arm64-apple-macosx/release/Vantage while the script looked
 # in <repo>/.build/arm64-apple-macosx/release/Vantage.
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_BUNDLE="${PKG_DIR}/${APP_NAME}.app"
 
 if [ "$MODE" = "release" ]; then
     BIN_DIR=$(swift build -c release --package-path "$PKG_DIR" --show-bin-path)
@@ -179,7 +179,7 @@ iconutil -c icns "${ICONSET}" -o "${ICNS_PATH}" 2>/dev/null
 # bundled runtime, which is what makes the app independent of this checkout.
 if [ -x "${PROJECT_DIR}/scripts/bundle_python.sh" ]; then
     echo "==> Bundling relocatable Python"
-    if ! "${PROJECT_DIR}/scripts/bundle_python.sh" --app "$(pwd)/${APP_BUNDLE}"; then
+    if ! "${PROJECT_DIR}/scripts/bundle_python.sh" --app "${APP_BUNDLE}"; then
         # A bundle without its own interpreter still runs on this machine from
         # the checkout's venv. Say so rather than shipping it silently.
         echo "    ! the bundled Python could not be produced; this app depends on" >&2

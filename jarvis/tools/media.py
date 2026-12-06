@@ -260,6 +260,17 @@ async def set_volume(ctx: ToolContext, level: int = 50) -> Any:
               verified=verified, requested=clamped, observed=observed)
 
 
+_IMAGE_MAGIC = (
+    b"\x89PNG\r\n\x1a\n",  # PNG
+    b"\xff\xd8\xff",        # JPEG
+    b"RIFF",                # WEBP container
+)
+
+
+def _is_valid_image_bytes(data: bytes) -> bool:
+    return bool(data) and any(data.startswith(sig) for sig in _IMAGE_MAGIC)
+
+
 def _slug(text: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", (text or "image").strip().lower()).strip("_")
     return (cleaned or "image")[:48]
@@ -278,9 +289,13 @@ async def create_image(ctx: ToolContext, prompt: str = "", size: str = "1024x102
         return fail("create_image", "Describe what image you want me to create.", device=ctx.device_id)
 
     from ..config import get_settings
+    from .files import _guard, _resolve
     out_dir = Path(get_settings().home) / "artifacts" / "images"
     out_dir.mkdir(parents=True, exist_ok=True)
-    target_path = out_dir / f"{_slug(clean_prompt)}.png"
+    target_path = _resolve(str(out_dir / f"{_slug(clean_prompt)}.png"))
+    guard_err = _guard(target_path)
+    if guard_err:
+        return fail("create_image", guard_err, device=ctx.device_id)
 
     ai_studio_error = ""
     # 1. Try AI Studio when requested/default and configured with an owner credential
@@ -301,6 +316,12 @@ async def create_image(ctx: ToolContext, prompt: str = "", size: str = "1024x102
                 client = AiStudioClient(base_url=rec.endpoint, credential=scoped.secret)
                 res = client.generate_image(clean_prompt, size=size)
                 if res.ok and res.image_bytes:
+                    if not _is_valid_image_bytes(res.image_bytes):
+                        return fail(
+                            "create_image",
+                            "AI Studio returned bytes without a valid PNG/JPEG/WEBP header; refused to write.",
+                            device=ctx.device_id,
+                        )
                     target_path.write_bytes(res.image_bytes)
                     if target_path.exists() and target_path.stat().st_size > 0:
                         return ok(

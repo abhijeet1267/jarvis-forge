@@ -436,6 +436,112 @@ async def design_integrations(ctx: ToolContext) -> Any:
     )
 
 
+# ---------------------------------------------------------------------------
+# Asset revisions / versioning (B5)
+# ---------------------------------------------------------------------------
+def _revisions_dir(store: DesignAssetStore, asset_id: str):
+    """Directory storing immutable snapshots for one design asset."""
+    safe_id = "".join(c for c in str(asset_id) if c.isalnum() or c in ("-", "_"))
+    return store.directory / ".revisions" / safe_id
+
+
+def save_asset_revision(
+    asset_id: str, *, note: str = "", settings=None
+) -> Dict[str, Any]:
+    """Snapshot the current on-disk bytes of a design asset for lossless restore."""
+    import hashlib
+    import json as _json
+    import time as _time
+
+    store = _store(settings)
+    asset = store.get(asset_id)
+    if asset is None:
+        return {"ok": False, "error": f"No asset {asset_id!r}."}
+    src = store.path_of(asset)
+    if not src.is_file():
+        return {"ok": False, "error": f"Asset file is missing on disk: {src.name}"}
+
+    raw = src.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    rev_dir = _revisions_dir(store, asset.asset_id)
+    rev_dir.mkdir(parents=True, exist_ok=True)
+    index_path = rev_dir / "revisions.json"
+    entries: List[Dict[str, Any]] = []
+    if index_path.is_file():
+        try:
+            loaded = _json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                entries = loaded
+        except Exception:
+            entries = []
+
+    rev_num = len(entries) + 1
+    rev_id = f"rev-{rev_num:04d}"
+    snap_name = f"{rev_id}{src.suffix or '.bin'}"
+    (rev_dir / snap_name).write_bytes(raw)
+    record = {
+        "revision_id": rev_id,
+        "asset_id": asset.asset_id,
+        "filename": snap_name,
+        "sha256": digest,
+        "size_bytes": len(raw),
+        "note": str(note or ""),
+        "created_at": _time.time(),
+    }
+    entries.append(record)
+    index_path.write_text(_json.dumps(entries, indent=2), encoding="utf-8")
+    return {"ok": True, "revision": record, "count": len(entries)}
+
+
+def list_asset_revisions(asset_id: str, *, settings=None) -> List[Dict[str, Any]]:
+    """Return recorded revisions for a design asset in chronological order."""
+    import json as _json
+
+    store = _store(settings)
+    rev_dir = _revisions_dir(store, asset_id)
+    index_path = rev_dir / "revisions.json"
+    if not index_path.is_file():
+        return []
+    try:
+        loaded = _json.loads(index_path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, list) else []
+    except Exception:
+        return []
+
+
+def restore_asset_revision(
+    asset_id: str, revision_id: str, *, settings=None
+) -> Dict[str, Any]:
+    """Losslessly restore a design asset's file from a saved revision snapshot."""
+    import hashlib
+
+    store = _store(settings)
+    asset = store.get(asset_id)
+    if asset is None:
+        return {"ok": False, "error": f"No asset {asset_id!r}."}
+    entries = list_asset_revisions(asset.asset_id, settings=settings)
+    match = next((e for e in entries if e.get("revision_id") == revision_id), None)
+    if match is None:
+        return {"ok": False, "error": f"No revision {revision_id!r} for asset {asset_id!r}."}
+    snap_path = _revisions_dir(store, asset.asset_id) / str(match["filename"])
+    if not snap_path.is_file():
+        return {"ok": False, "error": f"Revision snapshot is missing: {snap_path.name}"}
+    raw = snap_path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if match.get("sha256") and actual_sha != match["sha256"]:
+        return {"ok": False, "error": "Revision snapshot failed integrity verification (SHA-256 mismatch)."}
+    dest = store.path_of(asset)
+    dest.write_bytes(raw)
+    return {
+        "ok": True,
+        "asset_id": asset.asset_id,
+        "revision_id": revision_id,
+        "sha256": actual_sha,
+        "size_bytes": len(raw),
+        "path": str(dest),
+    }
+
+
 SPECS = [
     (
         ToolSpec(

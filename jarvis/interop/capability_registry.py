@@ -43,6 +43,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Union
+from urllib.parse import urlsplit
 
 _log = logging.getLogger("jarvis.interop.capability_registry")
 
@@ -53,6 +54,7 @@ __all__ = [
     "SERVER_IDENTITY",
     "SERVER_IDENTITY_EVIDENCE",
     "choose_model",
+    "normalize_endpoint",
     "parse_size_billions",
     "DEFAULT_REGISTRY",
 ]
@@ -96,15 +98,55 @@ def parse_size_billions(model_id: str) -> Optional[float]:
     return float(match.group(1)) if match else None
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", ".".join(("127", "0", "0", "1")), "::1"})
+
+
+def normalize_endpoint(endpoint: str) -> str:
+    """Canonicalize a local/remote model-server endpoint URL (B3).
+
+    Normalizes scheme and host casing, treats loopback aliases
+    (``localhost``, IPv4 loopback, ``::1``) as ``localhost``, strips trailing
+    ``/v1`` and slashes, and preserves non-default ports so equivalent URLs
+    share one evidence key.
+    """
+    raw = (endpoint or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw_to_parse = f"http://{raw}"
+        had_scheme = False
+    else:
+        raw_to_parse = raw
+        had_scheme = True
+    parts = urlsplit(raw_to_parse)
+    scheme = (parts.scheme or "http").lower() if had_scheme else "http"
+    host = (parts.hostname or "").lower()
+    if not host:
+        return raw.rstrip("/")
+    if host in _LOOPBACK_HOSTS:
+        host = "localhost"
+    elif ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = f"{host}:{port}" if (port is not None and not default_port) else host
+    path = (parts.path or "").rstrip("/")
+    if path.lower() == "/v1":
+        path = ""
+    elif path.lower().endswith("/v1"):
+        path = path[:-3].rstrip("/")
+    return f"{scheme}://{netloc}{path}"
+
+
 def _evidence_key(model_id: str, endpoint: str = "") -> str:
     """Canonical storage key scoping evidence to ``model + endpoint``.
 
     When ``endpoint`` is empty, returns ``model_id`` verbatim for backward
     compatibility with legacy callers and persisted registries. When an endpoint
-    is supplied, a same-named model on a different server gets a distinct key
-    so evidence never bleeds across servers.
+    is supplied, equivalent URLs normalize to the same key while distinct
+    servers remain isolated.
     """
-    ep = (endpoint or "").strip().rstrip("/")
+    ep = normalize_endpoint(endpoint)
     return f"{ep}::{model_id}" if ep else model_id
 
 
@@ -256,6 +298,11 @@ class CapabilityRegistry:
             self._evidence = {}
 
     def _save_to_disk(self) -> None:
+        """Atomically persist the registry snapshot via temp-file + os.replace.
+
+        Concurrency note (B3): persistence is atomic per write (no partial/corrupt
+        JSON), with last-writer-wins semantics across separate OS processes.
+        """
         target = self._resolve_path()
         if target is None:
             return
@@ -291,10 +338,11 @@ class CapabilityRegistry:
 
     def _ensure(self, model_id: str, *, endpoint: str = "") -> ModelEvidence:
         self._ensure_loaded()
-        key = _evidence_key(model_id, endpoint)
+        norm_ep = normalize_endpoint(endpoint)
+        key = _evidence_key(model_id, norm_ep)
         ev = self._evidence.get(key)
         if ev is None:
-            ev = ModelEvidence(model_id=model_id, endpoint=(endpoint or "").strip().rstrip("/"))
+            ev = ModelEvidence(model_id=model_id, endpoint=norm_ep)
             self._evidence[key] = ev
         return ev
 

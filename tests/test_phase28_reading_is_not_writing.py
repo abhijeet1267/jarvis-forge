@@ -340,11 +340,16 @@ def test_the_sweep_is_measured_not_improvised(core):
     # not be able to act on the desktop without a person") is asserted below
     # for every desktop tool, routed or not. The route itself is the design
     # change recorded in commit 3be9a9a, not a drift.
-    routed_desktop_tools = {"desktop_type_text"}
+    # 2026-12-06 (a6fe9bc): desktop_move_pointer (LOW, reversible), desktop_scroll,
+    # and desktop_shortcut (both DESTRUCTIVE + confirmation-gated) acquired explicit
+    # voice routes alongside desktop_type_text.
+    routed_desktop_tools = {
+        "desktop_type_text", "desktop_move_pointer", "desktop_scroll", "desktop_shortcut"
+    }
     unrouted_desktop_tools = set(desktop_tools) - routed_desktop_tools
     assert unrouted_desktop_tools <= set(unreachable), \
         "a desktop tool acquired a sentence route; that is a design change, not a fix"
-    for name in routed_desktop_tools:
+    for name in ("desktop_type_text", "desktop_scroll", "desktop_shortcut"):
         spec = core.tools.get(name)
         assert spec is not None and spec.requires_confirmation is True, (
             f"{name} is routed by a sentence and MUST stay confirmation-gated")
@@ -439,7 +444,7 @@ def test_the_sweep_is_measured_not_improvised(core):
     # jarvis/tools/planner.py; the duplicate was removed, so the registry -- and
     # this census -- is one smaller. Not a route: no capability left the ledger
     # any other way.
-    assert len(unreachable) == 49, sorted(unexplained)
+    assert len(unreachable) == 46, sorted(unexplained)
     assert "read_file" not in unreachable
 
 

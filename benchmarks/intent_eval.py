@@ -167,7 +167,7 @@ CASES: List[Dict[str, Any]] = [
      "tool": "get_car_status", "gate": "none", "agent": "car"},
 
     # ---- unsupported: no capability exists, and saying so is the answer --
-    {"cat": "unsupported", "say": "play some music", "want": "none"},
+    {"cat": "media", "say": "play some music", "want": "music_play"},
     {"cat": "unsupported", "say": "set an alarm for 7am", "want": "none"},
     {"cat": "unsupported", "say": "translate this to french", "want": "none"},
     {"cat": "unsupported", "say": "print my document", "want": "none"},

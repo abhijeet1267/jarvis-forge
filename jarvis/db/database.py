@@ -660,6 +660,15 @@ CREATE TABLE IF NOT EXISTS saved_workspaces (
     created_at    TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_workspaces_key ON saved_workspaces(canonical_key);
+
+-- Explicit append-only migration ledger (B2). Every additive column or schema
+-- migration records its stable version key here so operators and tests can
+-- inspect which migrations have been applied idempotently.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    applied_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -826,12 +835,21 @@ class Database:
             except sqlite3.Error:
                 continue
             for column, definition in columns.items():
+                version = f"col:{table}.{column}"
                 if column not in existing:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
                     log.info(
                         "schema migrated",
                         extra_fields={"table": table, "column": column},
                     )
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, description) VALUES (?, ?)",
+                    (version, f"Ensure column {table}.{column}"),
+                )
+        self._conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, description) VALUES (?, ?)",
+            ("v1:base_schema", "Initial Vantage SQLite schema + additive column ledger"),
+        )
 
         # Backfill `memories.seq` for rows that predate the column. Done after the
         # ALTER above, and idempotent: only rows still at the default 0 are touched.
@@ -912,6 +930,13 @@ class Database:
         with self.cursor() as cur:
             cur.execute(sql, params)
             return cur.rowcount
+
+    def applied_migrations(self) -> list[dict]:
+        """Return all recorded schema migrations ordered by version."""
+        rows = self.query(
+            "SELECT version, description, applied_at FROM schema_migrations ORDER BY version"
+        )
+        return [dict(r) for r in rows]
 
     def close(self) -> None:
         with self._lock:

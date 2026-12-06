@@ -107,8 +107,10 @@ not re-report them as live defects.
 - **`android/` is committed** (since `32f7371`, 2026-11-14) — `git ls-files
   android/` lists 64 files and `git status android/` is clean. The "untracked,
   must never be `git clean`ed" warning is retired; `android/` is protected by
-  being in git now, which is strictly better. What remains is that it **cannot
-  be built on this machine** — there is no JDK and no Android SDK installed.
+  being in git now, which is strictly better. Android builds and unit tests run
+  with `JAVA_HOME=~/AppData/ActionMesh-fork/android-toolchain/jdk` and
+  `ANDROID_HOME=~/AppData/ActionMesh-fork/android-toolchain/sdk`
+  (`android/gradlew -p android :app:testDebugUnitTest`).
 - ~~Native Android client uses the legacy `/phone` + `/auth/session` contract; no
   cert pinning~~ **fixed**: the client redeems `POST /companion/pairing-redeem`
   and `PinnedCertificateTrustManager` computes the leaf's SHA-256 and throws

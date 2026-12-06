@@ -420,16 +420,88 @@ async def desktop_inspect_ui(ctx: ToolContext, application: str = "",
                    f"Read the Accessibility tree of {application or 'the front application'}")
 
 
+def resolve_ocr_target(
+    keyword: str,
+    boxes: list,
+    screen_width: float = 1440.0,
+    screen_height: float = 900.0,
+    *,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+) -> Dict[str, Any]:
+    """Resolve a spoken/typed target label against Vision OCR word-boxes (B4).
+
+    Vision returns normalised bounding boxes with a bottom-left origin
+    (``x``, ``y``, ``width``, ``height`` in ``[0, 1]``). This converts a single
+    unambiguous match into a global top-left screen center point, and returns
+    an explicit ``target_ambiguous`` disambiguation question when 2+ matches
+    exist — never silently guessing which button to press.
+    """
+    needle = (keyword or "").strip().lower()
+    if not needle:
+        return {
+            "status": "target_not_found",
+            "reason": "No target text was given for OCR lookup.",
+            "matches": [],
+        }
+    matches = [
+        b for b in (boxes or [])
+        if isinstance(b, dict) and needle in str(b.get("text") or "").lower()
+    ]
+    if not matches:
+        return {
+            "status": "target_not_found",
+            "reason": f"No on-screen OCR text matched {keyword!r}.",
+            "matches": [],
+        }
+    if len(matches) > 1:
+        labels = ", ".join(
+            f"{i + 1}. {str(m.get('text') or '').strip()!r}"
+            for i, m in enumerate(matches[:5])
+        )
+        question = (
+            f"I found {len(matches)} on-screen matches for {keyword!r} ({labels}). "
+            "Which one should I press?"
+        )
+        return {
+            "status": "target_ambiguous",
+            "reason": question,
+            "question": question,
+            "matches": matches,
+        }
+    box = matches[0]
+    bx = float(box.get("x", 0.0))
+    by = float(box.get("y", 0.0))
+    bw = float(box.get("width", 0.0))
+    bh = float(box.get("height", 0.0))
+    cx = round(origin_x + (bx + bw / 2.0) * float(screen_width), 1)
+    cy = round(origin_y + (1.0 - (by + bh / 2.0)) * float(screen_height), 1)
+    return {
+        "status": "resolved",
+        "x": cx,
+        "y": cy,
+        "match": box,
+        "matches": matches,
+    }
+
+
 async def desktop_press_element(ctx: ToolContext, application: str = "",
                                 keyword: str = "", role: str = "",
                                 expect_window_id: Optional[int] = None,
                                 expect_pid: Optional[int] = None,
+                                ocr_boxes: Optional[list] = None,
+                                screenshot_path: str = "",
+                                screen_width: float = 1440.0,
+                                screen_height: float = 900.0,
                                 **_: Any) -> Any:
     """Press a UI element through its Accessibility action (AXPress).
 
     Preferred over a coordinate click: it is the interface the application
     itself publishes, so it cannot miss by a pixel and works without knowing
-    where the element is on screen.
+    where the element is on screen. When AXPress reports ``target_not_found``
+    and OCR word-boxes (or a ``screenshot_path`` for :mod:`jarvis.vision.ocr`)
+    are supplied, falls back to target-bound OCR coordinates (B4), asking an
+    explicit spoken disambiguation question whenever 2+ matches appear.
     """
     if not keyword:
         return fail("desktop_press_element",
@@ -437,6 +509,49 @@ async def desktop_press_element(ctx: ToolContext, application: str = "",
     result = executor.press_element(application, keyword, role=role,
                                     expect_window_id=expect_window_id,
                                     expect_pid=expect_pid)
+    if str(result.get("status") or "") == "target_not_found" and (
+        ocr_boxes is not None or screenshot_path
+    ):
+        boxes = ocr_boxes
+        if boxes is None and screenshot_path:
+            from ..vision import ocr as _ocr
+
+            found = _ocr.find_text(screenshot_path, keyword, settings=ctx.settings)
+            if found.get("ok"):
+                boxes = found.get("matches") or []
+            else:
+                boxes = []
+        resolved = resolve_ocr_target(
+            keyword,
+            boxes or [],
+            screen_width=screen_width,
+            screen_height=screen_height,
+        )
+        if resolved["status"] == "resolved":
+            click_res = executor.click(
+                resolved["x"],
+                resolved["y"],
+                button="left",
+                count=1,
+                expect_window_id=expect_window_id,
+                expect_pid=expect_pid,
+            )
+            return _finish(
+                "desktop_press_element",
+                click_res,
+                ctx,
+                f"Pressed {keyword!r} via OCR at ({resolved['x']}, {resolved['y']})",
+                resolved_via="ocr",
+                ocr_target={"x": resolved["x"], "y": resolved["y"], "match": resolved["match"]},
+            )
+        return _finish(
+            "desktop_press_element",
+            resolved,
+            ctx,
+            f"Pressed {keyword!r}",
+            resolved_via="ocr",
+            ocr_matches=resolved.get("matches") or [],
+        )
     return _finish("desktop_press_element", result, ctx,
                    f"Pressed {keyword!r}")
 

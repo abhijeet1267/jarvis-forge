@@ -22,9 +22,12 @@ from jarvis.api.app import _spoken_decision
 
 class TestWhatCountsAsADecision:
     def test_a_bare_yes_approves(self):
-        for said in ("yes", "Yes", "yes.", "yeah", "sure", "confirm",
+        for said in ("yes", "Yes", "yes.", "confirm",
                      "go ahead", "do it", "approved", " proceed "):
             assert _spoken_decision(said) is True, said
+        # F1 (32b4205): conversational backchannels must NOT approve confirmations
+        for backchannel in ("yeah", "sure", "yep", "yup", "okay", "ok"):
+            assert _spoken_decision(backchannel) is None, backchannel
 
     def test_a_bare_no_denies(self):
         for said in ("no", "No.", "nope", "cancel", "stop", "deny",

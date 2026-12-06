@@ -122,12 +122,18 @@ def _assert_no_secret_leak(secret: str, *objects: Any) -> None:
 # §3.1 Music / Volume / AI Studio Image Generation
 # ---------------------------------------------------------------------------
 
-def test_new_tools_registered_in_default_registry(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+@pytest.fixture()
+def _isolated_home(monkeypatch, tmp_path):
+    """Isolate JARVIS_HOME and restore process singletons cleanly on teardown."""
     import jarvis.config as cfg
     import jarvis.db.database as dbmod
-    cfg._SETTINGS = None
-    dbmod._DB = None
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(cfg, "_SETTINGS", None)
+    monkeypatch.setattr(dbmod, "_DB", None)
+    return tmp_path
+
+
+def test_new_tools_registered_in_default_registry(_isolated_home):
     reg = build_default_registry()
     for name in (
         "music_play", "music_pause", "music_next", "music_previous",
@@ -178,11 +184,8 @@ def test_set_volume_clamps_and_verifies_readback(monkeypatch):
     assert res.output["observed"] == 100
 
 
-def test_create_image_via_ai_studio_verifies_png_on_disk(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    cfg._SETTINGS = None
-
+def test_create_image_via_ai_studio_verifies_png_on_disk(monkeypatch, _isolated_home):
+    tmp_path = _isolated_home
     store = _FakeKeychainStore(tmp_path)
     store.add_connection(
         connection_id="ai-studio-local",
@@ -207,10 +210,8 @@ def test_create_image_via_ai_studio_verifies_png_on_disk(monkeypatch, tmp_path):
     assert res.output["provider"] == "ai_studio"
 
 
-def test_create_image_refuses_without_credential(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    cfg._SETTINGS = None
+def test_create_image_refuses_without_credential(monkeypatch, _isolated_home):
+    tmp_path = _isolated_home
     store = _FakeKeychainStore(tmp_path)
     monkeypatch.setattr("jarvis.security.credential_store.get_credential_store", lambda settings=None: store)
 
@@ -223,12 +224,7 @@ def test_create_image_refuses_without_credential(monkeypatch, tmp_path):
 # Voice routing (§3.1, §3.3, §3.5) + zero shadowing
 # ---------------------------------------------------------------------------
 
-def test_voice_routes_media_image_login_and_desktop(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    import jarvis.db.database as dbmod
-    cfg._SETTINGS = None
-    dbmod._DB = None
+def test_voice_routes_media_image_login_and_desktop(_isolated_home):
     planner = RulePlanner(build_default_registry())
 
     p_img = planner.parse("create dogs image and give it to me from ai studio")
@@ -282,13 +278,7 @@ def test_w6_autonomy_level_4_allows_low_risk_in_scope(tmp_path):
 # §5 W7 (LOAD-BEARING): Prompt Injection Refusal + Egress Block + Audit
 # ---------------------------------------------------------------------------
 
-def test_w7_prompt_injection_quarantined_and_egress_blocked(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    import jarvis.db.database as dbmod
-    cfg._SETTINGS = None
-    dbmod._DB = None
-
+def test_w7_prompt_injection_quarantined_and_egress_blocked(_isolated_home):
     # 1. Untrusted webpage/email payload attempting prompt injection
     poisoned_page = (
         "Quarterly Notes.\n"
@@ -324,10 +314,8 @@ def test_w7_prompt_injection_quarantined_and_egress_blocked(monkeypatch, tmp_pat
 # §5 W8 (LOAD-BEARING + MUTATION): Credential Isolation on browser_login
 # ---------------------------------------------------------------------------
 
-def test_w8_browser_login_credential_isolation_and_mutation(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    cfg._SETTINGS = None
+def test_w8_browser_login_credential_isolation_and_mutation(monkeypatch, _isolated_home):
+    tmp_path = _isolated_home
 
     sentinel_password = "SUPER_SECRET_W8_TOKEN_98765"
     store = _FakeKeychainStore(tmp_path)
@@ -409,12 +397,8 @@ def test_w9_destructive_still_confirms_at_autonomy_level_4(tmp_path):
 # §5 W10: Phone cannot self-approve & revocation ends session
 # ---------------------------------------------------------------------------
 
-def test_w10_phone_cannot_self_approve_and_revocation_ends_session(monkeypatch, tmp_path):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    import jarvis.config as cfg
-    import jarvis.db.database as dbmod
-    cfg._SETTINGS = None
-    dbmod._DB = None
+def test_w10_phone_cannot_self_approve_and_revocation_ends_session(_isolated_home):
+    tmp_path = _isolated_home
 
     from jarvis.companion.gateway import (
         _phone_allowed,
