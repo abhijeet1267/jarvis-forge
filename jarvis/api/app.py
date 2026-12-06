@@ -2421,6 +2421,57 @@ async def ai_router_profile(_: None = Protected) -> Dict[str, Any]:
         "recommendations": recommendations,
     }
 
+
+@app.post("/ai/router/preset/9router-claude")
+async def ai_router_apply_9router_claude(
+    body: dict = Body(None),
+    _: None = SameOriginProtected,
+) -> Dict[str, Any]:
+    """Activate Claude API models via the local 9Router gateway across all 6 roles.
+
+    Never echoes or modifies stored credentials; updates provider selection to
+    ``9router`` and persists the 6-role Claude profile in ``role_profiles.json``.
+    """
+    from ..gateway.adaptive_router import RoleProfileStore, build_9router_claude_profile
+    from ..gateway.providers import NineRouterProvider
+    from ..gateway.router import ModelRouter
+    from ..gateway.selection import save_selection
+
+    payload = body if isinstance(body, dict) else {}
+    prefix = str(payload.get("prefix") or "").strip()
+    overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else None
+    base_url = str(payload.get("base_url") or NineRouterProvider.DEFAULT_BASE_URL).strip()
+    if not base_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=422, detail="base_url must start with http:// or https://")
+
+    profile = build_9router_claude_profile(prefix=prefix, overrides=overrides)
+    general_primary = profile.primary_for("general")
+    general_model = general_primary.model if general_primary else "claude-sonnet-4-6"
+
+    settings = get_settings()
+    RoleProfileStore(settings.home).save(profile)
+    saved_sel = save_selection(
+        settings.home,
+        provider="9router",
+        model=general_model,
+        base_url=base_url,
+        enabled=True,
+    )
+    settings.ai_provider = "9router"
+    settings.llm_model = general_model
+    settings.llm_base_url = base_url
+
+    router = ModelRouter(settings, role_profile=profile)
+    return {
+        "ok": True,
+        "ai_provider": "9router",
+        "base_url": base_url,
+        "llm_model": general_model,
+        "selection": saved_sel,
+        "profile": profile.as_dict(),
+        "active_roles": router.role_table(),
+    }
+
 @app.get("/ai/providers/{provider_id}")
 async def get_provider_details(provider_id: str, _: None = Protected) -> Dict[str, Any]:
     """Get detailed information about a specific provider."""

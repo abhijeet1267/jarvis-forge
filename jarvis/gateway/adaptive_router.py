@@ -610,6 +610,69 @@ def recommend_role_assignments(
     )
 
 
+DEFAULT_9ROUTER_CLAUDE_ROLES: Dict[str, Tuple[str, ...]] = {
+    "fast": ("claude-haiku-4-5", "claude-sonnet-4-6"),
+    "general": ("claude-sonnet-4-6", "claude-haiku-4-5"),
+    "reasoning": ("claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"),
+    "coding": ("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"),
+    "research": ("claude-opus-4-6", "claude-sonnet-4-6"),
+    "vision": ("claude-sonnet-4-6", "claude-opus-4-6"),
+}
+
+
+def build_9router_claude_profile(
+    *,
+    prefix: str = "",
+    overrides: Optional[Dict[str, str]] = None,
+) -> RoleProfile:
+    """Build a 6-role Claude API routing profile served through the local 9Router gateway."""
+    clean_prefix = (prefix or "").strip()
+    if clean_prefix and not clean_prefix.endswith("/"):
+        clean_prefix += "/"
+    override_map = {
+        str(k).strip().lower(): str(v).strip()
+        for k, v in (overrides or {}).items()
+        if str(v or "").strip()
+    }
+
+    def _qualify(model_id: str) -> str:
+        if not clean_prefix or "/" in model_id:
+            return model_id
+        return f"{clean_prefix}{model_id}"
+
+    roles: Dict[str, List[RoleCandidate]] = {}
+    for role in ROLE_NAMES:
+        ordered: List[str] = []
+        if role in override_map:
+            ordered.append(_qualify(override_map[role]))
+        for default_model in DEFAULT_9ROUTER_CLAUDE_ROLES[role]:
+            qualified = _qualify(default_model)
+            if qualified not in ordered:
+                ordered.append(qualified)
+        roles[role] = [
+            RoleCandidate(
+                model=model_id,
+                source="preset",
+                score=round(max(0.5, 0.98 - idx * 0.05), 4),
+                memory_fit=True,
+                reason=(
+                    f"9router claude {role} primary"
+                    if idx == 0
+                    else f"9router claude {role} fallback #{idx}"
+                ),
+            )
+            for idx, model_id in enumerate(ordered)
+        ]
+
+    return RoleProfile(
+        provider_id="9router",
+        roles=roles,
+        updated_at=time.time(),
+        total_memory_gb=None,
+        source="preset",
+    )
+
+
 def _is_candidate_unhealthy(provider_id: str, model: str) -> Tuple[bool, str]:
     """Return (True, reason) if RouteHealthRegistry marks this route dead/unhealthy."""
     if not model:
@@ -618,11 +681,12 @@ def _is_candidate_unhealthy(provider_id: str, model: str) -> Tuple[bool, str]:
         entry = get_route_health().snapshot(provider_id, model)
     except Exception:
         return False, ""
-    if entry.get("last_error_category") == "model_not_found":
+    err_cat = str(entry.get("last_error_category") or "")
+    if err_cat in ("model_not_found", "route_unavailable"):
         last_fail = entry.get("last_failure_at") or 0
         last_ok = entry.get("last_success_at") or 0
         if last_fail >= last_ok:
-            return True, "model_not_found"
+            return True, err_cat
     state = compute_state(entry, configured=True)
     if state == HEALTH_UNHEALTHY:
         return True, "route_unhealthy"
@@ -691,6 +755,7 @@ __all__ = [
     "HEAVY_ROLES",
     "PROFILE_SCHEMA",
     "PROFILE_TTL_SECONDS",
+    "DEFAULT_9ROUTER_CLAUDE_ROLES",
     "LocalModelSpec",
     "RoleCandidate",
     "RoleProfile",
@@ -699,6 +764,7 @@ __all__ = [
     "parse_params_b",
     "classify_local_model",
     "recommend_role_assignments",
+    "build_9router_claude_profile",
     "select_adaptive_candidate",
     "profile_path",
 ]

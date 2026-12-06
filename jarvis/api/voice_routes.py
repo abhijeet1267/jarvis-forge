@@ -83,11 +83,48 @@ def build_router(get_voice_fn: Callable[[], Any], require_auth) -> APIRouter:
             "can_listen": getattr(session.stt, "state", "untested") == "proven",
         }
 
+    @router.post("/duplex/stream")
+    async def voice_duplex_stream(body: VoiceTextBody):
+        """Full-duplex streaming voice turn: incremental token SSE + pipelined sentence TTS."""
+        import json as _json
+        from fastapi.responses import StreamingResponse
+        from ..core.models import CommandRequest
+        from ..voice.duplex import DuplexVoiceSession
+
+        session = get_voice_fn()
+        duplex = getattr(session, "_duplex", None)
+        if duplex is None:
+            duplex = DuplexVoiceSession(session.tts)
+            session._duplex = duplex
+
+        req = CommandRequest(text=body.text, source="voice")
+
+        async def _sse():
+            def _frame(event: str, payload: Dict[str, Any]) -> str:
+                return f"event: {event}\ndata: {_json.dumps(payload, default=str)}\n\n"
+
+            async for ev, payload in duplex.stream_events(
+                session.core.handle_stream(req),
+                speak=bool(body.speak),
+            ):
+                yield _frame(ev, payload)
+
+        return StreamingResponse(
+            _sse(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @router.post("/interrupt")
     async def voice_interrupt() -> Dict[str, Any]:
-        """Stop the current utterance (barge-in)."""
-        await get_voice_fn().stop_speaking()
-        return {"ok": True, "interrupted": True}
+        """Stop the current utterance (barge-in) across classic and full-duplex voice."""
+        session = get_voice_fn()
+        duplex = getattr(session, "_duplex", None)
+        duplex_interrupted = False
+        if duplex is not None:
+            duplex_interrupted = await duplex.barge_in()
+        await session.stop_speaking()
+        return {"ok": True, "interrupted": True, "duplex_interrupted": duplex_interrupted}
 
     @router.post("/reset")
     async def voice_reset() -> Dict[str, Any]:
