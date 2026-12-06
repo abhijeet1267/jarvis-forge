@@ -1516,7 +1516,8 @@ final class BackendManager: ObservableObject {
             : [projectDir]
         env["PYTHONPATH"] = (paths + [env["PYTHONPATH"]].compactMap { $0 }).joined(separator: ":")
         if FileManager.default.fileExists(atPath: bundledPackages) {
-            env["PYTHONNOUSERSITE"] = "1"   // ignore ~/.local, which would shadow them
+            env["PYTHONNOUSERSITE"] = "1"        // ignore ~/.local, which would shadow them
+            env["PYTHONDONTWRITEBYTECODE"] = "1" // never write .pyc into the signed .app bundle
         }
 
         // Two inherited variables must be corrected before spawning, both measured.

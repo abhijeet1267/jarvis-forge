@@ -70,3 +70,20 @@ def test_install_moves_the_old_bundle_aside_instead_of_deleting_it():
         "install() still deletes the existing app before copying it")
     assert ".previous" in body, "install() must keep the old bundle as a backup"
     assert "rename(backup)" in body or "target.rename" in body
+
+
+def test_backend_manager_prevents_bytecode_writes_inside_signed_bundle():
+    """Launching the signed .app must not write .pyc files into Contents/Resources.
+
+    Measured 2026-12-06: running `verify_packaged_app.sh` launched Vantage.app,
+    which imported bundled site-packages without PYTHONDONTWRITEBYTECODE=1 and
+    wrote __pycache__/*.pyc inside Contents/Resources/site-packages, breaking
+    `codesign --verify --strict` (`a sealed resource is missing or invalid`).
+    """
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "macos" / "Vantage" / "Sources" / "Services" / "BackendManager.swift"
+    ).read_text(encoding="utf-8")
+    assert 'PYTHONDONTWRITEBYTECODE' in src, (
+        "BackendManager.swift must set PYTHONDONTWRITEBYTECODE=1 for bundled Python"
+    )

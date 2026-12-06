@@ -56,8 +56,16 @@ ctx = ToolContext()
 
 
 @pytest.fixture(autouse=True)
-def _clean_state(monkeypatch: pytest.MonkeyPatch):
-    """No leaked env flags, no leaked outbox, no leaked pairing."""
+def _clean_state(monkeypatch: pytest.MonkeyPatch, core: JarvisCore):
+    """No leaked env flags, no leaked outbox, no leaked pairing, and aligned DB/core."""
+    import importlib
+    import jarvis.db.database as dbmod
+
+    appmod = importlib.import_module("jarvis.api.app")
+    monkeypatch.setattr(dbmod, "_DB", core.db)
+    monkeypatch.setattr(dbmod, "_SCHEMA_READY", True)
+    if hasattr(appmod, "_core"):
+        monkeypatch.setattr(appmod, "_core", core)
     for var in ("JARVIS_WATCH_SIMULATE", "JARVIS_WATCH_BRIDGE", "JARVIS_WATCH_BRIDGE_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     get_device_registry().set_auth_state(DEVICE_ID, "unpaired")
