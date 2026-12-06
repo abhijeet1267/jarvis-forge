@@ -641,25 +641,22 @@ class MissionService:
             # is not experience; a failed mission is recorded regardless, because
             # the failure is the lesson.
             def _did_real_work(m: Mission) -> bool:
-                try:
-                    from ..tools import build_default_registry
-
-                    registry = build_default_registry()
-                except Exception:
-                    registry = None
-                for step in m.steps:
-                    if step.status != "done":
-                        continue
-                    tool = str(step.tool or "")
-                    if not tool:
-                        continue
-                    spec = registry.get(tool) if registry is not None else None
-                    if spec is None:
+                done_tools = [
+                    str(step.tool or "")
+                    for step in m.steps
+                    if step.status == "done" and str(step.tool or "")
+                ]
+                if not done_tools:
+                    return False
+                risk_map = _tool_risk_map()
+                for tool in done_tools:
+                    risk = risk_map.get(tool)
+                    if risk is None:
                         # Unknown tool: treat as real work rather than lose a
                         # lesson this code cannot classify.
                         return True
                     # RiskLevel.READ is 0; anything above it changes something.
-                    if int(getattr(spec.risk, "value", spec.risk) or 0) > 0:
+                    if risk > 0:
                         return True
                 return False
 
@@ -896,6 +893,33 @@ class MissionService:
 
 
 # -- module helpers ---------------------------------------------------------
+
+_TOOL_RISK_CACHE: Optional[Dict[str, int]] = None
+
+
+def _tool_risk_map() -> Dict[str, int]:
+    """Read-only, lazily cached map of tool name -> integer risk level.
+
+    Avoids rebuilding the full tool registry and rewriting 229 SQLite rows on
+    every terminal mission transition.
+    """
+    global _TOOL_RISK_CACHE
+    if _TOOL_RISK_CACHE is not None:
+        return _TOOL_RISK_CACHE
+    mapping: Dict[str, int] = {}
+    try:
+        from ..tools import _all_specs
+
+        for spec, _handler in _all_specs():
+            risk_val = int(getattr(spec.risk, "value", spec.risk) or 0)
+            mapping[spec.name] = risk_val
+            for alias in getattr(spec, "aliases", ()) or ():
+                mapping[str(alias)] = risk_val
+    except Exception:
+        return {}
+    _TOOL_RISK_CACHE = mapping
+    return _TOOL_RISK_CACHE
+
 
 def _iso(epoch: float) -> str:
     from datetime import datetime, timezone

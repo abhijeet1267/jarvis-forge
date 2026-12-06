@@ -116,9 +116,22 @@ def build_default_registry() -> ToolRegistry:
 
 
 def _persist_specs(specs: list[ToolSpec]) -> None:
+    if not specs:
+        return
     db = get_db()
-    for spec in specs:
-        db.execute(
+    rows = [
+        (
+            spec.name,
+            spec.agent,
+            int(spec.risk),
+            1 if spec.requires_confirmation else 0,
+            1 if spec.reversible else 0,
+            spec.description,
+        )
+        for spec in specs
+    ]
+    with db.cursor() as cur:
+        cur.executemany(
             """
             INSERT INTO tools (name, agent, risk, requires_confirmation, reversible, description)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -129,14 +142,7 @@ def _persist_specs(specs: list[ToolSpec]) -> None:
                 reversible=excluded.reversible,
                 description=excluded.description
             """,
-            (
-                spec.name,
-                spec.agent,
-                int(spec.risk),
-                1 if spec.requires_confirmation else 0,
-                1 if spec.reversible else 0,
-                spec.description,
-            ),
+            rows,
         )
 
 

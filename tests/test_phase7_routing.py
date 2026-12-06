@@ -83,3 +83,26 @@ def test_fast_edit_distance_one_matches_dp_distance():
         assert RulePlanner._is_edit_distance_one(a, b) == (RulePlanner._edit_distance(a, b) == 1), (
             f"Mismatch for ({a!r}, {b!r})"
         )
+
+
+def test_mission_completion_does_not_rebuild_tool_registry():
+    from unittest.mock import patch
+    from jarvis.core.missions import ConditionStatus, MissionService, MissionState
+    from jarvis.db.database import get_db
+
+    svc = MissionService(get_db())
+    m = svc.create(
+        "check time",
+        outcome="report current time",
+        conditions=[{"condition_id": "C1", "statement": "time reported"}],
+        steps=[{"step_id": "S1", "title": "read time", "tool": "get_time"}],
+    )
+    svc.transition(m.mission_id, MissionState.PLANNED)
+    svc.transition(m.mission_id, MissionState.RUNNING)
+    svc.mark_step(m.mission_id, "S1", status="done")
+    svc.record_condition(m.mission_id, "C1", status=ConditionStatus.VERIFIED, observation="ok")
+    svc.transition(m.mission_id, MissionState.VERIFYING)
+
+    with patch("jarvis.tools.build_default_registry", side_effect=AssertionError("should not rebuild")):
+        done = svc.transition(m.mission_id, MissionState.COMPLETED)
+    assert done.state == MissionState.COMPLETED.value
