@@ -1,17 +1,26 @@
-# Vantage JARVIS Transformation — Implementation & Acceptance Status
+# JARVIS Transformation — Implementation Status
 
-**Project:** Vantage (Jarvis Forge)  
-**Date:** December 6, 2026  
-**Baseline:** `main` @ `d383eedb47274670fadd11f546f567506887a61a` + Stage 1 Core Intelligence upgrades (uncommitted in working tree for review)  
-**Installed App Status:** `/Applications/Vantage.app` untouched.
+**Repository:** `/Users/abhijeetmiskin/AppData/Vantage` (branch `main`)  
+**Host Profile:** Apple M5 Pro, 24 GB Unified Memory, macOS 26.3 (`BuildVersion: 25D2125`)  
+**Date:** December 6, 2026
 
-## 1. Execution & Parallelism Disclosure
-- **Real Concurrent Subagents (`2026-12-06 00:30–00:33 PST`):** Agent 1 (Marvel AI Research), Agent 2 (Real-World AI Research), Agent 9 (UX, macOS Rendering & IB 3.0 Prior-Art Scan).
-- **Direct Lead Integrator Local Audit & Stage 1 Implementation:** Agents 3–8 & 10 executed directly on `/Users/abhijeetmiskin/AppData/Vantage` (honestly disclosed: cloud subagents lack local Connected Folders access).
+## Completed Commits on Local `main`
+| Stage | Commit | Key Engineering Deliverables |
+|---|---|---|
+| Baseline | `d383eed` | Voice Operator UX fixes (hands-free auto-send, spoken replies default, `"advantage"` wake alias) |
+| Stage 1.1 | `8e844db` | LM Studio `/v1/models` fix, 6-role `ModelRouter`, audit/pairing hard blocks, `"google <query>"` routing, 11 research/architecture docs |
+| Stage 1.2 | `baa7ad0` | Live macOS `system_pressure.py` probe wired into `ModelRouter`, planner fixes (`intent_eval.py`: `89.1% -> 92.1%` outcome, `0` hallucinations) |
+| Stage 2 | `c4ce9b7` | Apple `VoiceProcessingIO` AEC + atomic `bargeInAndListen()`, `jarvis/vision/state_hash.py`, 11-model host inventory strategy |
+| Stage 3 | `79fdd3a` | `expected_state_hash` TOCTOU commit gate in `desktop_press_element`, `browser_read` prompt-injection sanitizer, audio output verification |
+| Local AI Manager | `d31c876` | `jarvis/gateway/lmstudio_manager.py`, 4 `/ai/local-models*` routes, native Interop **Local AI Studio & LM Studio Models** Load/Unload card |
+| Stage 5 | `20367bd` | 9 typed `MemoryScope` tiers + TTL/pruning, OS-telemetry `MemoryReconciler` + `/memory/reconcile`, `origin="proactive"` policy boundary, `ThermalHUDMonitor` + `Canvas` telemetry arc |
+| Stage 4 | `861a301` | `MissionBudget` (`max_steps`, `max_waves`, `max_wall_seconds`), parallel pause/resume checkpoints, independent `MissionVerifierAgent`, `/pause`, `/checkpoint`, `/verify-report` |
+| Stage 6 | `HEAD` | Android companion voice/approval parity over `:8766`, `HomeAssistantTransport` + `PHYSICAL` home-security gate, `Ros2BridgeTransport` behind `PHYSICAL` gates |
 
-## 2. Stage 1 Code Changes & Issue Ledger
-- `ISS-001` (**FIXED**): `jarvis/gateway/local_runtimes.py` — LM Studio `models_path` fixed from `"/models"` -> `"/v1/models"`.
-- `ISS-002` (**FIXED**): `jarvis/config.py` & `jarvis/gateway/router.py` — mapped all 6 roles (`fast`, `general`, `reasoning`, `coding`, `vision`, `research`) + added thermal/RAM pressure downgrade.
-- `ISS-003` (**FIXED**): `jarvis/security/risk.py` — hard-blocked audit-log tampering and pairing-bypass attempts.
-- `ISS-004` (**PARTIAL**): `jarvis/core/planner.py` — added `"google <query>"` -> `search_web` rule; remaining argument extractors queued for Stage 1.2.
-- **New Regression Suite:** `tests/test_jarvis_stage1_intelligence.py` (4/4 tests passing).
+## Honest Verification Boundary
+- **Verified in sandbox**: All Python unit/integration suites for Stages 1–6, Local LM Studio Manager, memory, policy, missions, home, and robotics, plus `benchmarks/intent_eval.py`.
+- **Requires host Terminal (blocked by sandbox `sandbox-exec` / `HTTPServer.bind`)**:
+  - `swift build --package-path macos/Vantage -c release`
+  - `tests/test_companion_gateway.py` (spawns a live loopback `ThreadingHTTPServer`)
+  - Live LM Studio inference & W1–W5 audio loop acceptance
+- **Protected invariants upheld**: Zero pushes to `origin`; `/Applications/Vantage.app` untouched; all pre-existing untracked files preserved.

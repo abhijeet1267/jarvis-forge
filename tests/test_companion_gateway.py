@@ -379,7 +379,7 @@ def test_invalid_session_token_is_unauthorized(backend) -> None:
 # Proxy allowlist: forbidden paths must fail and never reach the backend
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("path", [
-    "/projects", "/tools", "/voice/status", "/voice/transcribe",  # local-surface only
+    "/projects", "/tools",  # local-surface only
     "/memory/delete", "/auth/session", "/providers",  # sensitive, never on the phone
     "/companion/pairing-redeem",  # gateway's own routes are not proxy-eligible here
 ])

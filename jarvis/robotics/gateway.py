@@ -248,6 +248,92 @@ class BridgeTransport:
                 self._sock = None
 
 
+class Ros2BridgeTransport:
+    """Authorized ROS 2 rosbridge JSON transport (Stage 6).
+
+    Enabled via ``JARVIS_ROS2_BRIDGE_URL`` (and optional ``JARVIS_ROS2_BRIDGE_TOKEN``).
+    Shapes AMR and arm commands into standard ROS 2 message envelopes
+    (``geometry_msgs/msg/Twist``, ``trajectory_msgs/msg/JointTrajectory``,
+    ``std_msgs/msg/String``) and reports ``verified=True`` only when the bridge
+    returns an explicit acknowledgement.
+    """
+
+    def __init__(
+        self,
+        bridge_url: str,
+        *,
+        token: str = "",
+        timeout: float = 4.0,
+        client: Optional[Any] = None,
+    ) -> None:
+        self.bridge_url = (bridge_url or "").rstrip("/")
+        self.token = (token or "").strip()
+        self.timeout = float(timeout)
+        self._client = client
+
+    @staticmethod
+    def build_ros2_envelope(topic: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(payload.get("action") or "").lower()
+        if action in ("move", "stop") and "joints" not in payload:
+            speed = float(payload.get("speed") or 0.0) if action == "move" else 0.0
+            pose = payload.get("pose") or {}
+            return {
+                "op": "publish",
+                "topic": f"/{topic.lstrip('/')}/cmd_vel",
+                "type": "geometry_msgs/msg/Twist",
+                "msg": {
+                    "linear": {"x": speed, "y": 0.0, "z": 0.0},
+                    "angular": {"x": 0.0, "y": 0.0, "z": float(pose.get("theta", 0.0))},
+                },
+            }
+        if action == "move_joints" and payload.get("joints"):
+            return {
+                "op": "publish",
+                "topic": f"/{topic.lstrip('/')}/joint_trajectory",
+                "type": "trajectory_msgs/msg/JointTrajectory",
+                "msg": {"points": [{"positions": list(payload["joints"])}]},
+            }
+        return {
+            "op": "publish",
+            "topic": f"/{topic.lstrip('/')}/command",
+            "type": "std_msgs/msg/String",
+            "msg": {"data": json.dumps(payload, sort_keys=True)},
+        }
+
+    def send(self, topic: str, payload: Dict[str, Any]) -> TransportResult:
+        if not self.bridge_url:
+            return TransportResult(False, False, "ROS 2 bridge URL not configured")
+        envelope = self.build_ros2_envelope(topic, payload)
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            if self._client is not None:
+                resp = self._client.post(self.bridge_url, json=envelope, headers=headers)
+            else:
+                import httpx
+
+                with httpx.Client(timeout=self.timeout) as client:
+                    resp = client.post(self.bridge_url, json=envelope, headers=headers)
+            if resp.status_code not in (200, 201, 202):
+                return TransportResult(
+                    False, False, f"ROS 2 bridge returned HTTP {resp.status_code}"
+                )
+            try:
+                body = resp.json() or {}
+            except Exception:
+                body = {}
+            verified = bool(body.get("verified") or body.get("ack"))
+            return TransportResult(
+                True,
+                verified,
+                f"published {envelope['type']} to {envelope['topic']}"
+                + (" (ack verified)" if verified else " (delivered, unverified)"),
+            )
+        except Exception as exc:
+            return TransportResult(False, False, f"ROS 2 bridge send failed: {exc}")
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -353,6 +439,12 @@ class RobotGateway:
     def _default_transport(self) -> RobotTransport:
         if self.simulate:
             return SimulatedTransport()
+        ros2_url = os.environ.get("JARVIS_ROS2_BRIDGE_URL", "").strip()
+        if ros2_url:
+            return Ros2BridgeTransport(
+                ros2_url,
+                token=os.environ.get("JARVIS_ROS2_BRIDGE_TOKEN", "").strip(),
+            )
         bridge = os.environ.get("JARVIS_ROBOT_BRIDGE", "").strip()
         if bridge:
             host, sep, port = bridge.rpartition(":")
@@ -373,7 +465,7 @@ class RobotGateway:
     def online(self) -> bool:
         if self._online_override is not None:
             return bool(self._online_override)
-        return isinstance(self.transport, (SimulatedTransport, BridgeTransport))
+        return isinstance(self.transport, (SimulatedTransport, BridgeTransport, Ros2BridgeTransport))
 
     @property
     def mode(self) -> str:
@@ -381,6 +473,8 @@ class RobotGateway:
             return "offline"
         if self.simulate:
             return "simulate"
+        if isinstance(self.transport, Ros2BridgeTransport):
+            return "ros2"
         if isinstance(self.transport, BridgeTransport):
             return "bridge"
         return "online"

@@ -81,6 +81,9 @@ PHONE_ALLOWED: frozenset = frozenset({
     "/google/status",
     "/google/calendar/events",
     "/google/tasks",
+    # Stage 6 Android companion voice parity (strict subset of app.py PHONE_ALLOWED).
+    "/voice/status",
+    "/voice/transcribe",
 })
 PHONE_ALLOWED_PREFIXES: tuple = ("/confirm/", "/missions/")
 
@@ -100,7 +103,7 @@ RETRUST_TTL_SECONDS = 10 * 60
 #: deciding one is the operator's business alone. Enforced here *and* on the
 #: backend: a second layer that trusts the first is not a second layer.
 PHONE_DENIED_MISSION_SUFFIXES: tuple = (
-    "/run", "/cancel", "/steer", "/steer/preview", "/transition", "/resume",
+    "/run", "/cancel", "/pause", "/steer", "/steer/preview", "/transition", "/resume",
     "/leases", "/shadow", "/decide", "/revoke",
 )
 

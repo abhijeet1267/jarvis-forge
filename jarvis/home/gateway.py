@@ -311,6 +311,122 @@ class MqttTransport:
         return TransportResult(delivered, False, "published to broker; state echo not confirmed")
 
 
+class HomeAssistantTransport:
+    """Authorized Home Assistant / Matter REST bridge (Stage 6).
+
+    Enabled via ``JARVIS_HOME_ASSISTANT_URL`` and ``JARVIS_HOME_ASSISTANT_TOKEN``.
+    Maps device changes onto ``/api/services/{domain}/{service}`` and performs a
+    post-actuation ``/api/states/{entity_id}`` read so verification is earned
+    from live state rather than assumed from HTTP 200.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout: float = 5.0,
+        client: Optional[Any] = None,
+    ) -> None:
+        self.base_url = (base_url or "").rstrip("/")
+        self.token = (token or "").strip()
+        self.timeout = float(timeout)
+        self._client = client
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.token)
+
+    @staticmethod
+    def _entity_and_domain(topic: str, payload: Dict[str, Any]) -> tuple[str, str]:
+        parts = [p for p in topic.split("/") if p]
+        room = parts[2] if len(parts) >= 4 else "home"
+        leaf = parts[3] if len(parts) >= 4 else "device"
+        if "setpoint_celsius" in payload:
+            domain = "climate"
+        elif "speed" in payload:
+            domain = "fan"
+        elif "brightness" in payload or "lamp" in leaf or "light" in leaf or "ceiling" in leaf:
+            domain = "light"
+        elif "door" in leaf or "lock" in leaf:
+            domain = "lock"
+        else:
+            domain = "switch"
+        return domain, f"{domain}.{room}_{leaf}"
+
+    def send(self, topic: str, payload: Dict[str, Any]) -> TransportResult:
+        if not self.configured:
+            return TransportResult(False, False, "Home Assistant URL or token missing")
+        domain, entity_id = self._entity_and_domain(topic, payload)
+        state = str(payload.get("state") or "").lower()
+        if domain == "lock":
+            service = "unlock" if state == "on" else "lock"
+        elif domain == "climate" and "setpoint_celsius" in payload and not state:
+            service = "set_temperature"
+        else:
+            service = "turn_on" if state != "off" else "turn_off"
+
+        body: Dict[str, Any] = {"entity_id": entity_id}
+        if "brightness" in payload:
+            body["brightness_pct"] = int(round(float(payload["brightness"]) * 100))
+        if "setpoint_celsius" in payload:
+            body["temperature"] = float(payload["setpoint_celsius"])
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+        }
+        try:
+            if self._client is not None:
+                resp = self._client.post(
+                    f"{self.base_url}/api/services/{domain}/{service}",
+                    json=body,
+                    headers=headers,
+                )
+            else:
+                import httpx
+
+                with httpx.Client(timeout=self.timeout) as client:
+                    resp = client.post(
+                        f"{self.base_url}/api/services/{domain}/{service}",
+                        json=body,
+                        headers=headers,
+                    )
+            if resp.status_code not in (200, 201):
+                return TransportResult(
+                    False, False, f"Home Assistant returned HTTP {resp.status_code}"
+                )
+        except Exception as exc:
+            return TransportResult(False, False, f"Home Assistant request failed: {exc}")
+
+        verified = False
+        try:
+            if self._client is not None:
+                state_resp = self._client.get(
+                    f"{self.base_url}/api/states/{entity_id}", headers=headers
+                )
+            else:
+                import httpx
+
+                with httpx.Client(timeout=self.timeout) as client:
+                    state_resp = client.get(
+                        f"{self.base_url}/api/states/{entity_id}", headers=headers
+                    )
+            if state_resp.status_code == 200:
+                observed = str((state_resp.json() or {}).get("state") or "").lower()
+                expected = ("unlocked" if service == "unlock" else "locked") if domain == "lock" else (state or "on")
+                verified = observed == expected
+        except Exception:
+            verified = False
+
+        return TransportResult(
+            True,
+            verified,
+            f"Home Assistant {domain}.{service} on {entity_id}"
+            + (" (state verified)" if verified else " (delivered, state unverified)"),
+        )
+
+
 # ---------------------------------------------------------------------------
 # Outcomes + helpers
 # ---------------------------------------------------------------------------
@@ -397,6 +513,10 @@ class HomeGateway:
     def _default_transport(self) -> HomeTransport:
         if self.simulate:
             return SimulatedTransport()
+        ha_url = os.environ.get("JARVIS_HOME_ASSISTANT_URL", "").strip()
+        ha_token = os.environ.get("JARVIS_HOME_ASSISTANT_TOKEN", "").strip()
+        if ha_url and ha_token:
+            return HomeAssistantTransport(ha_url, ha_token)
         broker = os.environ.get("JARVIS_HOME_MQTT_BROKER", "").strip()
         if broker:
             transport = MqttTransport(
@@ -418,7 +538,7 @@ class HomeGateway:
     def online(self) -> bool:
         if self._online_override is not None:
             return bool(self._online_override)
-        if self.simulate:
+        if self.simulate or isinstance(self._transport, HomeAssistantTransport):
             return True
         spec = get_device_registry().get("home_gateway")
         return bool(spec is not None and spec.online)
@@ -427,6 +547,8 @@ class HomeGateway:
     def mode(self) -> str:
         if self.simulate:
             return "simulate"
+        if isinstance(self._transport, HomeAssistantTransport):
+            return "home_assistant"
         if isinstance(self._transport, MqttTransport):
             return "mqtt"
         return "offline"

@@ -83,6 +83,21 @@ class RiskClassifier:
         if "safety" in spec.tags:
             return PolicyDecision.EXECUTE, "priority safety action"
 
+        # Stage 6 PHYSICAL gate: security-sensitive home actuators (doors, locks,
+        # alarms, cameras, gates, emergency routines) always require confirmation.
+        if spec.agent == "home" and risk >= RiskLevel.LOW:
+            target_text = " ".join(
+                str(params.get(k) or "") for k in ("device", "action", "routine")
+            ).lower()
+            if re.search(
+                r"\b(door|lock|unlock|alarm|camera|gate|garage|security|emergency)\b",
+                target_text,
+            ):
+                return (
+                    PolicyDecision.CONFIRM,
+                    "level 4 (physical) home security actuator requires confirmation",
+                )
+
         # Paranoid mode promotes anything above pure reads to a confirmation.
         if self.paranoid and risk >= RiskLevel.LOW:
             return PolicyDecision.CONFIRM, "paranoid mode is enabled"
