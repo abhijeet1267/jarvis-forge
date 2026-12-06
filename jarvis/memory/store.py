@@ -840,33 +840,39 @@ class MemoryStore:
         if not rows:
             return []
 
-        now_search = utcnow()
-        documents = []
+        now = utcnow()
+        documents: List[tuple[Any, Counter]] = []
         for row in rows:
-            item = self._row_to_item(row)
-            if not include_inactive and not item.pinned and item.expires_at is not None:
-                exp = item.expires_at
-                if exp.tzinfo is None and now_search.tzinfo is not None:
-                    exp = exp.replace(tzinfo=now_search.tzinfo)
-                if exp <= now_search:
-                    continue
-            counts = Counter(_tokens(item.content))
+            if not include_inactive and not bool(_column(row, "pinned", 0) or 0):
+                raw_exp = _column(row, "expires_at", None)
+                if raw_exp:
+                    exp = _optional_dt(raw_exp)
+                    if exp is not None:
+                        if exp.tzinfo is None and now.tzinfo is not None:
+                            exp = exp.replace(tzinfo=now.tzinfo)
+                        if exp <= now:
+                            continue
+            counts = Counter(_tokens(row["content"]))
             if counts:
-                documents.append((item, counts))
+                documents.append((row, counts))
         if not documents:
             return []
 
         total_docs = len(documents)
         doc_freq = Counter()
-        for _item, counts in documents:
+        total_len = 0
+        for _row, counts in documents:
             doc_freq.update(counts.keys())
+            total_len += sum(counts.values())
 
-        avg_length = sum(sum(c.values()) for _i, c in documents) / total_docs
+        avg_length = total_len / total_docs
         k1, b = 1.5, 0.75
-        now = utcnow()
 
-        scored: List[tuple[float, MemoryRecord]] = []
-        for item, counts in documents:
+        scored: List[tuple[float, Any]] = []
+        for row, counts in documents:
+            # Fast reject before scoring if no query term matches
+            if not any(term in counts for term in query_terms):
+                continue
             length = sum(counts.values()) or 1
             score = 0.0
             for term, q_count in query_terms.items():
@@ -881,27 +887,26 @@ class MemoryStore:
             if score <= 0:
                 continue
 
-            # Confidence, scope and recency all modulate the raw relevance.
-            score *= item.confidence
-            if item.scope in (MemoryScope.LONG_TERM, MemoryScope.PROJECT):
+            # Confidence, scope, pin and recency directly from row columns so
+            # Pydantic MemoryRecord construction runs only for the top-k winners.
+            conf = row["confidence"]
+            score *= 1.0 if conf is None else float(conf)
+            if row["scope"] in (MemoryScope.LONG_TERM.value, MemoryScope.PROJECT.value):
                 score *= 1.15
-            # A pin is an explicit "this matters"; it orders equally relevant
-            # results but does not let an irrelevant one through -- the score
-            # is still zero above, and zero never reaches here.
-            if item.pinned:
+            if bool(_column(row, "pinned", 0) or 0):
                 score *= 1.1
 
-            created = item.created_at
+            created = _parse_dt(row["created_at"])
             if created is not None:
                 if created.tzinfo is None:
                     created = created.replace(tzinfo=now.tzinfo)
                 age_days = max(0.0, (now - created).total_seconds() / 86400.0)
                 score *= 1.0 / (1.0 + age_days / 90.0)
 
-            scored.append((score, item))
+            scored.append((score, row))
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [item for _score, item in scored[:limit]]
+        return [self._row_to_item(row) for _score, row in scored[:limit]]
 
     def stats(self) -> Dict[str, Any]:
         """Counts for a memory centre: totals, and the splits a UI filters by.

@@ -58,7 +58,7 @@ protocol GoogleActions: Sendable {
 /// It speaks the same `/google/*` routes the Google screen uses, so a flow step
 /// and a button press cannot mean different things — there is one adapter, and
 /// this is a caller of it.
-struct BackendGoogleActions: GoogleActions {
+struct BackendGoogleActions: GoogleActions, @unchecked Sendable {
 
     private let api: APIClient
 

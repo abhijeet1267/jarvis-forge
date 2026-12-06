@@ -78,7 +78,7 @@ struct AnywhereCommand {
         if let capture {
             self.captureBox = { capture }
         } else {
-            self.captureBox = { @MainActor in CaptureStore.shared }
+            self.captureBox = { MainActor.assumeIsolated { CaptureStore.shared } }
         }
         self.openDocuments = openDocuments
     }

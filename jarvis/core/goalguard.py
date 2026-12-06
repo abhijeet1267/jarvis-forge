@@ -691,8 +691,28 @@ def _validate_recovery(raw: Any) -> Dict[str, Any]:
 
     return {"kind": kind, "command": argv, "allow_pid": allow_pid}
 
+def _pid_is_alive(pid: int) -> bool:
+    """Whether a process with ``pid`` currently exists (even if owned by another user).
+
+    ``PermissionError`` (EPERM) proves the PID is alive and owned by another
+    user (such as root PID 1). Only ``ProcessLookupError`` (ESRCH) means no
+    process exists with that PID.
+    """
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+
 def _pid_command_line(pid: int) -> Optional[str]:
-    """The command line of a live process, or None when no process has that pid.
+    """The command line of a live process, or None when unreadable or absent.
 
     Used to prove the pid the person authorized still belongs to the process
     they meant. Killing by pid alone is not safe: pids are reused, so a stored
@@ -773,8 +793,8 @@ def attempt_recovery(goal: Goal, *, now: Optional[float] = None) -> Dict[str, An
     allow_pid = int(goal.recovery.get("allow_pid") or 0)
     if allow_pid:
         line = _pid_command_line(allow_pid)
+        authorized = " ".join(goal.recovery.get("command") or [])
         if line is not None:
-            authorized = " ".join(goal.recovery.get("command") or [])
             if line != authorized:
                 # The pid is alive but is not the program this recovery was
                 # written for. Refusing is the only safe answer: the number has
@@ -783,6 +803,14 @@ def attempt_recovery(goal: Goal, *, now: Optional[float] = None) -> Dict[str, An
                     f"pid {allow_pid} is running {line!r}, not the authorized "
                     f"{authorized!r}; refusing to act on a process this goal "
                     "was not authorized to touch")
+        elif _pid_is_alive(allow_pid):
+            # Fail closed: the pid is alive (e.g., owned by root/another user
+            # or restricted by sandbox), so its command line could not be
+            # verified against the authorized command.
+            return refuse(
+                f"pid {allow_pid} is alive but its command line could not be "
+                f"verified against {authorized!r}; refusing to act on a process "
+                "this goal was not authorized to touch")
 
     argv = list(goal.recovery.get("command") or [])
     # A recovery command is normally a daemon launch -- "start this service" --

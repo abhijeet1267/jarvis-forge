@@ -282,6 +282,16 @@ struct BriefingView: View {
                 }
                 .buttonStyle(VQuietButtonStyle(tint: V.accent))
             }
+        case .completeTask(let ref):
+            Button("Done") {
+                if let task = currentTasks.first(where: { $0.task_ref == ref }) {
+                    pendingComplete = task
+                } else {
+                    actionMessage = "That task is no longer in the list. Refresh to see the "
+                        + "current one."
+                }
+            }
+            .buttonStyle(VQuietButtonStyle(tint: V.accent))
         case .openCapture(let id):
             Button("Review") {
                 AppNavigation.shared.go(.capture, captureID: id)

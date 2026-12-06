@@ -138,6 +138,27 @@ def test_a_refused_pid_is_not_touched(store):
     assert result["attempted"] is False
     assert "refusing to act on a process this goal was not authorized" in result["detail"]
 
+
+def test_unreadable_live_pid_fails_closed(store, monkeypatch):
+    """If ps cannot read a live PID (e.g. root/sandbox EPERM), recovery must fail closed."""
+    from jarvis.core import goalguard
+
+    monkeypatch.setattr(goalguard, "_pid_command_line", lambda _pid: None)
+    monkeypatch.setattr(goalguard, "_pid_is_alive", lambda _pid: True)
+    goal = store.add({
+        "kind": "http", "target": "http://127.0.0.1:1/", "interval_seconds": 30,
+        "recovery": {
+            "kind": "restart_command",
+            "command": [sys.executable, "-c", "pass"],
+            "allow_pid": 4242,
+        },
+    })
+
+    result = attempt_recovery(goal)
+
+    assert result["attempted"] is False
+    assert "could not be verified" in result["detail"]
+
 # -- validation of the authorization itself --------------------------------
 
 def test_a_string_command_is_refused(store):
