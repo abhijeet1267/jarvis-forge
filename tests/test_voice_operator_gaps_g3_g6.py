@@ -351,16 +351,18 @@ def test_f1_single_shared_affirmation_set_and_guided_backchannel_reply(tmp_path,
 
     token = _auth.get_token_store().token()
     client = TestClient(api_mod.app, base_url="http://localhost")
-    resp = client.post(
-        "/command",
-        json={"text": "okay", "source": "voice", "session_id": "sess-f1"},
-        headers={_auth.TOKEN_HEADER: token},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["needs_confirmation"] is True
-    assert body["confirmation_id"] == gate.confirmation_id
-    assert "say 'yes' or 'approve'" in body["reply"].lower()
+    for backchannel in ("okay", "ok", "sure", "yeah", "yep", "yup"):
+        assert backchannel not in api_mod._VOICE_APPROVALS
+        resp = client.post(
+            "/command",
+            json={"text": backchannel, "source": "voice", "session_id": "sess-f1"},
+            headers={_auth.TOKEN_HEADER: token},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["needs_confirmation"] is True
+        assert body["confirmation_id"] == gate.confirmation_id
+        assert "say 'yes' or 'approve'" in body["reply"].lower()
     assert called == []
 
 

@@ -38,16 +38,16 @@ log = get_logger("voice.session")
 # from VOICE_APPROVALS and listed in VOICE_BACKCHANNELS so a stray utterance
 # never executes a consequential action AND replies with what TO say.
 VOICE_APPROVALS: frozenset[str] = frozenset({
-    "yes", "yeah", "yep", "yup", "sure", "confirm",
-    "confirmed", "go ahead", "do it", "approved", "approve", "proceed",
-    "yes please",
+    "yes", "confirm", "confirmed", "go ahead", "do it",
+    "approved", "approve", "proceed", "yes please",
 })
 VOICE_DENIALS: frozenset[str] = frozenset({
     "no", "nope", "nah", "cancel", "stop", "don't", "dont", "deny", "denied",
     "no thanks", "never mind", "nevermind", "abort",
 })
 VOICE_BACKCHANNELS: frozenset[str] = frozenset({
-    "ok", "okay", "alright", "all right", "got it", "hmm", "uh huh", "mmhmm",
+    "ok", "okay", "sure", "yeah", "yep", "yup",
+    "alright", "all right", "got it", "hmm", "uh huh", "mmhmm",
 })
 BACKCHANNEL_GUIDANCE_REPLY = (
     "That sounded like a casual acknowledgement, so I kept the pending action "

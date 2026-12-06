@@ -1447,3 +1447,44 @@ class TestTheEgressAllowlistCoversEveryHostTheIntegrationCalls:
         text = str(caught.value.detail).lower()
         assert "could not reach" not in text, text
         assert "block" in text or "refus" in text, text
+
+
+# --- the callback page is a sink: text from Google must not become markup -----
+
+def test_callback_page_escapes_attacker_controlled_text(monkeypatch):
+    """The `GoogleAuthError` branch is the one that used to inject markup.
+
+    The refusal builder escapes its own query values; this branch passed
+    `str(exc)` straight in, and `exc` embeds Google's `error_description`
+    (google_auth.py:422). The payload is framed as a valid code+state exchange
+    so the request *reaches* the exchange, which then raises.
+    """
+    from fastapi.testclient import TestClient
+    from jarvis.api.app import app as api_app
+    from jarvis.integrations.google_auth import GoogleAuthError
+
+    payload = "<svg/onload=alert(1)>"
+
+    def refuse(self, code, state):
+        raise GoogleAuthError(f"Google refused the token exchange: invalid_grant ({payload})",
+                              __import__("jarvis.integrations.google_auth", fromlist=["x"]).ConnectionState.ERROR)
+
+    monkeypatch.setattr("jarvis.integrations.google_auth.GoogleAuth.complete", refuse)
+    client = TestClient(api_app, base_url="http://127.0.0.1:8765")
+    r = client.get("/google/callback", params={"code": "abc", "state": "xyz"})
+    assert r.status_code == 200
+    assert "<svg/onload" not in r.text, r.text
+    assert "&amp;lt;" not in r.text, "double-encoded: " + r.text
+
+
+def test_callback_page_keeps_its_presentational_markup():
+    """The escape must not turn the refusal copy into visible `<b>` noise."""
+    from fastapi.testclient import TestClient
+    from jarvis.api.app import app as api_app
+
+    client = TestClient(api_app, base_url="http://127.0.0.1:8765")
+    r = client.get("/google/callback", params={"error": "access_denied",
+                                               "error_description": ""})
+    assert r.status_code == 200
+    assert "<b>Testing</b>" in r.text or "<b>" in r.text
+    assert "&lt;b&gt;" not in r.text

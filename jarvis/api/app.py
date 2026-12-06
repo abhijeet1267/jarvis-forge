@@ -8434,18 +8434,21 @@ async def google_callback(code: str = Query(""), state: str = Query(""),
     """
     from ..integrations.google_auth import GoogleAuth, GoogleAuthError
 
-    def page(title: str, body: str, ok: bool) -> HTMLResponse:
-        # `body` is HTML, not text: `_google_redirect_refusal` builds it from fixed
-        # markup with every query-derived value escaped. Anything that reaches this
-        # helper as raw text must be escaped by its caller -- see the
-        # `GoogleAuthError` branch below, whose message embeds Google's own
-        # `error_description` (integrations/google_auth.py:422).
+    from html import escape as _esc
+
+    def page(title: str, body: str, ok: bool, *, body_is_html: bool = False) -> HTMLResponse:
+        # Escape title and raw text bodies inside page() by default (A6), so no
+        # caller can accidentally inject attacker-controlled text as HTML. Only
+        # `_google_redirect_refusal` opts into `body_is_html=True`, having
+        # escaped every query-derived value before wrapping fixed markup.
+        safe_title = _esc(title, quote=True)
+        safe_body = body if body_is_html else _esc(body, quote=True)
         colour = "#1a7f37" if ok else "#b42318"
         return HTMLResponse(
-            f"<!doctype html><meta charset=utf-8><title>{title}</title>"
+            f"<!doctype html><meta charset=utf-8><title>{safe_title}</title>"
             "<body style=\"font-family:-apple-system,system-ui,sans-serif;"
             "max-width:520px;margin:80px auto;padding:0 24px;color:#111\">"
-            f"<h2 style=\"color:{colour}\">{title}</h2><p>{body}</p>"
+            f"<h2 style=\"color:{colour}\">{safe_title}</h2><p>{safe_body}</p>"
             "<p style=\"color:#666;font-size:14px\">You can close this tab.</p>"
             "</body>"
         )
@@ -8455,7 +8458,7 @@ async def google_callback(code: str = Query(""), state: str = Query(""),
         # one specific cause among several. A consent screen that says the app is
         # unverified ("access_denied") is not the person cancelling, and telling
         # them it was hides the one thing they need to change.
-        return page(*_google_redirect_refusal(error, error_description), ok=False)
+        return page(*_google_redirect_refusal(error, error_description), ok=False, body_is_html=True)
     if not code or not state:
         return page("That link is incomplete",
                     "Google did not return an authorisation code.", ok=False)
@@ -8464,13 +8467,7 @@ async def google_callback(code: str = Query(""), state: str = Query(""),
         # the loop it would stall every other request while Google answers.
         status = await asyncio.to_thread(GoogleAuth().complete, code, state)
     except GoogleAuthError as exc:
-        # This message can embed Google's own `error_description`, which is text
-        # from the provider's response -- not markup. Escape it here: `page()`
-        # renders its body as HTML so the refusal builder's presentational tags
-        # survive, which makes an unescaped caller an injection point.
-        from html import escape as _esc
-
-        return page("Could not connect Google", _esc(str(exc), quote=True), ok=False)
+        return page("Could not connect Google", str(exc), ok=False)
     account = f" as {status.account}" if status.account else ""
     return page("Connected to Google",
                 f"Vantage can now read your calendar and tasks{account}.", ok=True)
