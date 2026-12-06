@@ -1,8 +1,9 @@
-"""Phase 7 regression tests: lock/unlock physical-gate routing and single-word app launch."""
+"""Phase 7 regression tests: lock/unlock physical-gate routing, short-form app launch,
+clock-only calendar parsing, and fast O(L) edit-distance-1 equivalence."""
 
 from __future__ import annotations
 
-from jarvis.core.models import PolicyDecision, RiskLevel
+from jarvis.core.models import PolicyDecision
 from jarvis.core.planner import RulePlanner
 from jarvis.registry.devices import DeviceRegistry
 from jarvis.registry.tools import ToolRegistry
@@ -49,3 +50,36 @@ def test_single_word_and_truncated_safari_route_to_open_application():
         assert plan.actions, f"Expected open_application for {phrase!r}"
         assert plan.actions[0].tool == "open_application"
         assert plan.actions[0].params["app"] == "safari"
+
+
+def test_clock_only_calendar_event_defaults_to_today():
+    planner, _reg = _planner()
+    plan = planner.parse("create a calendar event lunch with sam at 1pm")
+    assert plan.actions, "Expected create_event action for clock-only calendar phrase"
+    action = plan.actions[0]
+    assert action.tool == "create_event"
+    assert action.params["title"].lower() == "lunch with sam"
+    assert "T13:00:00" in action.params["start"]
+
+
+def test_fast_edit_distance_one_matches_dp_distance():
+    pairs = [
+        ("open", "opne"),
+        ("safar", "safari"),
+        ("safari", "safar"),
+        ("safari", "safaro"),
+        ("battery", "battry"),
+        ("battery", "baterry"),
+        ("hello", "world"),
+        ("root", "robot"),
+        ("status", "status"),
+        ("a", "ab"),
+        ("ab", "ba"),
+        ("abcd", "abdc"),
+        ("abcd", "acbd"),
+        ("abcd", "dcba"),
+    ]
+    for a, b in pairs:
+        assert RulePlanner._is_edit_distance_one(a, b) == (RulePlanner._edit_distance(a, b) == 1), (
+            f"Mismatch for ({a!r}, {b!r})"
+        )

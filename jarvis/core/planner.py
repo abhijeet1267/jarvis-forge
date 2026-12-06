@@ -4817,7 +4817,16 @@ class RulePlanner:
                     return None
 
         if base is None:
-            return None
+            # An explicit clock time ("at 1pm", "3:30 pm", "14:00") names today
+            # even when the speaker omits the word "today".
+            if re.search(
+                r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)\b|\b\d{1,2}:\d{2}\b",
+                raw,
+                re.I,
+            ):
+                base = now
+            else:
+                return None
 
         hour, minute = 9, 0  # a sensible default when no time is given
         # NB: use re.search directly -- ``_match`` returns a *string*, not a
@@ -5824,6 +5833,12 @@ class RulePlanner:
                     cues.add(self._stem(token))
         cues = frozenset(c for c in cues if len(c) >= 4)
         self._cues = cues
+        by_len: Dict[int, List[str]] = {}
+        for c in cues:
+            by_len.setdefault(len(c), []).append(c)
+        self._cues_by_len: Dict[int, Tuple[str, ...]] = {
+            k: tuple(sorted(v)) for k, v in by_len.items()
+        }
         return cues
 
     @staticmethod
@@ -5834,6 +5849,33 @@ class RulePlanner:
         diff = [i for i, (a, b) in enumerate(zip(word, cue)) if a != b]
         return (len(diff) == 2 and diff[1] == diff[0] + 1
                 and word[diff[0]] == cue[diff[1]] and word[diff[1]] == cue[diff[0]])
+
+    @staticmethod
+    def _is_edit_distance_one(a: str, b: str) -> bool:
+        """Exact O(L) check for Damerau-Levenshtein distance == 1 without DP matrix allocation."""
+        la, lb = len(a), len(b)
+        if la == lb:
+            diffs = [i for i in range(la) if a[i] != b[i]]
+            if len(diffs) == 1:
+                return True
+            if len(diffs) == 2 and diffs[1] == diffs[0] + 1:
+                return a[diffs[0]] == b[diffs[1]] and a[diffs[1]] == b[diffs[0]]
+            return False
+        if abs(la - lb) != 1:
+            return False
+        short, long = (a, b) if la < lb else (b, a)
+        i = j = 0
+        skipped = False
+        while i < len(short) and j < len(long):
+            if short[i] == long[j]:
+                i += 1
+                j += 1
+            elif not skipped:
+                skipped = True
+                j += 1
+            else:
+                return False
+        return True
 
     def _repair(self, word: str) -> str:
         """Rewrite one unknown token only when exactly one cue is one edit away.
@@ -5847,13 +5889,25 @@ class RulePlanner:
         never asked for. Short English words are cue words too often for an insertion to be safe; a
         transposition is, because it cannot make a word out of a different word.
         """
-        stem = self._stem(word)
-        cues = self._repair_cues()
-        if len(word) < 4 or stem in cues:
+        if len(word) < 4:
             return word
-        near = sorted(c for c in cues if self._edit_distance(word, c) == 1
-                      and (len(c) >= 6 or self._is_transposition(word, c)))
-        return near[0] if len(near) == 1 else word
+        cues = self._repair_cues()
+        if self._stem(word) in cues:
+            return word
+        lw = len(word)
+        by_len = self._cues_by_len
+        found = ""
+        for candidate_len in (lw - 1, lw, lw + 1):
+            for c in by_len.get(candidate_len, ()):
+                if candidate_len < 6:
+                    if candidate_len != lw or not self._is_transposition(word, c):
+                        continue
+                elif not self._is_edit_distance_one(word, c):
+                    continue
+                if found:
+                    return word  # ambiguous: 2+ cues at edit distance 1
+                found = c
+        return found or word
 
     def _repair_text(self, text: str) -> str:
         return " ".join(self._repair(token) for token in text.split())
@@ -5991,12 +6045,17 @@ class RulePlanner:
         a way to talk past the permission engine.
         """
         words = {self._stem(w) for w in re.findall(r"[A-Za-z][A-Za-z0-9_]*", text)}
-        matches = []
-        for spec in self.tools.all():
-            tokens = {self._stem(t) for t in spec.name.split("_")} - self._NAME_STOP
-            if len(tokens) >= 2 and tokens <= words:
-                matches.append(spec)
-        return matches
+        specs = self.tools.all()
+        cache_key = len(specs)
+        cached = getattr(self, "_cap_token_cache", None)
+        if cached is None or cached[0] != cache_key:
+            indexed = [
+                (spec, frozenset(self._stem(t) for t in spec.name.split("_")) - self._NAME_STOP)
+                for spec in specs
+            ]
+            cached = (cache_key, [(s, toks) for s, toks in indexed if len(toks) >= 2])
+            self._cap_token_cache = cached
+        return [spec for spec, tokens in cached[1] if tokens <= words]
 
     def _capability_fallback(self, text: str, raw: str) -> Optional[Intent]:
         """Reach a registered capability whose own name words the sentence contains.

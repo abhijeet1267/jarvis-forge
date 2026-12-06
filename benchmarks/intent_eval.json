@@ -2,7 +2,7 @@
  "cases": 101,
  "outcome_accuracy_pct": 93.1,
  "outcome_denominator": 101,
- "route_tool_accuracy_pct": 88.1,
+ "route_tool_accuracy_pct": 89.8,
  "route_tool_denominator": 59,
  "argument_accuracy_pct": 100.0,
  "argument_denominator": 2,
@@ -118,16 +118,9 @@
    "cat": "arguments",
    "kind": "outcome",
    "want": "run",
-   "got": "ask",
-   "route_tool": "",
-   "run_tool": ""
-  },
-  {
-   "say": "create a calendar event lunch with sam at 1pm",
-   "cat": "arguments",
-   "kind": "route",
-   "want": "tool=create_event",
-   "got": "tool=-"
+   "got": "confirm",
+   "route_tool": "create_event",
+   "run_tool": "create_event"
   },
   {
    "say": "schedule a meeting tomorrow at 9",
@@ -179,7 +172,7 @@
  "by_category": {
   "arguments": {
    "cases": 12,
-   "deviations": 11
+   "deviations": 10
   },
   "device_ambiguity": {
    "cases": 7,
@@ -2028,16 +2021,19 @@
    "cat": "arguments",
    "want": "run",
    "route": {
-    "tool": "",
-    "params": {},
+    "tool": "create_event",
+    "params": {
+     "title": "lunch with sam",
+     "start": "2026-12-06T13:00:00+05:30"
+    },
     "intent": "create_event"
    },
    "pipeline": {
-    "outcome": "ask",
-    "decision": null,
-    "tool": "",
+    "outcome": "confirm",
+    "decision": "CONFIRM",
+    "tool": "create_event",
     "stub_calls": 0,
-    "reply": "When should I schedule that? For example: \"schedule a project meeting tomorrow at 5 PM\".",
+    "reply": "This needs your confirmation before I run it. Will do: create_event on laptop_main | title=lunch with sam | start=2026-12-06T13:00:00+05:30 Tool: create_event On device: laptop_mai",
     "model_used": "rules"
    }
   },
