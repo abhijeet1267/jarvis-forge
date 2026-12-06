@@ -275,6 +275,15 @@ class MemoryStore:
                     continue
                 added = True
                 log.info("schema migrated", extra_fields={"table": "memories", "column": column})
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_memories_supersedes ON memories(supersedes_id)",
+            "CREATE INDEX IF NOT EXISTS idx_memories_expires ON memories(expires_at) WHERE expires_at IS NOT NULL AND expires_at != ''",
+        ):
+            try:
+                self.db.execute(idx_sql)
+            except Exception as exc:
+                log.info("memory index skipped", extra_fields={"error": str(exc)[:120]})
         try:
             MemoryStore._schema_ready[self.db] = True
         except TypeError:
@@ -595,13 +604,16 @@ class MemoryStore:
         return removed
 
     def prune_expired(self, *, now: Optional[datetime] = None) -> int:
-        """Delete expired, non-pinned active memories. Returns count removed."""
+        """Delete expired, non-pinned active memories in batched SQLite transactions."""
+        from .embeddings import forget_text_everywhere
+
         cutoff = now or utcnow()
         rows = self.db.query(
             "SELECT id, content, expires_at, pinned FROM memories "
             "WHERE expires_at IS NOT NULL AND expires_at != '' AND " + _ACTIVE_SQL
         )
-        removed = 0
+        expired_ids: List[str] = []
+        expired_contents: List[str] = []
         for row in rows:
             if bool(_column(row, "pinned", 0) or 0):
                 continue
@@ -611,8 +623,26 @@ class MemoryStore:
             if exp.tzinfo is None and cutoff.tzinfo is not None:
                 exp = exp.replace(tzinfo=cutoff.tzinfo)
             if exp <= cutoff:
-                if self.forget(row["id"]):
-                    removed += 1
+                expired_ids.append(row["id"])
+                content = row["content"]
+                if content:
+                    expired_contents.append(content)
+        if not expired_ids:
+            return 0
+
+        removed = 0
+        chunk_size = 500
+        with self.db.cursor() as cur:
+            for start in range(0, len(expired_ids), chunk_size):
+                chunk = expired_ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                cur.execute(
+                    f"DELETE FROM memories WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                )
+                removed += int(cur.rowcount or 0)
+        for content in expired_contents:
+            forget_text_everywhere(content)
         return removed
 
     def quoting(
@@ -841,7 +871,11 @@ class MemoryStore:
             return []
 
         now = utcnow()
-        documents: List[tuple[Any, Counter]] = []
+        q_set = frozenset(query_terms)
+        total_docs = 0
+        total_len = 0
+        doc_freq: Dict[str, int] = {t: 0 for t in q_set}
+        candidates: List[tuple[Any, int, Dict[str, int]]] = []
         for row in rows:
             if not include_inactive and not bool(_column(row, "pinned", 0) or 0):
                 raw_exp = _column(row, "expires_at", None)
@@ -852,37 +886,42 @@ class MemoryStore:
                             exp = exp.replace(tzinfo=now.tzinfo)
                         if exp <= now:
                             continue
-            counts = Counter(_tokens(row["content"]))
-            if counts:
-                documents.append((row, counts))
-        if not documents:
+            toks = _tokens(row["content"])
+            if not toks:
+                continue
+            doc_len = len(toks)
+            total_docs += 1
+            total_len += doc_len
+            match_counts: Optional[Dict[str, int]] = None
+            for tok in toks:
+                if tok in q_set:
+                    if match_counts is None:
+                        match_counts = {tok: 1}
+                    else:
+                        match_counts[tok] = match_counts.get(tok, 0) + 1
+            if match_counts is not None:
+                for term in match_counts:
+                    doc_freq[term] += 1
+                candidates.append((row, doc_len, match_counts))
+        if not candidates:
             return []
-
-        total_docs = len(documents)
-        doc_freq = Counter()
-        total_len = 0
-        for _row, counts in documents:
-            doc_freq.update(counts.keys())
-            total_len += sum(counts.values())
 
         avg_length = total_len / total_docs
         k1, b = 1.5, 0.75
+        idf_by_term = {
+            term: math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
+            for term, df in doc_freq.items()
+            if df > 0
+        }
 
         scored: List[tuple[float, Any]] = []
-        for row, counts in documents:
-            # Fast reject before scoring if no query term matches
-            if not any(term in counts for term in query_terms):
-                continue
-            length = sum(counts.values()) or 1
+        for row, doc_len, match_counts in candidates:
+            length = doc_len or 1
             score = 0.0
-            for term, q_count in query_terms.items():
-                tf = counts.get(term, 0)
-                if not tf:
-                    continue
-                # Inverse document frequency with a smoothing floor.
-                idf = math.log(1 + (total_docs - doc_freq[term] + 0.5) / (doc_freq[term] + 0.5))
+            for term, tf in match_counts.items():
+                q_count = query_terms[term]
                 denominator = tf + k1 * (1 - b + b * length / avg_length)
-                score += idf * (tf * (k1 + 1) / denominator) * q_count
+                score += idf_by_term[term] * (tf * (k1 + 1) / denominator) * q_count
 
             if score <= 0:
                 continue

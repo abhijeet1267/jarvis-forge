@@ -258,7 +258,21 @@ class MacOSSpeechSTT(STTBackend):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, err = await proc.communicate()
+        timeout_s = getattr(self, "TRANSCRIBE_TIMEOUT_SECONDS", 60.0)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            proc.kill()
+            try:
+                await proc.communicate()
+            except Exception:
+                pass
+            elapsed = int((time.perf_counter() - started) * 1000)
+            return STTResult(
+                False, self.name,
+                error=f"macOS speech helper timed out after {timeout_s:.0f}s",
+                duration_ms=elapsed,
+            )
         elapsed = int((time.perf_counter() - started) * 1000)
         stdout = out.decode(errors="replace").strip()
 
@@ -355,7 +369,21 @@ class WhisperCppSTT(STTBackend):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, err = await proc.communicate()
+        timeout_s = getattr(self, "TRANSCRIBE_TIMEOUT_SECONDS", 60.0)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            proc.kill()
+            try:
+                await proc.communicate()
+            except Exception:
+                pass
+            elapsed = int((time.perf_counter() - started) * 1000)
+            return STTResult(
+                False, self.name,
+                error=f"whisper.cpp timed out after {timeout_s:.0f}s",
+                duration_ms=elapsed,
+            )
         elapsed = int((time.perf_counter() - started) * 1000)
 
         if proc.returncode != 0:

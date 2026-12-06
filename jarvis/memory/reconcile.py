@@ -143,6 +143,8 @@ class MemoryReconciler:
         record: MemoryRecord,
         *,
         repo_path: str = "",
+        file_cache: Optional[Dict[str, bool]] = None,
+        get_live_branch: Optional[Callable[[], Optional[str]]] = None,
     ) -> Optional[ContradictionFinding]:
         text = record.content or ""
         if not text:
@@ -157,7 +159,12 @@ class MemoryReconciler:
                 raw_path = match.group(1).rstrip(".,;:")
                 if not raw_path:
                     continue
-                exists = bool(self._probe_file(raw_path))
+                if file_cache is not None and raw_path in file_cache:
+                    exists = file_cache[raw_path]
+                else:
+                    exists = bool(self._probe_file(raw_path))
+                    if file_cache is not None:
+                        file_cache[raw_path] = exists
                 if not exists:
                     return ContradictionFinding(
                         memory_id=record.id,
@@ -176,7 +183,11 @@ class MemoryReconciler:
             branch_match = _GIT_BRANCH_RE.search(text)
             if branch_match:
                 claimed_branch = branch_match.group(1).strip().rstrip(".,;:")
-                live_branch = self._probe_git_branch(repo_path)
+                live_branch = (
+                    get_live_branch()
+                    if get_live_branch is not None
+                    else self._probe_git_branch(repo_path)
+                )
                 if live_branch and claimed_branch and live_branch != claimed_branch:
                     return ContradictionFinding(
                         memory_id=record.id,
@@ -209,11 +220,29 @@ class MemoryReconciler:
         records = self.store.all(limit=max(1, min(int(limit), 1000)))
         allowed_scopes = set(scopes) if scopes else None
 
+        # Memoize OS probes within a single pass so repeated paths or branch
+        # claims do not spawn redundant git subprocesses or duplicate stat calls.
+        file_cache: Dict[str, bool] = {}
+        branch_probed = False
+        cached_branch: Optional[str] = None
+
+        def _get_live_branch() -> Optional[str]:
+            nonlocal branch_probed, cached_branch
+            if not branch_probed:
+                cached_branch = self._probe_git_branch(repo_path)
+                branch_probed = True
+            return cached_branch
+
         for record in records:
             if allowed_scopes is not None and record.scope not in allowed_scopes:
                 continue
             report.checked += 1
-            finding = self._inspect_record(record, repo_path=repo_path)
+            finding = self._inspect_record(
+                record,
+                repo_path=repo_path,
+                file_cache=file_cache,
+                get_live_branch=_get_live_branch,
+            )
             if finding is None:
                 continue
             if apply:

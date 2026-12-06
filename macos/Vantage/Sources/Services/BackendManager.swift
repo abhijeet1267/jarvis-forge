@@ -118,7 +118,9 @@ final class BackendManager: ObservableObject {
     /// and state machine at a local server it controls — no user-facing
     /// port-configuration surface is added.
     var healthFetcher: @Sendable () async throws -> APIModels.HealthResponse = {
-        let url = URL(string: "\(BackendManager.backendBaseURL)/health")!
+        guard let url = URL(string: "\(BackendManager.backendBaseURL)/health") else {
+            throw HealthFetchError.unreachable
+        }
         var req = URLRequest(url: url)
         req.timeoutInterval = 4
         if let tok = APIClient.shared.refreshToken(), !tok.isEmpty {

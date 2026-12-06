@@ -376,55 +376,47 @@ class HomeAssistantTransport:
             "Authorization": f"Bearer {self.token}",
             "Content-Type": "application/json",
         }
-        try:
-            if self._client is not None:
-                resp = self._client.post(
-                    f"{self.base_url}/api/services/{domain}/{service}",
-                    json=body,
-                    headers=headers,
-                )
-            else:
-                import httpx
+        service_url = f"{self.base_url}/api/services/{domain}/{service}"
+        state_url = f"{self.base_url}/api/states/{entity_id}"
 
-                with httpx.Client(timeout=self.timeout) as client:
-                    resp = client.post(
-                        f"{self.base_url}/api/services/{domain}/{service}",
-                        json=body,
-                        headers=headers,
+        def _execute(http_client: Any) -> TransportResult:
+            try:
+                resp = http_client.post(service_url, json=body, headers=headers)
+                if resp.status_code not in (200, 201):
+                    return TransportResult(
+                        False, False, f"Home Assistant returned HTTP {resp.status_code}"
                     )
-            if resp.status_code not in (200, 201):
-                return TransportResult(
-                    False, False, f"Home Assistant returned HTTP {resp.status_code}"
-                )
-        except Exception as exc:
-            return TransportResult(False, False, f"Home Assistant request failed: {exc}")
+            except Exception as exc:
+                return TransportResult(False, False, f"Home Assistant request failed: {exc}")
 
-        verified = False
-        try:
-            if self._client is not None:
-                state_resp = self._client.get(
-                    f"{self.base_url}/api/states/{entity_id}", headers=headers
-                )
-            else:
-                import httpx
-
-                with httpx.Client(timeout=self.timeout) as client:
-                    state_resp = client.get(
-                        f"{self.base_url}/api/states/{entity_id}", headers=headers
-                    )
-            if state_resp.status_code == 200:
-                observed = str((state_resp.json() or {}).get("state") or "").lower()
-                expected = ("unlocked" if service == "unlock" else "locked") if domain == "lock" else (state or "on")
-                verified = observed == expected
-        except Exception:
             verified = False
+            try:
+                state_resp = http_client.get(state_url, headers=headers)
+                if state_resp.status_code == 200:
+                    observed = str((state_resp.json() or {}).get("state") or "").lower()
+                    expected = (
+                        ("unlocked" if service == "unlock" else "locked")
+                        if domain == "lock"
+                        else (state or "on")
+                    )
+                    verified = observed == expected
+            except Exception:
+                verified = False
 
-        return TransportResult(
-            True,
-            verified,
-            f"Home Assistant {domain}.{service} on {entity_id}"
-            + (" (state verified)" if verified else " (delivered, state unverified)"),
-        )
+            return TransportResult(
+                True,
+                verified,
+                f"Home Assistant {domain}.{service} on {entity_id}"
+                + (" (state verified)" if verified else " (delivered, state unverified)"),
+            )
+
+        if self._client is not None:
+            return _execute(self._client)
+
+        import httpx
+
+        with httpx.Client(timeout=self.timeout) as client:
+            return _execute(client)
 
 
 # ---------------------------------------------------------------------------

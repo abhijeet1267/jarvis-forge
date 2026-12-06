@@ -159,9 +159,24 @@ class CredentialStore:
     def _service_name(self, connection_id: str) -> str:
         return f"{self._prefix}:{connection_id}"
 
+    #: Maximum time to wait for macOS `security` CLI before treating the
+    #: keychain as unavailable (e.g. locked or waiting on an interactive dialog).
+    KEYCHAIN_TIMEOUT_SECONDS: float = 15.0
+
     def _run(self, argv: List[str], *, secret: str = "") -> subprocess.CompletedProcess:
         exe = self._require_available()
-        proc = subprocess.run([exe, *argv], capture_output=True, text=True)
+        try:
+            proc = subprocess.run(
+                [exe, *argv],
+                capture_output=True,
+                text=True,
+                timeout=self.KEYCHAIN_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CredentialUnavailable(
+                f"security {argv[0]} timed out after {self.KEYCHAIN_TIMEOUT_SECONDS:.0f}s "
+                "(keychain may be locked or awaiting authorization)"
+            ) from exc
         if proc.returncode != 0:
             # Scrub a secret out of the stderr before it can escape into a log
             # or an exception string.
