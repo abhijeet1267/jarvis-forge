@@ -148,11 +148,11 @@ struct DocumentExtractor {
             throw DocumentError.unreadable(source.displayName)
         }
         var attributed: NSAttributedString?
-        if let parsed = try? NSAttributedString(
+        if let parsed = NSAttributedString(
             rtf: data, documentAttributes: nil) {
             attributed = parsed
         } else if let wrapper = try? FileWrapper(url: source.url, options: .immediate),
-                  let parsed = try? NSAttributedString(
+                  let parsed = NSAttributedString(
                     rtfdFileWrapper: wrapper, documentAttributes: nil) {
             attributed = parsed
         }

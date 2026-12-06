@@ -59,7 +59,7 @@ final class MacControlCoordinator: ObservableObject {
         // The permission closure reads the OS on each call rather than caching,
         // so a switch flipped in System Settings is honoured on the next action
         // without relaunching Vantage.
-        var status = MacPermissionInspector.current()
+        let status = MacPermissionInspector.current()
         self.permissions = status
         self.router = MacActionRouter(permissions: { MacPermissionInspector.current() })
         _ = status

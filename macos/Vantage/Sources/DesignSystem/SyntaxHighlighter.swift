@@ -163,7 +163,7 @@ enum SyntaxHighlighter {
             }
 
             // Line comment
-            if let line = lineComments.first(where: { matches(ns, i, $0) }) {
+            if lineComments.contains(where: { matches(ns, i, $0) }) {
                 let end = find(ns, from: i, "\n")
                 let range = NSRange(location: i, length: end - i)
                 plain.addAttribute(.foregroundColor, value: NSColor(CodeTheme.comment), range: range)
@@ -232,7 +232,6 @@ enum SyntaxHighlighter {
     }
 
     private static func find(_ s: NSString, from: Int, _ needle: String) -> Int {
-        let n = needle as NSString
         guard from <= s.length else { return s.length }
         let found = s.range(of: needle,
                             options: [],

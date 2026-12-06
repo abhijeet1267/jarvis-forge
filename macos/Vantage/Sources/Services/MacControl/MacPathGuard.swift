@@ -113,7 +113,7 @@ enum MacPathGuard {
             // The item is a link that moves somewhere else. Judge the target,
             // and if the target is itself protected, that is a symlink escape
             // worth naming distinctly.
-            if let inner = refusal(forPath: resolved, home: homeURL) {
+            if refusal(forPath: resolved, home: homeURL) != nil {
                 return .symlinkEscape(url.path)
             }
             return nil

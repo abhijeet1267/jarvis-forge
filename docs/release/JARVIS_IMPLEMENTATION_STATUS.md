@@ -17,10 +17,10 @@
 | Stage 4 | `861a301` | `MissionBudget` (`max_steps`, `max_waves`, `max_wall_seconds`), parallel pause/resume checkpoints, independent `MissionVerifierAgent`, `/pause`, `/checkpoint`, `/verify-report` |
 | Stage 6 | `HEAD` | Android companion voice/approval parity over `:8766`, `HomeAssistantTransport` + `PHYSICAL` home-security gate, `Ros2BridgeTransport` behind `PHYSICAL` gates |
 
-## Honest Verification Boundary
-- **Verified in sandbox**: All Python unit/integration suites for Stages 1–6, Local LM Studio Manager, memory, policy, missions, home, and robotics, plus `benchmarks/intent_eval.py`.
-- **Requires host Terminal (blocked by sandbox `sandbox-exec` / `HTTPServer.bind`)**:
-  - `swift build --package-path macos/Vantage -c release`
-  - `tests/test_companion_gateway.py` (spawns a live loopback `ThreadingHTTPServer`)
-  - Live LM Studio inference & W1–W5 audio loop acceptance
+## Verified Test & Build Evidence
+- **Sandbox Python verification sweep**: `339 passed, 1 skipped in 1.72s` across Stages 1–6, Local LM Studio Manager, home, robotics, policy, memory, and all mission suites; `benchmarks/intent_eval.py` (`n=101`): `92.1%` outcome, `88.1%` routing hit, `0` hallucinated tools, `0.0%` false guard actions.
+- **Host macOS verification (`2787fc7`)**:
+  - `swift build --package-path macos/Vantage -c release` -> **`Build complete! (58.26s)`**
+  - `.venv/bin/python -m pytest -q tests/test_companion_gateway.py` -> **`52 passed, 1 skipped in 22.10s`**
+- **Optional owner release promotion**: `./installers/macos/build_dmg.sh --native` builds `dist/Vantage-0.2.0.dmg` (owner SHA-256 approval required before updating `/Applications/Vantage.app`).
 - **Protected invariants upheld**: Zero pushes to `origin`; `/Applications/Vantage.app` untouched; all pre-existing untracked files preserved.

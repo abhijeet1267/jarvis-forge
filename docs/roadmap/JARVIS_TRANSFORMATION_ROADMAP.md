@@ -37,7 +37,7 @@
 - [x] Authorized Home Assistant / Matter REST bridge (`HomeAssistantTransport` with post-actuation state verification) + `PHYSICAL` confirmation escalation for security-sensitive home actuators (`door`, `lock`, `alarm`, `camera`, `emergency`).
 - [x] Authorized ROS 2 rosbridge JSON transport (`Ros2BridgeTransport` shaping `Twist`, `JointTrajectory`, and `String` envelopes) behind `RiskLevel.PHYSICAL` gates.
 
-## Remaining Host-Only Verification (Cannot Run Inside Sandbox)
-- [ ] Run host `swift build --package-path macos/Vantage -c release` to compile-verify all Stage 2–5 SwiftUI changes on macOS 26.3.
-- [ ] Run host `pytest tests/test_companion_gateway.py` (binds live loopback socket).
-- [ ] Optional: live host LM Studio server + W1–W5 Voice Operator acceptance and DMG packaging (requires explicit owner SHA-256 approval before touching `/Applications/Vantage.app`).
+## Host Verification Status
+- [x] Host `swift build --package-path macos/Vantage -c release` verified (`Build complete! 58.26s` at `2787fc7`, zero warnings in JARVIS files; 6 pre-existing Swift compiler warnings cleaned up).
+- [x] Host `pytest -q tests/test_companion_gateway.py` verified (`52 passed, 1 skipped in 22.10s`).
+- [ ] Optional owner release promotion: run `./installers/macos/build_dmg.sh --native` to produce `dist/Vantage-0.2.0.dmg` + SHA-256 digest before any explicit owner approval to update `/Applications/Vantage.app`.

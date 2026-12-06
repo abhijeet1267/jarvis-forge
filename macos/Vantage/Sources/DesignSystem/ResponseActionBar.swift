@@ -221,7 +221,7 @@ enum MarkdownPlainText {
                 for b in inner {
                     if case .paragraph(let t) = b { parts.append(String(t.characters)) }
                 }
-            case .codeBlock(_, let code, _):
+            case .codeBlock(_, _, _):
                 // Reading source aloud is rarely wanted; say what it is instead.
                 parts.append("Code block omitted.")
             case .table(let data):

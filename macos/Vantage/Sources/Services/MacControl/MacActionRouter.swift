@@ -44,7 +44,7 @@ struct MacActionRouter {
     func prepare(kindID: String, arguments: MacActionArguments, origin: Origin,
                  confirmed: Bool = false) throws -> MacActionRequest {
         guard let kind = MacActionKind(rawValue: kindID),
-              let policy = MacActionPolicy.forKind(kind) else {
+              MacActionPolicy.forKind(kind) != nil else {
             throw MacControlRefusal.unknownAction(kindID)
         }
         return try prepare(kind: kind, arguments: arguments, origin: origin, confirmed: confirmed)
