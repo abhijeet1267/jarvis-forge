@@ -83,13 +83,45 @@ class ActionStatus(str, Enum):
 
 
 class MemoryScope(str, Enum):
-    """Memory lifetime policies from section 30."""
+    """Memory lifetime policies (9 typed scopes, Stage 5 JARVIS upgrade)."""
 
     TEMPORARY = "temporary"
     SESSION = "session"
     PROJECT = "project"
     LONG_TERM = "long_term"
     PRIVATE = "private"
+    EPISODIC = "episodic"
+    PROCEDURAL = "procedural"
+    MISSION = "mission"
+    TELEMETRY = "telemetry"
+
+
+#: Default TTL (in seconds) per memory scope when ``apply_default_ttl=True``.
+#: ``None`` means durable (no automatic expiry).
+DEFAULT_SCOPE_TTL_SECONDS: Dict[MemoryScope, Optional[int]] = {
+    MemoryScope.TEMPORARY: 3600,             # 1 hour
+    MemoryScope.SESSION: 24 * 3600,          # 24 hours
+    MemoryScope.TELEMETRY: 6 * 3600,         # 6 hours
+    MemoryScope.EPISODIC: 30 * 24 * 3600,    # 30 days
+    MemoryScope.MISSION: 90 * 24 * 3600,     # 90 days
+    MemoryScope.PROJECT: None,
+    MemoryScope.LONG_TERM: None,
+    MemoryScope.PROCEDURAL: None,
+    MemoryScope.PRIVATE: None,
+}
+
+
+def default_expiry_for_scope(
+    scope: MemoryScope,
+    now: Optional[datetime] = None,
+) -> Optional[datetime]:
+    """Return the default expiry timestamp for ``scope``, or None if durable."""
+    from datetime import timedelta
+
+    ttl = DEFAULT_SCOPE_TTL_SECONDS.get(scope)
+    if ttl is None:
+        return None
+    return (now or utcnow()) + timedelta(seconds=ttl)
 
 
 class MemoryType(str, Enum):

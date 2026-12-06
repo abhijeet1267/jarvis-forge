@@ -212,7 +212,7 @@ class PermissionEngine:
     # -- evaluation ----------------------------------------------------------
     def evaluate(self, action: PlannedAction, session_id: str = "", request_id: str = "",
                 requested_surface: str = "", mission_id: str = "",
-                mission_step: str = "") -> PolicyResult:
+                mission_step: str = "", origin: str = "user") -> PolicyResult:
         """Evaluate a single planned action.
 
         ``requested_surface`` is which surface raised the request. It is recorded
@@ -230,6 +230,13 @@ class PermissionEngine:
         for the same reason and is not optional in spirit: a mission can contain
         two steps that run the same tool, and an approval that identifies only
         the tool settles whichever step happens to come first.
+
+        ``origin`` distinguishes user-initiated commands (``"user"``) from
+        background proactive triggers (``"proactive"``). Under
+        ``origin="proactive"``, read-only checks may run, but side effects never
+        auto-execute: ``LOW``/``EXTERNAL`` actions always require explicit user
+        confirmation (ignoring standing grants), and ``DESTRUCTIVE``/``PHYSICAL``
+        actions are blocked outright.
         """
         spec = self.tools.get(action.tool)
         if spec is None:
@@ -287,13 +294,27 @@ class PermissionEngine:
         except Exception as exc:  # pragma: no cover - defensive
             log.info("autonomy dial unavailable", extra_fields={"error": str(exc)})
 
+        # 4c. Stage 5 proactive policy boundary: background proactive triggers
+        #     may observe (READ), may never silently execute side effects, and
+        #     may never even propose DESTRUCTIVE or PHYSICAL actions.
+        is_proactive = (origin or "user").strip().lower() == "proactive"
+        if is_proactive and (spec.risk >= RiskLevel.LOW or not spec.reversible):
+            if spec.risk >= RiskLevel.DESTRUCTIVE:
+                return PolicyResult(
+                    PolicyDecision.BLOCK,
+                    f"proactive trigger cannot invoke {spec.risk_label()} tool {action.tool!r}",
+                )
+            if decision is not PolicyDecision.BLOCK:
+                decision = PolicyDecision.CONFIRM
+                reason = f"proactive side effect requires explicit user confirmation ({action.tool})"
+
         # 5. An explicit standing grant downgrades CONFIRM to EXECUTE for
         #    reversible actions the user has already approved once -- but never
-        #    for actions that establish or change trust, and never when the
-        #    target device has not been paired. Approving a standing grant is
-        #    consent to repeat an action, not consent to trust a new device.
+        #    for actions that establish or change trust, never when the target
+        #    device has not been paired, and never for proactive triggers.
         if (
-            decision is PolicyDecision.CONFIRM
+            not is_proactive
+            and decision is PolicyDecision.CONFIRM
             and spec.reversible
             and self.is_granted(action.tool, action.device)
             and not self._trust_sensitive(action)
@@ -303,7 +324,8 @@ class PermissionEngine:
         if decision is PolicyDecision.CONFIRM:
             confirmation_id = self._create_confirmation(
                 spec, action, session_id=session_id, request_id=request_id,
-                requested_surface=requested_surface, mission_id=mission_id,
+                requested_surface=requested_surface or ("proactive" if is_proactive else ""),
+                mission_id=mission_id,
                 mission_step=mission_step,
             )
             return PolicyResult(

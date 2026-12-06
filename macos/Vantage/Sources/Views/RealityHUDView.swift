@@ -16,6 +16,7 @@ struct RealityHUDView: View {
     @State private var loading = false
     @State private var working = false
     @State private var errorMessage: String?
+    @StateObject private var thermal = ThermalHUDMonitor()
 
     private let api = APIClient.shared
 
@@ -30,6 +31,8 @@ struct RealityHUDView: View {
                         .buttonStyle(VSecondaryButtonStyle())
                         .disabled(loading)
                 }
+
+                thermalArcCard(hud)
 
                 if let errorMessage {
                     Text(errorMessage).font(V.Font.caption).foregroundColor(V.danger)
@@ -55,6 +58,113 @@ struct RealityHUDView: View {
         }
         .background(Color.clear)
         .task { await load() }
+    }
+
+    // MARK: - Thermal-Gated Telemetry Arc
+
+    @ViewBuilder
+    private func thermalArcCard(_ hud: APIModels.RealityHUD?) -> some View {
+        let tier = thermal.renderTier
+        let held = hud?.takeover.held ?? false
+        let running = hud?.workers.running ?? 0
+        HStack(spacing: V.Space.m) {
+            ZStack {
+                if let interval = tier.frameInterval {
+                    TimelineView(.periodic(from: .now, by: interval)) { timeline in
+                        telemetryArcCanvas(
+                            phase: timeline.date.timeIntervalSinceReferenceDate,
+                            tier: tier,
+                            held: held,
+                            running: running
+                        )
+                    }
+                } else {
+                    telemetryArcCanvas(phase: 0, tier: tier, held: held, running: running)
+                }
+            }
+            .frame(width: 58, height: 58)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: V.Space.s) {
+                    Text("THERMAL-GATED HUD")
+                        .font(V.Font.caption)
+                        .foregroundColor(V.textTertiary)
+                    Text(thermal.stateLabel.uppercased())
+                        .font(V.Font.caption)
+                        .foregroundColor(thermal.accentColor)
+                }
+                Text(tier.rawValue)
+                    .font(V.Font.label)
+                    .foregroundColor(V.text)
+                Text(
+                    held
+                    ? "Takeover active — arc locked in hold posture."
+                    : (running > 0
+                       ? "\(running) active worker(s) · cadence gated by live ProcessInfo.thermalState."
+                       : "Idle standby · cadence gated by live ProcessInfo.thermalState.")
+                )
+                .font(V.Font.caption)
+                .foregroundColor(V.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding(V.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V.surface)
+        .clipShape(RoundedRectangle(cornerRadius: V.Radius.card))
+    }
+
+    private func telemetryArcCanvas(
+        phase: TimeInterval,
+        tier: ThermalHUDMonitor.RenderTier,
+        held: Bool,
+        running: Int
+    ) -> some View {
+        let ringColor: Color = held ? V.warning : thermal.accentColor
+        return Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = min(size.width, size.height) / 2 - 4
+
+            // Base static track
+            let track = Path(ellipseIn: CGRect(
+                x: center.x - radius, y: center.y - radius,
+                width: radius * 2, height: radius * 2
+            ))
+            context.stroke(track, with: .color(V.textTertiary.opacity(0.22)), lineWidth: 2)
+
+            // Outer orbital ring (hidden under serious/critical thermal states)
+            if tier.showOuterRings {
+                let innerR = radius * 0.72
+                let innerTrack = Path(ellipseIn: CGRect(
+                    x: center.x - innerR, y: center.y - innerR,
+                    width: innerR * 2, height: innerR * 2
+                ))
+                context.stroke(innerTrack, with: .color(ringColor.opacity(0.28)), lineWidth: 1.5)
+            }
+
+            // Live sweep arc (static when paused/critical)
+            let speed: Double = held ? 0.0 : (running > 0 ? 1.8 : 0.65)
+            let startDeg = tier.showPulseSweep ? (phase * speed * 90.0).truncatingRemainder(dividingBy: 360.0) : -90.0
+            let sweepDeg: Double = held ? 360.0 : (running > 0 ? 140.0 : 85.0)
+            var arc = Path()
+            arc.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(startDeg),
+                endAngle: .degrees(startDeg + sweepDeg),
+                clockwise: false
+            )
+            context.stroke(arc, with: .color(ringColor), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+
+            // Core dot
+            let coreR: CGFloat = 4
+            let core = Path(ellipseIn: CGRect(
+                x: center.x - coreR, y: center.y - coreR,
+                width: coreR * 2, height: coreR * 2
+            ))
+            context.fill(core, with: .color(ringColor))
+        }
     }
 
     // MARK: - Takeover

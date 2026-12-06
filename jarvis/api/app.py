@@ -2888,6 +2888,38 @@ async def memory_consolidate(body: dict = Body(None),
     return {"ok": True, "report": report}
 
 
+@app.post("/memory/reconcile")
+async def memory_reconcile(body: dict = Body(None),
+                           _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Reconcile active memories against live OS telemetry (Stage 5).
+
+    Detects file-existence and git-branch contradictions against live machine
+    state, prunes expired non-pinned memories, and supersedes stale records
+    with ``SOURCE_OBSERVED_TOOL_RESULT`` provenance. Pass ``apply=false`` for a
+    read-only dry run.
+    """
+    from ..memory.reconcile import reconcile_memories
+
+    payload = body if isinstance(body, dict) else {}
+    limit = 200
+    if isinstance(payload.get("limit"), int):
+        limit = max(1, min(int(payload["limit"]), 1000))
+    repo_path = str(payload.get("repo_path") or "").strip()
+    apply = bool(payload.get("apply", True))
+    prune_expired = bool(payload.get("prune_expired", True))
+    try:
+        report = await asyncio.to_thread(
+            reconcile_memories,
+            limit=limit,
+            repo_path=repo_path,
+            apply=apply,
+            prune_expired=prune_expired,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"reconciliation failed: {exc}")
+    return {"ok": True, "report": report}
+
+
 @app.get("/memory/consolidation-state")
 async def memory_consolidation_state(_: None = Protected) -> Dict[str, Any]:
     """How far consolidation has read, and what summaries exist."""

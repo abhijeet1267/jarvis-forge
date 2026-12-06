@@ -23,7 +23,14 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from datetime import datetime
 
-from ..core.models import MemoryItem, MemoryScope, MemoryType, PrivacyLevel, utcnow
+from ..core.models import (
+    MemoryItem,
+    MemoryScope,
+    MemoryType,
+    PrivacyLevel,
+    default_expiry_for_scope,
+    utcnow,
+)
 from ..db.database import get_db
 from ..logging_setup import get_logger
 
@@ -309,6 +316,7 @@ class MemoryStore:
         last_recalled_at: Optional[datetime] = None,
         pinned: bool = False,
         retention_policy: str = "",
+        apply_default_ttl: bool = False,
     ) -> MemoryRecord:
         """Store a fact. ``private``/``secret`` items are never auto-shared.
 
@@ -328,6 +336,11 @@ class MemoryStore:
             else _default_source_type(source)
         )
         resolved_status = _norm_status(status)
+        resolved_expires_at = (
+            expires_at
+            if expires_at is not None
+            else (default_expiry_for_scope(scope) if apply_default_ttl else None)
+        )
         item = MemoryRecord(
             content=content,
             scope=scope,
@@ -338,7 +351,7 @@ class MemoryStore:
             tags=tags or [],
             memory_type=memory_type or MemoryType.GENERAL,
             importance=max(0.0, min(1.0, float(importance))),
-            expires_at=expires_at,
+            expires_at=resolved_expires_at,
             relationships=relationships or {},
             category=_norm_category(category),
             source_type=resolved_source_type,
@@ -581,6 +594,27 @@ class MemoryStore:
             forget_text_everywhere(item.content)
         return removed
 
+    def prune_expired(self, *, now: Optional[datetime] = None) -> int:
+        """Delete expired, non-pinned active memories. Returns count removed."""
+        cutoff = now or utcnow()
+        rows = self.db.query(
+            "SELECT id, content, expires_at, pinned FROM memories "
+            "WHERE expires_at IS NOT NULL AND expires_at != '' AND " + _ACTIVE_SQL
+        )
+        removed = 0
+        for row in rows:
+            if bool(_column(row, "pinned", 0) or 0):
+                continue
+            exp = _optional_dt(row["expires_at"])
+            if exp is None:
+                continue
+            if exp.tzinfo is None and cutoff.tzinfo is not None:
+                exp = exp.replace(tzinfo=cutoff.tzinfo)
+            if exp <= cutoff:
+                if self.forget(row["id"]):
+                    removed += 1
+        return removed
+
     def quoting(
         self,
         text: str,
@@ -806,9 +840,16 @@ class MemoryStore:
         if not rows:
             return []
 
+        now_search = utcnow()
         documents = []
         for row in rows:
             item = self._row_to_item(row)
+            if not include_inactive and not item.pinned and item.expires_at is not None:
+                exp = item.expires_at
+                if exp.tzinfo is None and now_search.tzinfo is not None:
+                    exp = exp.replace(tzinfo=now_search.tzinfo)
+                if exp <= now_search:
+                    continue
             counts = Counter(_tokens(item.content))
             if counts:
                 documents.append((item, counts))
