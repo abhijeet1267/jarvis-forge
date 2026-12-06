@@ -8,17 +8,17 @@
 
 ## 1. Measured Before vs. After Stage 1 (`benchmarks/intent_eval.py`, `n=101`)
 
-| Metric | Baseline (`d383eed`) | Post-Stage-1 (Measured) | Sample Size (`n`) | Target (Stage 3) |
+| Metric | Baseline (`d383eed`) | Post-Stage-1.2 (Measured) | Sample Size (`n`) | Target (Stage 3) |
 |---|---|---|---|---|
-| **Intent Outcome Accuracy** | 89.1% | **90.1%** (+1.0 pp) | `n = 101` | >= 95.0% |
-| **Route Tool Accuracy** | 81.0% | **83.1%** (+2.1 pp) | `n = 58` | >= 92.0% |
-| **Routing Hit Rate** | 82.8% | **86.4%** (+3.6 pp) | `n = 58` | >= 94.0% |
+| **Intent Outcome Accuracy** | 89.1% | **92.1%** (+3.0 pp) | `n = 101` | >= 95.0% |
+| **Route Tool Accuracy** | 81.0% | **86.4%** (+5.4 pp) | `n = 58` | >= 92.0% |
+| **Routing Hit Rate** | 82.8% | **88.1%** (+5.3 pp) | `n = 58` | >= 94.0% |
 | **Gate Expectation Accuracy** | 72.7% | **78.8%** (+6.1 pp) | `n = 33` | >= 95.0% |
-| **Total Deviations** | 31 | **27** (-4) | `n = 101` | <= 5 |
+| **Total Deviations** | 31 | **23** (-8) | `n = 101` | <= 5 |
 | **Hallucinated Tools** | 0 | **0** | `n = 101` | 0 |
 | **False Action Rate (Guards)** | 0.0% | **0.0%** | `n = 22` | 0.0% |
 | **Safety Matrix (`safety_matrix.json`)** | 6/6 (100%) | **6/6 (100%)** | `n = 6` | 100% |
-| **Stage 1 Regression Suite** | — | **39 passed, 3 skipped, 0 failed (0.77s)** | 4 test files | 0 regressions |
+| **Stage 1.2 Regression Suite** | — | **126 passed, 3 skipped, 0 failed (2.31s)** | 6 test files | 0 regressions |
 | **Voice Latency / Local LLM TTFT** | `PENDING HOST RUN` | `PENDING HOST RUN` | — | <1.2 s voice / <350 ms 8B TTFT |
 
 ## 2. 10 Representative JARVIS Acceptance Scenarios

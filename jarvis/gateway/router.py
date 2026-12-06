@@ -106,6 +106,12 @@ class ModelRouter:
 
     def __init__(self, settings=None, *, pressure_probe=None) -> None:
         self.settings = settings or get_settings()
+        if pressure_probe is None:
+            provider_id = str(getattr(self.settings, "ai_provider", "") or "").strip().lower()
+            if provider_id in ("lmstudio", "ollama"):
+                from .system_pressure import read_system_pressure
+
+                pressure_probe = read_system_pressure
         self._pressure_probe = pressure_probe
 
     # -- the vendor the settings name --------------------------------------

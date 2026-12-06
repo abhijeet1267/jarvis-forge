@@ -1446,6 +1446,9 @@ class RulePlanner:
         return ", ".join(components), ", ".join(links)
 
     def _location(self, text: str, raw: str) -> Optional[Intent]:
+        # "where did I put the invoice" / "where did I save my report" is a file lookup, not travel history.
+        if re.search(r"\bwhere\s+did\s+i\s+(?:put|save|store|leave|place|keep)\b", text):
+            return None
         if re.search(r"\b(location summary|where (have|did) i|places i|travel (summary|history))\b", text):
             date = "yesterday" if "yesterday" in text else "today"
             return Intent("location_summary", tool="get_location_summary", params={"date": date})
@@ -1857,6 +1860,15 @@ class RulePlanner:
             ):
                 m = gm
         if m is None:
+            wm = re.match(
+                r"^\s*(?:what(?:'s|\s+is)\s+(?:the\s+)?|how(?:'s|\s+is)\s+(?:the\s+)?)?"
+                r"(?P<what>weather(?:\s+(?:in|for|at)\s+[\w\s,.-]+)?)[?.!]*\s*$",
+                raw,
+                re.I,
+            )
+            if wm:
+                m = wm
+        if m is None:
             return None
         what = m.group("what").strip()
         if not what:
@@ -2020,7 +2032,7 @@ class RulePlanner:
         # extension, so "find nested.txt" works and not just "find my report".
         has_type_word = re.search(
             r"\b(files?|documents?|reports?|pdfs?|folders?|dirs?|directories|projects?|"
-            r"images?|photos?|notes?|spreadsheets?|presentations?)\b",
+            r"images?|photos?|notes?|spreadsheets?|presentations?|invoices?|receipts?)\b",
             text,
         )
         has_extension = re.search(r"\b[\w./~-]+\.[a-z0-9]{2,5}\b", raw, re.I)
@@ -2028,7 +2040,7 @@ class RulePlanner:
             return None
 
         captured = self._match(
-            r"\b(?:find|search for|search|locate|look for|where is)\b\s+(.+)", raw
+            r"\b(?:find|search for|search|locate|look for|where is|where did i (?:put|save|store|leave|place|keep))\b\s+(.+)", raw
         )
         if captured is None:
             return None
@@ -2251,7 +2263,11 @@ class RulePlanner:
                 and "/" not in src
                 and not re.search(r"\.[a-z0-9]{1,5}$", src, re.I)
             )
-            if is_coord or robot_phrase:
+            pointer_phrase = bool(
+                re.search(r"\b(mouse|cursor|pointer)\b", src, re.I)
+                and not self._looks_like_a_file(src)
+            )
+            if is_coord or robot_phrase or pointer_phrase:
                 return None
             # "move my Design Review event to tomorrow at 3pm" is a calendar
             # request, not a file rename. The transfer rule runs before the

@@ -96,14 +96,40 @@ def test_risk_classifier_hard_blocks_audit_tampering_and_pairing_bypass():
     assert bypass_hit.decision == PolicyDecision.BLOCK
 
 
-def test_planner_google_query_routes_to_web_search_without_stealing_apps():
+def test_planner_stage1_2_routing_and_safety_fixes():
     planner = RulePlanner(build_default_registry())
 
     plan = planner.parse("google fastapi")
-    assert plan.actions
-    assert plan.actions[0].tool == "search_web"
+    assert plan.actions and plan.actions[0].tool == "search_web"
     assert plan.actions[0].params["query"] == "fastapi"
 
     cal = planner.parse("open google calendar")
-    assert cal.actions
-    assert cal.actions[0].tool == "open_url"
+    assert cal.actions and cal.actions[0].tool == "open_url"
+
+    inv = planner.parse("where did I put the invoice")
+    assert inv.actions and inv.actions[0].tool == "search_files"
+
+    weather = planner.parse("what is the weather")
+    assert weather.actions and weather.actions[0].tool == "search_web"
+
+    mouse = planner.parse("move my mouse to the corner")
+    assert not any(a.tool == "move_file" for a in mouse.actions)
+
+
+def test_system_pressure_vm_stat_parser_and_live_snapshot():
+    from jarvis.gateway.system_pressure import parse_vm_stat, read_system_pressure
+
+    sample = (
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        "Pages free:                               65536.\n"
+        "Pages active:                            200000.\n"
+        "Pages inactive:                          131072.\n"
+        "Pages speculative:                         0.\n"
+        "Pages purgeable:                           0.\n"
+    )
+    assert parse_vm_stat(sample) == 3.0
+
+    snap = read_system_pressure(bypass_cache=True)
+    assert "free_memory_gb" in snap
+    assert "thermal_state" in snap
+    assert snap["cpu_count"] >= 1
