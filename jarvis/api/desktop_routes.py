@@ -309,4 +309,91 @@ def build_router(require_auth) -> APIRouter:
         return executor.verify_change(application, keyword, key=key, value=value,
                                       role=role)
 
+    def _build_obs_from_body(body: Dict[str, Any]):
+        from ..desktop.grounded_workflow import build_observation
+
+        app_name = str(body.get("application") or "").strip()
+        ax_tree = body.get("ax_tree")
+        if ax_tree is None and bool(body.get("live_inspect")):
+            raw = executor.inspect(app_name, depth=int(body.get("depth") or 6))
+            ax_tree = raw.get("elements") or raw.get("tree") or []
+        return build_observation(
+            application=app_name,
+            window_id=body.get("window_id"),
+            url=str(body.get("url") or ""),
+            title=str(body.get("title") or ""),
+            ax_tree=ax_tree if isinstance(ax_tree, list) else None,
+            dom_elements=body.get("dom_elements") if isinstance(body.get("dom_elements"), list) else None,
+            ocr_boxes=body.get("ocr_boxes") if isinstance(body.get("ocr_boxes"), list) else None,
+        )
+
+    @router.post("/grounded/observe")
+    async def grounded_observe(body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Build a unified screen + browser observation with a deterministic state_hash."""
+        obs = _build_obs_from_body(body or {})
+        return obs.as_dict()
+
+    @router.post("/grounded/resolve")
+    async def grounded_resolve(body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Ground a natural-language UI target without acting (returns candidates on ambiguity)."""
+        from ..desktop.grounded_workflow import ground_target
+
+        payload = body or {}
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            raise HTTPException(status_code=422, detail="query is required to ground a UI target")
+        obs = _build_obs_from_body(payload)
+        match = ground_target(obs, query, role=str(payload.get("role") or ""))
+        return {**match.as_dict(), "state_hash": obs.state_hash}
+
+    @router.post("/grounded/workflow")
+    async def grounded_workflow(body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Run a grounded Observe -> Ground -> Gate -> Act -> Verify workflow.
+
+        Defaults to ``dry_run=True`` so callers preview exact grounded targets
+        before any input event is posted; live execution enforces ControlTower
+        admission and window-bound clicks.
+        """
+        from ..desktop.grounded_workflow import GroundedWorkflowRunner, WorkflowStep
+
+        payload = body or {}
+        raw_steps = payload.get("steps")
+        if not isinstance(raw_steps, list) or not raw_steps:
+            raise HTTPException(status_code=422, detail="steps must be a non-empty list")
+        dry_run = bool(payload.get("dry_run", True))
+
+        steps = [
+            WorkflowStep(
+                action=str(s.get("action") or "").strip().lower(),
+                target=str(s.get("target") or ""),
+                role=str(s.get("role") or ""),
+                text=str(s.get("text") or ""),
+                expect_state_changed=bool(s.get("expect_state_changed", True)),
+                expect_text=str(s.get("expect_text") or ""),
+                expect_url_contains=str(s.get("expect_url_contains") or ""),
+                expect_element_gone=str(s.get("expect_element_gone") or ""),
+            )
+            for s in raw_steps
+            if isinstance(s, dict)
+        ]
+
+        def _actor(action: str, target, text: str) -> Dict[str, Any]:
+            if action == "click":
+                if target.source == "accessibility" and target.application:
+                    return executor.press_element(target.application, target.label, role=target.role)
+                if target.center is not None:
+                    cx, cy = target.center
+                    return executor.click(cx, cy, expect_window_id=target.window_id)
+                return {"ok": False, "error": "target has no clickable coordinates or semantic handle"}
+            if action == "type":
+                return executor.type_text(text)
+            return {"ok": False, "error": f"unsupported grounded action: {action!r}"}
+
+        runner = GroundedWorkflowRunner(
+            observer=lambda: _build_obs_from_body(payload),
+            actor=_actor,
+            admit_fn=_admit,
+        )
+        return runner.run(steps, dry_run=dry_run)
+
     return router
