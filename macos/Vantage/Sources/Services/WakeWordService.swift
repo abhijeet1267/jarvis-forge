@@ -30,14 +30,23 @@ final class WakeWordService: ObservableObject {
     private var pausedForActiveVoice = false
     private var lastTriggerTime: Date = .distantPast
 
-    private static let wakePhrases = [
+    nonisolated static let triggerDebounceInterval: TimeInterval = 2.0
+
+    /// Ordered longest-first so multi-word phrases (and "advantage" aliases)
+    /// match before shorter substrings like bare "vantage".
+    nonisolated static let wakePhrases: [String] = [
+        "okay advantage",
+        "hey advantage",
+        "ok advantage",
+        "hi advantage",
+        "okay vantage",
         "hey vantage",
         "ok vantage",
-        "okay vantage",
         "hi vantage",
+        "okay jarvis",
         "hey jarvis",
         "ok jarvis",
-        "okay jarvis",
+        "advantage",
         "vantage",
     ]
 
@@ -132,8 +141,7 @@ final class WakeWordService: ObservableObject {
                 guard self.isEnabled, !self.pausedForActiveVoice else { return }
 
                 if let transcript = result?.bestTranscription.formattedString, !transcript.isEmpty {
-                    let lower = transcript.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                    if lower.hasSuffix("jarvis stop") || lower.hasSuffix("vantage stop") || lower == "stop" {
+                    if Self.isStopCommand(transcript) {
                         if VoiceService.shared.isSpeaking {
                             VoiceService.shared.stopSpeaking()
                             return
@@ -141,7 +149,7 @@ final class WakeWordService: ObservableObject {
                     }
                     if let trailing = Self.extractCommandAfterWakePhrase(in: transcript) {
                         let now = Date()
-                        if now.timeIntervalSince(self.lastTriggerTime) > 2.0 {
+                        if Self.shouldTriggerWake(now: now, lastTrigger: self.lastTriggerTime) {
                             self.lastTriggerTime = now
                             self.handleWakeTrigger(trailingCommand: trailing)
                             return
@@ -216,14 +224,61 @@ final class WakeWordService: ObservableObject {
         onWakeDetected?(trailingCommand)
     }
 
-    static func extractCommandAfterWakePhrase(in transcript: String) -> String? {
+    nonisolated static func isStopCommand(_ transcript: String) -> Bool {
+        let cleaned = transcript
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        return cleaned == "stop"
+            || cleaned.hasSuffix("jarvis stop")
+            || cleaned.hasSuffix("vantage stop")
+            || cleaned.hasSuffix("advantage stop")
+    }
+
+    nonisolated static func shouldTriggerWake(
+        now: Date,
+        lastTrigger: Date,
+        cooldown: TimeInterval = triggerDebounceInterval
+    ) -> Bool {
+        now.timeIntervalSince(lastTrigger) > cooldown
+    }
+
+    nonisolated static func extractCommandAfterWakePhrase(in transcript: String) -> String? {
         let lower = transcript.lowercased()
         for phrase in wakePhrases {
-            if let range = lower.range(of: phrase, options: .backwards) {
+            if let range = wordBoundaryRange(of: phrase, in: lower) {
                 let tail = String(transcript[range.upperBound...])
                     .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
                 return tail
             }
+        }
+        return nil
+    }
+
+    /// Match `phrase` only on whole-word boundaries (searching from the end)
+    /// so words like "disadvantage" or "advantages" never trigger a wake.
+    private nonisolated static func wordBoundaryRange(
+        of phrase: String,
+        in lower: String
+    ) -> Range<String.Index>? {
+        var searchRange = lower.startIndex..<lower.endIndex
+        while let range = lower.range(of: phrase, options: .backwards, range: searchRange) {
+            let beforeOK: Bool = {
+                guard range.lowerBound > lower.startIndex else { return true }
+                let prev = lower[lower.index(before: range.lowerBound)]
+                return !(prev.isLetter || prev.isNumber)
+            }()
+            let afterOK: Bool = {
+                guard range.upperBound < lower.endIndex else { return true }
+                let next = lower[range.upperBound]
+                return !(next.isLetter || next.isNumber)
+            }()
+            if beforeOK && afterOK {
+                return range
+            }
+            if range.lowerBound == lower.startIndex {
+                break
+            }
+            searchRange = lower.startIndex..<range.lowerBound
         }
         return nil
     }
