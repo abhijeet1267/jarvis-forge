@@ -5306,7 +5306,7 @@ class RulePlanner:
 
         words = "|".join(re.escape(w).replace("\\ ", r"[\s_-]?") for w in device_vocabulary())
         m = re.search(
-            r"\b(?P<cmd>turn on|turn off|switch on|switch off|dim|set|raise|lower)\b"
+            r"\b(?P<cmd>turn on|turn off|switch on|switch off|lock|unlock|dim|set|raise|lower)\b"
             r"\s+(?:the\s+)?(?P<dev>(?:[a-z0-9]+[ ])*?(?:" + words + r"))"
             r"(?:\s+(?:to|at)\s+(?P<lvl>\d{1,3})(?:\s*(?:percent|%))?)?",
             text,
@@ -5317,6 +5317,8 @@ class RulePlanner:
                 action = "off"
             elif verb in ("turn on", "switch on"):
                 action = "on"
+            elif verb in ("lock", "unlock"):
+                action = verb
             else:
                 action = "set"
             dev = m.group("dev").strip()
@@ -5906,6 +5908,16 @@ class RulePlanner:
         wanted = self._stem(words[0])
         fits = [s for s in self.tools.all() if self._stem(s.name.split("_")[-1]) == wanted]
         if not fits:
+            # Single-word exact app name (e.g. "safari" or repaired "safar").
+            # Only exact key match so generic words never guess an app.
+            app = self.apps.get(words[0].lower())
+            if app is not None and self.tools.has("open_application"):
+                return Intent(
+                    "open_app",
+                    tool="open_application",
+                    params={"app": app.key},
+                    confidence=0.7,
+                )
             return None
         if len(fits) == 1:
             spec = fits[0]

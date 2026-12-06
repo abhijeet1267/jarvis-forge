@@ -230,9 +230,9 @@ async def control_home_device(
 
     action = (action or "").strip().lower()
     kwargs: Dict[str, Any] = {}
-    if action in ("on",):
+    if action in ("on", "unlock"):
         kwargs["on"] = True
-    elif action in ("off",):
+    elif action in ("off", "lock"):
         kwargs["on"] = False
     elif action in ("set", "dim", "raise", "lower"):
         if value is None:
