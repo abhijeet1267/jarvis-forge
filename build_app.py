@@ -369,10 +369,18 @@ def build(dest_root: Path, python: Path) -> Path:
 
 
 def install(app: Path) -> None:
+    # Move the old bundle aside instead of deleting it first, matching
+    # install_app.sh. Deleting before copying meant a failed copy (disk full,
+    # permissions) left no application at all and no way back; the previous
+    # install is now recoverable as `<name>.previous` until the next install.
     target = Path("/Applications") / app.name
     print(f"  · installing to {target}")
     if target.exists():
-        shutil.rmtree(target)
+        backup = target.with_name(target.name + ".previous")
+        if backup.exists():
+            shutil.rmtree(backup)
+        target.rename(backup)
+        print(f"    previous install kept at {backup}")
     shutil.copytree(app, target, symlinks=True)
 
 

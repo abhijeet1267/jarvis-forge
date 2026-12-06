@@ -23,11 +23,16 @@ import jarvis.db.database as dbmod
 
 @pytest.fixture
 def isolated_profile(tmp_path, monkeypatch):
+    import importlib
+
+    appmod = importlib.import_module("jarvis.api.app")
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("VANTAGE_RUNTIME_MODE", "acceptance")
     monkeypatch.setattr(cfg, "_SETTINGS", None)
     monkeypatch.setattr(dbmod, "_DB", None)
     monkeypatch.setattr(dbmod, "_SCHEMA_READY", False)
+    if hasattr(appmod, "_core"):
+        monkeypatch.setattr(appmod, "_core", None)
     return tmp_path
 
 

@@ -123,7 +123,20 @@ def working_tree_state() -> tuple[str, str]:
     the uncommitted diff makes an irreproducible build visible instead of
     silently claiming the commit's contents.
     """
-    status = run(["git", "status", "--porcelain"], cwd=PROJECT_DIR).stdout.strip()
+    # Tracked modifications only, matching macos/Vantage/assemble_app.sh.
+    #
+    # Plain `git status --porcelain` also lists untracked files, so one stray
+    # document in the repo root stamped every candidate "dirty" forever — with a
+    # fingerprint of the *empty* diff (e3b0c44298fc1c14), a stamp that
+    # contradicts itself. Measured 2026-12-05: this tree had no tracked changes
+    # and two untracked artifacts, and `--check` still called the bundle stale.
+    #
+    # An untracked file cannot change what this script packages: it copies
+    # STAGED_ITEMS (jarvis, dashboard, scripts, run.py, requirements.txt,
+    # pyproject.toml) from the checkout. A modification to any of those, or to
+    # any other tracked file, still reports dirty.
+    status = run(["git", "status", "--porcelain", "--untracked-files=no"],
+                 cwd=PROJECT_DIR).stdout.strip()
     if not status:
         return "clean", ""
     import hashlib

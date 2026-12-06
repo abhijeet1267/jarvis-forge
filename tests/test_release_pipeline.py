@@ -52,3 +52,21 @@ def test_legacy_tree_is_marked_retired():
             if (LEGACY / "app" / "build.gradle").exists() else ""
         assert "com.vantage.app" in gradle
         assert marker, "the legacy wrapper must be marked DEPRECATED"
+
+
+def test_install_moves_the_old_bundle_aside_instead_of_deleting_it():
+    """A failed copy must not leave the machine with no application.
+
+    Measured 2026-12-05: `build_app.py --install` called `shutil.rmtree` on the
+    existing `/Applications/Vantage.app` before copying, while `install_app.sh`
+    moved it to `.previous` first. The Python path is the one a person runs when
+    they want the app installed, so a disk-full or permission failure there
+    destroyed the only working copy.
+    """
+    src = (Path(__file__).resolve().parents[1] / "build_app.py").read_text(encoding="utf-8")
+    start = src.index("def install(app: Path) -> None:")
+    body = src[start:src.index("\ndef main()", start)]
+    assert "rmtree(target)" not in body, (
+        "install() still deletes the existing app before copying it")
+    assert ".previous" in body, "install() must keep the old bundle as a backup"
+    assert "rename(backup)" in body or "target.rename" in body

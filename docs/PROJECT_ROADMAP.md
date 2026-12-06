@@ -25,27 +25,24 @@ impact × verified risk. Statuses: **open** / **in progress** / **done** /
   What remains is unrelated to tracking: the client cannot be built on this
   machine (no JDK / Android SDK).
 
-  **Recorded decision (2026-10-27).** It stays untracked for now, deliberately:
-  adding it is a commit, and the repository is 71 commits ahead of origin with
-  173 modified and 191 untracked paths already in the working tree — a staging
-  decision the owner has not made. What must not happen is losing it, so:
+  **Superseded decision (2026-10-27) — kept only as history.** At that time the
+  tree stayed untracked deliberately, because the owner had not made a staging
+  decision. That decision is no longer current: `android/` is committed (see the
+  DONE entry above, `git ls-files android/ | wc -l` → 72). The reasoning below
+  is what it was then, not a live instruction.
 
   - It is **not** in `.gitignore` and must not be. Ignoring it would make it
     invisible to `git status` — the opposite of protection — and would not stop
-    `git clean -fdx` either.
-  - `git clean -fd` (or `-fdx`) **would delete 1,380 untracked files** under
-    `android/` (80 excluding `build/`). No agent may run it. This is already a
-    standing rule in `CLAUDE.md`; it is restated here because this is the tree
-    it protects.
+    `git clean -fdx` either. Still true and still binding.
+  - `git clean -fd` (or `-fdx`) **would delete untracked files not yet in git**.
+    No agent may run it. This is a standing rule in `CLAUDE.md`.
   - The canonical sources are the ones under `android/app/src/`; `build/` is
-    generated. A future backup, if the owner wants one, should copy that
-    directory somewhere under version control rather than rely on the working
-    tree surviving.
+    generated.
 
-  Verified on 2026-10-27: `git ls-files android/` → 0; `git check-ignore
-android/` → nothing; `git status --porcelain -uall android/` → 1,380 paths;
-  build and 92 unit tests pass with JDK 17. The remaining half — the actual
-  `git add` — needs the owner.
+  Historical measurement (2026-10-27): `git ls-files android/` → 0;
+  `git check-ignore android/` → nothing; `git status --porcelain -uall android/`
+  → 1,380 paths. Those numbers describe the pre-commit state and are kept for
+  the record only — do not quote them as the current state.
 
 ## Tier 1 — The security surface that lets a second device in
 
