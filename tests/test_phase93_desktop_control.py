@@ -61,22 +61,33 @@ def test_focused_application_readable():
         assert app_name, "the frontmost application name should not be empty"
 
 
+def _is_authority_refusal(result) -> bool:
+    """True when desktop.py honestly refused for missing macOS TCC authority."""
+    acc = str((getattr(result, "output", None) or {}).get("accessibility") or "")
+    if acc in ("REQUIRES_MANUAL_SYSTEM_SETTINGS", "DENIED", "NOT_DETERMINED"):
+        return True
+    text = str(getattr(result, "error", "") or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "authoriz",
+            "refus",
+            "-25200",
+            "permission",
+            "accessibility",
+            "nothing has been granted",
+            "system settings",
+        )
+    )
+
+
 @requires_macos
 async def test_click_at_coordinate_granted():
     """Click at known coordinate works when accessibility granted."""
     from jarvis.tools.desktop import click_desktop
 
     result = await click_desktop(_ctx(), x=100, y=100)
-    
-    # A click is permitted, or it is refused for want of authority. The refusal
-    # wording varies: AppleScript reports `-25200` (errAEEventNotPermitted) when
-    # macOS Automation access is missing, and the tool's own text says "refused".
-    # Matching only the word "authoriz" rejected a real, correctly-reported
-    # permission denial -- the test was wrong, not the code.
-    text = str(result.error or "").lower()
-    refused_for_authority = any(marker in text for marker in
-                                ("authoriz", "refused", "-25200", "permission"))
-    assert result.ok or refused_for_authority, (
+    assert result.ok or _is_authority_refusal(result), (
         f"a click must either succeed or be refused for want of authority, "
         f"not fail for another reason: {result.error}")
 
@@ -87,10 +98,9 @@ async def test_type_text_into_active_app():
     from jarvis.tools.desktop import type_desktop_text
 
     result = await type_desktop_text(_ctx(), text="VantageTest123")
-    
-    # Should either succeed or be unverified (can't observe effect)
-    assert result.ok or result.verification.name == "UNKNOWN", \
-        f"Should succeed or be unverified: {result.error}"
+    # Succeeds, reports UNVERIFIED (cannot read back), or refuses for missing TCC.
+    assert result.ok or result.verification.name == "UNKNOWN" or _is_authority_refusal(result), (
+        f"Should succeed, be unverified, or refuse for missing authority: {result.error}")
 
 
 @requires_macos
@@ -155,8 +165,8 @@ def test_click_without_authorization_rejected():
         # Without permission, click should fail immediately.
         result = asyncio.run(click_desktop(_ctx(), x=100, y=100))
         assert not result.ok, "Click should fail without accessibility permission"
-        assert "refusal" in str(result.error).lower() or "authoriz" in str(result.error).lower(), \
-            f"Error should indicate refusal: {result.error}"
+        assert _is_authority_refusal(result), (
+            f"Error should indicate missing accessibility authority: {result.error}")
 
 
 def test_unverified_when_cannot_observe_effect():
