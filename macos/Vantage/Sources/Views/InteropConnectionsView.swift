@@ -23,6 +23,9 @@ struct InteropConnectionsView: View {
     private let api = APIClient.shared
 
     @State private var connections: [APIModels.InteropConnection] = []
+    @State private var localInventory: APIModels.LocalModelsInventory?
+    @State private var busyModelID: String?
+    @State private var modelStatusNote: String?
     @State private var service = "ai_studio"
     @State private var endpoint = "http://127.0.0.1:17801"
     @State private var scope = "inference"
@@ -57,6 +60,7 @@ struct InteropConnectionsView: View {
             Divider().overlay(V.divider)
             ScrollView {
                 VStack(alignment: .leading, spacing: V.Space.l) {
+                    localModelsCard
                     addCard
                     listCard
                     if let error { Notice(kind: .error, message: error) }
@@ -179,11 +183,162 @@ struct InteropConnectionsView: View {
         .padding(.vertical, 2)
     }
 
+    private var localModelsCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: V.Space.m) {
+                SectionBlock(title: "Local AI Studio & LM Studio Models") {
+                    VStack(alignment: .leading, spacing: V.Space.s) {
+                        HStack(spacing: V.Space.s) {
+                            let running = localInventory?.server_running == true
+                            StatusPill(kind: running ? .connected : .idle,
+                                       text: running ? "Server Running" : "Server Stopped")
+                            if let free = localInventory?.free_memory_gb,
+                               let total = localInventory?.total_memory_gb {
+                                Text(String(format: "Free RAM: %.1f / %.0f GB", free, total))
+                                    .font(V.Font.caption)
+                                    .foregroundStyle(V.textSecondary)
+                            }
+                            Spacer()
+                            if !running {
+                                Button("Start Server") { Task { await startServer() } }
+                                    .buttonStyle(VSecondaryButtonStyle())
+                                    .disabled(busyModelID != nil)
+                            }
+                            Button("Unload All") { Task { await unloadAllModels() } }
+                                .buttonStyle(VQuietButtonStyle(tint: V.danger))
+                                .disabled(busyModelID != nil || (localInventory?.loaded_models.isEmpty ?? true))
+                            Button("Refresh") { Task { await loadLocalModels() } }
+                                .buttonStyle(VSecondaryButtonStyle())
+                                .disabled(busyModelID != nil)
+                        }
+
+                        if let note = modelStatusNote {
+                            Text(note)
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                        }
+
+                        if let models = localInventory?.models, !models.isEmpty {
+                            VStack(alignment: .leading, spacing: V.Space.xs) {
+                                ForEach(models) { item in
+                                    HStack(spacing: V.Space.s) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(item.id)
+                                                    .font(V.Font.mono)
+                                                    .foregroundStyle(V.text)
+                                                if item.loaded {
+                                                    StatusPill(kind: .connected, text: "Loaded")
+                                                }
+                                            }
+                                            Text([item.kind.uppercased(), item.params, item.arch, item.size]
+                                                .filter { !$0.isEmpty }
+                                                .joined(separator: " · "))
+                                                .font(V.Font.caption)
+                                                .foregroundStyle(V.textTertiary)
+                                        }
+                                        Spacer()
+                                        if busyModelID == item.id {
+                                            ProgressView().controlSize(.small)
+                                        } else if item.loaded {
+                                            Button("Unload") {
+                                                Task { await unloadModel(item.id) }
+                                            }
+                                            .buttonStyle(VSecondaryButtonStyle())
+                                            .disabled(busyModelID != nil)
+                                        } else {
+                                            Button("Load") {
+                                                Task { await loadModel(item.id) }
+                                            }
+                                            .buttonStyle(VPrimaryButtonStyle())
+                                            .disabled(busyModelID != nil)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    Divider().overlay(V.divider.opacity(0.6))
+                                }
+                            }
+                        } else if let detail = localInventory?.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textSecondary)
+                        } else {
+                            Text("Loading local model inventory…")
+                                .font(V.Font.caption)
+                                .foregroundStyle(V.textTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func load() async {
         loading = true
         defer { loading = false }
-        do { connections = try await api.interopConnections().connections }
+        async let conns = api.interopConnections()
+        async let local = api.localModels()
+        do { connections = try await conns.connections }
         catch { self.error = error.localizedDescription }
+        do { localInventory = try await local }
+        catch { self.modelStatusNote = error.localizedDescription }
+    }
+
+    private func loadLocalModels() async {
+        do {
+            localInventory = try await api.localModels()
+            modelStatusNote = nil
+        } catch {
+            modelStatusNote = error.localizedDescription
+        }
+    }
+
+    private func startServer() async {
+        busyModelID = "__server__"
+        defer { busyModelID = nil }
+        do {
+            let res = try await api.startLocalModelServer()
+            modelStatusNote = res.detail
+            await loadLocalModels()
+        } catch {
+            modelStatusNote = error.localizedDescription
+        }
+    }
+
+    private func loadModel(_ id: String) async {
+        busyModelID = id
+        defer { busyModelID = nil }
+        do {
+            let res = try await api.loadLocalModel(id)
+            modelStatusNote = res.detail
+            if let inv = res.inventory { localInventory = inv } else { await loadLocalModels() }
+        } catch {
+            modelStatusNote = error.localizedDescription
+        }
+    }
+
+    private func unloadModel(_ id: String) async {
+        busyModelID = id
+        defer { busyModelID = nil }
+        do {
+            let res = try await api.unloadLocalModel(id)
+            modelStatusNote = res.detail
+            if let inv = res.inventory { localInventory = inv } else { await loadLocalModels() }
+        } catch {
+            modelStatusNote = error.localizedDescription
+        }
+    }
+
+    private func unloadAllModels() async {
+        busyModelID = "__all__"
+        defer { busyModelID = nil }
+        do {
+            let res = try await api.unloadLocalModel(all: true)
+            modelStatusNote = res.detail
+            if let inv = res.inventory { localInventory = inv } else { await loadLocalModels() }
+        } catch {
+            modelStatusNote = error.localizedDescription
+        }
     }
 
     private func save() async {

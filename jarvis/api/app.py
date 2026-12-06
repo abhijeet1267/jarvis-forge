@@ -2335,6 +2335,55 @@ async def ai_local_runtimes(_: None = Protected) -> Dict[str, Any]:
                  "inference works."),
     }
 
+
+@app.get("/ai/local-models")
+async def ai_local_models(_: None = Protected) -> Dict[str, Any]:
+    """List installed & currently loaded local LM Studio / AI Studio models plus RAM headroom."""
+    from ..gateway.lmstudio_manager import list_local_models
+
+    return await asyncio.to_thread(list_local_models)
+
+
+@app.post("/ai/local-models/server/start")
+async def ai_local_models_start_server(_: None = SameOriginProtected) -> Dict[str, Any]:
+    """Start the local LM Studio HTTP server and report verified reachability."""
+    from ..gateway.lmstudio_manager import start_local_server
+
+    return await asyncio.to_thread(start_local_server)
+
+
+@app.post("/ai/local-models/load")
+async def ai_local_models_load(body: dict = Body(None),
+                               _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Load one local LM Studio / AI Studio model into memory and verify it loaded."""
+    from ..gateway.lmstudio_manager import load_local_model
+
+    body = body or {}
+    model = str(body.get("model") or "").strip()
+    if not model:
+        raise HTTPException(status_code=422, detail="model is required")
+    res = await asyncio.to_thread(load_local_model, model)
+    if not res.get("ok") and "Invalid model identifier" in str(res.get("detail") or ""):
+        raise HTTPException(status_code=422, detail=res["detail"])
+    return res
+
+
+@app.post("/ai/local-models/unload")
+async def ai_local_models_unload(body: dict = Body(None),
+                                 _: None = SameOriginProtected) -> Dict[str, Any]:
+    """Unload one local LM Studio / AI Studio model (or all models) and verify."""
+    from ..gateway.lmstudio_manager import unload_local_model
+
+    body = body or {}
+    unload_all = bool(body.get("all"))
+    model = str(body.get("model") or "").strip()
+    if not unload_all and not model:
+        raise HTTPException(status_code=422, detail="Specify model or all=true")
+    res = await asyncio.to_thread(unload_local_model, model, unload_all=unload_all)
+    if not res.get("ok") and "Invalid model identifier" in str(res.get("detail") or ""):
+        raise HTTPException(status_code=422, detail=res["detail"])
+    return res
+
 @app.get("/ai/providers/{provider_id}")
 async def get_provider_details(provider_id: str, _: None = Protected) -> Dict[str, Any]:
     """Get detailed information about a specific provider."""

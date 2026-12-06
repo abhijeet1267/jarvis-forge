@@ -530,6 +530,31 @@ final class APIClient: ObservableObject {
         try await delete("/interop/connections/\(id)")
     }
 
+    // MARK: - Local AI Studio / LM Studio models
+
+    func localModels() async throws -> APIModels.LocalModelsInventory {
+        try await get("/ai/local-models", as: APIModels.LocalModelsInventory.self)
+    }
+
+    func startLocalModelServer() async throws -> APIModels.LocalModelActionResponse {
+        struct Empty: Codable {}
+        return try await post("/ai/local-models/server/start", body: Empty(), timeout: 25,
+                              as: APIModels.LocalModelActionResponse.self)
+    }
+
+    func loadLocalModel(_ model: String) async throws -> APIModels.LocalModelActionResponse {
+        struct Body: Encodable { let model: String }
+        return try await post("/ai/local-models/load", body: Body(model: model), timeout: 120,
+                              as: APIModels.LocalModelActionResponse.self)
+    }
+
+    func unloadLocalModel(_ model: String = "", all: Bool = false) async throws
+        -> APIModels.LocalModelActionResponse {
+        struct Body: Encodable { let model: String; let all: Bool }
+        return try await post("/ai/local-models/unload", body: Body(model: model, all: all),
+                              timeout: 45, as: APIModels.LocalModelActionResponse.self)
+    }
+
     // MARK: - Planner (Epic 1)
 
     func plannerTasks() async throws -> [APIModels.PlannerTask] {

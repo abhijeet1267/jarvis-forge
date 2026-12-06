@@ -4003,4 +4003,38 @@ extension APIModels {
         let states: [String: Int]
         let capabilities: [EffectiveCapability]
     }
+
+    /// One installed/loaded local LM Studio or AI Studio model.
+    struct LocalModelEntry: Codable, Identifiable {
+        let id: String
+        let kind: String
+        let params: String
+        let arch: String
+        let size: String
+        let loaded: Bool
+    }
+
+    /// Response from `GET /ai/local-models`.
+    struct LocalModelsInventory: Codable {
+        let lms_installed: Bool
+        let lms_path: String
+        let server_running: Bool
+        let base_url: String
+        let loaded_models: [String]
+        let models: [LocalModelEntry]
+        let free_memory_gb: Double?
+        let total_memory_gb: Double?
+        let thermal_state: String
+        let detail: String
+    }
+
+    /// Response from `POST /ai/local-models/load`, `/unload`, or `/server/start`.
+    struct LocalModelActionResponse: Codable {
+        let ok: Bool
+        let model: String?
+        let loaded: Bool?
+        let server_running: Bool?
+        let detail: String
+        let inventory: LocalModelsInventory?
+    }
 }
