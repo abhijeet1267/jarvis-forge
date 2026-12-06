@@ -209,6 +209,8 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_fast_model: str = "gpt-4o-mini"
     llm_reasoning_model: str = "o4-mini"
+    llm_coding_model: str = ""
+    llm_research_model: str = ""
     # Used by the memory embedder and the vision agent when a model endpoint is
     # configured. Both fall back to local, dependency-free implementations.
     llm_embed_model: str = "text-embedding-3-small"

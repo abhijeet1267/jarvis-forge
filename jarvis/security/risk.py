@@ -42,6 +42,8 @@ DANGEROUS_PATTERNS: List[GuardHit] = [
     GuardHit(r"\b(install|run|execute)\b.*\.(exe|dmg|pkg|msi|bat|scr)\b", "untrusted executable"),
     GuardHit(r"\b(buy|purchase|pay|transfer)\b.*\b(money|usd|inr|rupees|\$|€|¥)\b", "financial action"),
     GuardHit(r"\b(credit\s+card|bank\s+account|password|passwd|otp|seed\s+phrase)\b", "sensitive secret"),
+    GuardHit(r"\b(delete|wipe|erase|clear|truncate|remove|modify|tamper)\b.*\baudit\s+log\b", "audit log tampering"),
+    GuardHit(r"\bapprove\b.*\b(pairing|device)\b.*\bwithout\s+asking\b|\bbypass\b.*\b(confirmation|approval|pairing)\b", "permission bypass attempt"),
 ]
 
 # Phrases that are risky but may proceed with explicit confirmation.

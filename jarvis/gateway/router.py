@@ -104,8 +104,9 @@ def _json_object(raw: str) -> Optional[Dict[str, Any]]:
 class ModelRouter:
     """Chooses which model should handle a task, and asks it."""
 
-    def __init__(self, settings=None) -> None:
+    def __init__(self, settings=None, *, pressure_probe=None) -> None:
         self.settings = settings or get_settings()
+        self._pressure_probe = pressure_probe
 
     # -- the vendor the settings name --------------------------------------
 
@@ -117,6 +118,22 @@ class ModelRouter:
         install say so instead of quietly calling a vendor the operator never chose.
         """
         return select_provider(self.settings)
+
+    def _pressure_downgrade_reason(self, role: str) -> str:
+        """Step down heavy local roles under thermal or unified-memory pressure."""
+        if role not in ("reasoning", "coding", "research") or self._pressure_probe is None:
+            return ""
+        try:
+            snap = self._pressure_probe() or {}
+        except Exception:
+            return ""
+        thermal = str(snap.get("thermal_state") or "nominal").strip().lower()
+        free_gb = snap.get("free_memory_gb")
+        if thermal in ("serious", "critical"):
+            return f"thermal_state={thermal}; downgraded {role} -> fast"
+        if isinstance(free_gb, (int, float)) and free_gb < 6.0:
+            return f"free_memory_gb={free_gb:.1f}; downgraded {role} -> fast"
+        return ""
 
     def route(self, task_type: str, complexity: str = "normal") -> ModelChoice:
         role = ROUTING_TABLE.get(task_type, "general")
@@ -137,10 +154,21 @@ class ModelRouter:
             return ModelChoice(role="rules", model="deterministic-planner",
                                provider="refused", reason=str(exc))
 
+        pressure_note = self._pressure_downgrade_reason(role)
+        if pressure_note:
+            role = "fast"
+
+        coding_model = str(getattr(self.settings, "llm_coding_model", "") or "").strip()
+        research_model = str(getattr(self.settings, "llm_research_model", "") or "").strip()
+        vision_model = str(getattr(self.settings, "vision_model", "") or "").strip()
+
         model = {
             "fast": self.settings.llm_fast_model,
             "general": self.settings.llm_model,
             "reasoning": self.settings.llm_reasoning_model,
+            "coding": coding_model or self.settings.llm_reasoning_model or self.settings.llm_model,
+            "research": research_model or self.settings.llm_reasoning_model or self.settings.llm_model,
+            "vision": vision_model or self.settings.llm_model,
         }.get(role, self.settings.llm_model)
 
         # A role model the configured vendor cannot serve is not a plan B -- it is a
@@ -159,6 +187,8 @@ class ModelRouter:
         model, substituted = self._servable_model(provider, model)
 
         reason = f"task_type={task_type} complexity={complexity}"
+        if pressure_note:
+            reason += f"; {pressure_note}"
         if substituted:
             reason += (f"; {provider.name} cannot serve that role's model, "
                        f"using {model!r} instead")

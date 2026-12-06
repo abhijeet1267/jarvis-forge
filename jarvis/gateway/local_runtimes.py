@@ -44,7 +44,7 @@ LOCAL_RUNTIMES: Dict[str, Dict[str, Any]] = {
     "lmstudio": {
         "display_name": "LM Studio",
         "default_base_url": "http://127.0.0.1:1234/v1",
-        "models_path": "/models",
+        "models_path": "/v1/models",
         "models_key": "data",
         "name_key": "id",
     },

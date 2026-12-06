@@ -1848,6 +1848,15 @@ class RulePlanner:
         if m is None:
             m = re.search(r"\bsearch\s+for\s+(?P<what>[\w\s,.:'?()\-]+?)\s*$", raw, re.I)
         if m is None:
+            # "google fastapi" -> search_web, while excluding Google products/apps.
+            gm = re.match(r"^\s*(?:please\s+)?google\s+(?P<what>[\w\s,.:'?()\-]+?)\s*$", raw, re.I)
+            if gm and not re.match(
+                r"^(?:calendar|chrome|docs|drive|mail|gmail|tasks|meet|maps|sheets|slides|photos)\b",
+                gm.group("what").strip(),
+                re.I,
+            ):
+                m = gm
+        if m is None:
             return None
         what = m.group("what").strip()
         if not what:
