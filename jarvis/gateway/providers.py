@@ -1097,6 +1097,32 @@ class Chat2APIProvider(OpenAIProvider):
     SUPPORTED_MODELS = []
 
 
+class LMStudioProvider(OpenAIProvider):
+    """Local LM Studio OpenAI-compatible server (127.0.0.1:1234/v1).
+
+    Loopback-only by default, requires no API key, and serves whatever local
+    GGUF/MLX models the operator has loaded via LM Studio or ``lms``.
+    """
+
+    name = "lmstudio"
+    DEFAULT_BASE_URL = "http://127.0.0.1:1234/v1"
+    REQUIRES_KEY = False
+    SUPPORTED_MODELS = []
+
+
+class OllamaProvider(OpenAIProvider):
+    """Local Ollama OpenAI-compatible server (127.0.0.1:11434/v1).
+
+    Loopback-only by default, requires no API key, and serves whatever local
+    models are installed in Ollama.
+    """
+
+    name = "ollama"
+    DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
+    REQUIRES_KEY = False
+    SUPPORTED_MODELS = []
+
+
 #: The names `JARVIS_AI_PROVIDER` accepts.
 PROVIDERS: Dict[str, type] = {
     "openai": OpenAIProvider,
@@ -1106,6 +1132,8 @@ PROVIDERS: Dict[str, type] = {
     "openai_compatible": OpenAICompatibleProvider,
     "chat2api": Chat2APIProvider,
     "pollinations": PollinationsProvider,
+    "lmstudio": LMStudioProvider,
+    "ollama": OllamaProvider,
 }
 
 

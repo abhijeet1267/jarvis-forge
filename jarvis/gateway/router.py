@@ -104,15 +104,23 @@ def _json_object(raw: str) -> Optional[Dict[str, Any]]:
 class ModelRouter:
     """Chooses which model should handle a task, and asks it."""
 
-    def __init__(self, settings=None, *, pressure_probe=None) -> None:
+    def __init__(self, settings=None, *, pressure_probe=None, role_profile=None,
+                 profile_store=None) -> None:
         self.settings = settings or get_settings()
         if pressure_probe is None:
             provider_id = str(getattr(self.settings, "ai_provider", "") or "").strip().lower()
-            if provider_id in ("lmstudio", "ollama"):
+            base_url = str(getattr(self.settings, "llm_base_url", "") or "").strip()
+            from .providers import is_loopback_url
+
+            if provider_id in ("lmstudio", "ollama") or (
+                provider_id == "openai_compatible" and is_loopback_url(base_url)
+            ):
                 from .system_pressure import read_system_pressure
 
                 pressure_probe = read_system_pressure
         self._pressure_probe = pressure_probe
+        self._role_profile = role_profile
+        self._profile_store = profile_store
 
     # -- the vendor the settings name --------------------------------------
 
@@ -125,14 +133,21 @@ class ModelRouter:
         """
         return select_provider(self.settings)
 
-    def _pressure_downgrade_reason(self, role: str) -> str:
+    def _read_pressure_snapshot(self) -> Dict[str, Any]:
+        if self._pressure_probe is None:
+            return {}
+        try:
+            snap = self._pressure_probe()
+            return snap if isinstance(snap, dict) else {}
+        except Exception:
+            return {}
+
+    def _pressure_downgrade_reason(self, role: str, snap: Optional[Dict[str, Any]] = None) -> str:
         """Step down heavy local roles under thermal or unified-memory pressure."""
         if role not in ("reasoning", "coding", "research") or self._pressure_probe is None:
             return ""
-        try:
-            snap = self._pressure_probe() or {}
-        except Exception:
-            return ""
+        if snap is None:
+            snap = self._read_pressure_snapshot()
         thermal = str(snap.get("thermal_state") or "nominal").strip().lower()
         free_gb = snap.get("free_memory_gb")
         if thermal in ("serious", "critical"):
@@ -140,6 +155,24 @@ class ModelRouter:
         if isinstance(free_gb, (int, float)) and free_gb < 6.0:
             return f"free_memory_gb={free_gb:.1f}; downgraded {role} -> fast"
         return ""
+
+    def _load_role_profile(self, provider_id: str):
+        if self._role_profile is not None:
+            if self._role_profile.provider_id == provider_id:
+                return self._role_profile
+            return None
+        try:
+            from .adaptive_router import RoleProfileStore
+
+            store = self._profile_store
+            if store is None:
+                home = getattr(self.settings, "home", None)
+                if home is None:
+                    return None
+                store = RoleProfileStore(home)
+            return store.load(provider_id)
+        except Exception:
+            return None
 
     def route(self, task_type: str, complexity: str = "normal") -> ModelChoice:
         role = ROUTING_TABLE.get(task_type, "general")
@@ -160,15 +193,29 @@ class ModelRouter:
             return ModelChoice(role="rules", model="deterministic-planner",
                                provider="refused", reason=str(exc))
 
-        pressure_note = self._pressure_downgrade_reason(role)
+        pressure_snap = self._read_pressure_snapshot()
+        pressure_note = self._pressure_downgrade_reason(role, pressure_snap)
         if pressure_note:
             role = "fast"
+
+        adaptive_model: Optional[str] = None
+        adaptive_note = ""
+        profile = self._load_role_profile(provider.name)
+        if profile is not None:
+            from .adaptive_router import select_adaptive_candidate
+
+            adaptive_model, adaptive_note = select_adaptive_candidate(
+                role,
+                profile,
+                provider_id=provider.name,
+                pressure_snapshot=pressure_snap,
+            )
 
         coding_model = str(getattr(self.settings, "llm_coding_model", "") or "").strip()
         research_model = str(getattr(self.settings, "llm_research_model", "") or "").strip()
         vision_model = str(getattr(self.settings, "vision_model", "") or "").strip()
 
-        model = {
+        model = adaptive_model or {
             "fast": self.settings.llm_fast_model,
             "general": self.settings.llm_model,
             "reasoning": self.settings.llm_reasoning_model,
@@ -195,6 +242,8 @@ class ModelRouter:
         reason = f"task_type={task_type} complexity={complexity}"
         if pressure_note:
             reason += f"; {pressure_note}"
+        if adaptive_note:
+            reason += f"; {adaptive_note}"
         if substituted:
             reason += (f"; {provider.name} cannot serve that role's model, "
                        f"using {model!r} instead")
@@ -207,6 +256,27 @@ class ModelRouter:
             provider=provider.name,
             reason=reason,
         )
+
+    def role_table(self) -> Dict[str, Dict[str, str]]:
+        """Resolved routing table across all 6 canonical roles."""
+        role_to_task = {
+            "fast": "simple_command",
+            "general": "conversation",
+            "reasoning": "planning",
+            "coding": "coding",
+            "research": "research",
+            "vision": "vision",
+        }
+        table: Dict[str, Dict[str, str]] = {}
+        for role_name, task_type in role_to_task.items():
+            choice = self.route(task_type)
+            table[role_name] = {
+                "effective_role": choice.role,
+                "model": choice.model,
+                "provider": choice.provider,
+                "reason": choice.reason,
+            }
+        return table
 
     def _servable_model(self, provider, model: str) -> tuple:
         """The model to actually call for a role, and whether it was substituted.

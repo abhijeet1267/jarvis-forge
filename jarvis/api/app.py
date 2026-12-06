@@ -2384,6 +2384,43 @@ async def ai_local_models_unload(body: dict = Body(None),
         raise HTTPException(status_code=422, detail=res["detail"])
     return res
 
+
+@app.get("/ai/router/profile")
+async def ai_router_profile(_: None = Protected) -> Dict[str, Any]:
+    """Read-only view of the active 6-role routing table, pressure, and local recommendations."""
+    from ..gateway.adaptive_router import RoleProfileStore, recommend_role_assignments
+    from ..gateway.lmstudio_manager import list_local_models
+    from ..gateway.router import ModelRouter
+    from ..gateway.system_pressure import read_system_pressure
+
+    settings = get_settings()
+    provider_id = str(getattr(settings, "ai_provider", "") or "").strip().lower()
+    pressure = await asyncio.to_thread(read_system_pressure)
+    store = RoleProfileStore(settings.home)
+    saved = store.load(provider_id) if provider_id else None
+
+    router = ModelRouter(settings, pressure_probe=lambda: pressure, role_profile=saved)
+    table = router.role_table()
+
+    recommendations = None
+    if provider_id in ("lmstudio", "ollama"):
+        inventory = await asyncio.to_thread(list_local_models)
+        recommendations = recommend_role_assignments(
+            inventory,
+            provider_id=provider_id,
+            benchmark_profile=saved,
+        ).as_dict()
+
+    return {
+        "ai_provider": provider_id,
+        "llm_enabled": settings.llm_enabled,
+        "pressure": pressure,
+        "active_roles": table,
+        "saved_profile": saved.as_dict() if saved is not None else None,
+        "saved_profile_fresh": bool(saved.is_fresh()) if saved is not None else False,
+        "recommendations": recommendations,
+    }
+
 @app.get("/ai/providers/{provider_id}")
 async def get_provider_details(provider_id: str, _: None = Protected) -> Dict[str, Any]:
     """Get detailed information about a specific provider."""
