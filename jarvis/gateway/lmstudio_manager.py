@@ -190,7 +190,8 @@ def list_local_models() -> Dict[str, Any]:
     """Return installed LM Studio models, currently loaded models, and live RAM headroom."""
     lms_path = find_lms_binary()
     runtime = detect_runtime("lmstudio", timeout=1.5)
-    loaded_set = set(runtime.models)
+    loaded_set: set[str] = set()
+    ps_authoritative = False
 
     installed: List[Dict[str, Any]] = []
     detail = ""
@@ -203,11 +204,19 @@ def list_local_models() -> Dict[str, Any]:
         else:
             detail = (err or out).strip()[:240]
 
+        # LM Studio's /v1/models lists all installed models (JIT-loadable), not
+        # just models resident in RAM. `lms ps` is authoritative for loaded state.
         ps_rc, ps_out, _ = _run_lms(["ps", "--json"], timeout=8.0)
-        if ps_rc == 0 and ps_out.strip():
-            loaded_set.update(parse_lms_ps_output(ps_out))
+        if ps_rc != 0:
+            ps_rc, ps_out, _ = _run_lms(["ps"], timeout=8.0)
+        if ps_rc == 0:
+            ps_authoritative = True
+            loaded_set = set(parse_lms_ps_output(ps_out))
     else:
         detail = "LM Studio CLI (`lms`) not found; install LM Studio CLI to load/unload models."
+
+    if not ps_authoritative:
+        loaded_set = set(runtime.models)
 
     # Merge any loaded model not already in installed list (e.g. server running without lms ls).
     seen = {m["id"] for m in installed}

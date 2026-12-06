@@ -171,3 +171,36 @@ def test_swift_interop_view_exposes_local_model_load_unload_controls():
     assert "func unloadLocalModel(" in api
     assert "Local AI Studio & LM Studio Models" in view
     assert "Unload All" in view
+
+
+def test_lms_ps_overrides_jit_v1_models_list_for_loaded_state(monkeypatch):
+    """LM Studio /v1/models lists all JIT-loadable models; lms ps is authoritative."""
+    monkeypatch.setattr(mgr, "find_lms_binary", lambda: "/Users/test/.lmstudio/bin/lms")
+
+    class _FakeRuntime:
+        reachable = True
+        base_url = "http://localhost:1234/v1"
+        detail = "LM Studio running"
+        models = ["gemma-4-12b-it-heretic", "lfm3-1.7b", "qwen3.8-9b-distill"]
+
+    monkeypatch.setattr(mgr, "detect_runtime", lambda *a, **kw: _FakeRuntime())
+    monkeypatch.setattr(
+        mgr,
+        "read_system_pressure",
+        lambda: {"free_memory_gb": 14.0, "total_memory_gb": 24.0, "thermal_state": "nominal"},
+    )
+
+    def fake_run(args, *, timeout=15.0):
+        if args[:1] == ["ls"]:
+            return 0, SAMPLE_LMS_LS, ""
+        if args[:1] == ["ps"]:
+            return 0, '[{"identifier": "qwen3.8-9b-distill"}]', ""
+        return 0, "", ""
+
+    monkeypatch.setattr(mgr, "_run_lms", fake_run)
+    inv = mgr.list_local_models()
+    assert inv["loaded_models"] == ["qwen3.8-9b-distill"]
+    by_id = {m["id"]: m["loaded"] for m in inv["models"]}
+    assert by_id["qwen3.8-9b-distill"] is True
+    assert by_id["gemma-4-12b-it-heretic"] is False
+    assert by_id["lfm3-1.7b"] is False
