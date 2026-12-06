@@ -431,6 +431,10 @@ struct VoiceOperatorV2View: View {
                 .toggleStyle(.switch)
                 .font(V.Font.caption)
 
+            Toggle("Echo cancellation (VoiceProcessingIO)", isOn: $voice.echoCancellationEnabled)
+                .toggleStyle(.switch)
+                .font(V.Font.caption)
+
             Toggle("Hands-free auto-send (stops on silence)", isOn: $handsFreeOperator)
                 .toggleStyle(.switch)
                 .font(V.Font.caption)
@@ -1182,7 +1186,7 @@ struct VoiceOperatorV2View: View {
             LiveVoiceSpectrum(level: voice.audioLevel, active: true, tint: V.danger)
                 .frame(width: 64, height: 18)
             Text((handsFreeOperator || continuousConversation)
-                 ? "Hands-free listening… pause for ~1.8s to auto-send, or click Stop (⌘⇧V)."
+                 ? "Hands-free listening… pause for ~1.25s to auto-send, or click Stop (⌘⇧V)."
                  : "Listening… speak naturally, then click Stop (⌘⇧V).")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(V.text)
@@ -1376,7 +1380,7 @@ struct VoiceOperatorV2View: View {
         guard await voice.requestPermissions() else { return }
         draftTranscript = ""
         handsFreeSubmitted = false
-        voice.startRecording()
+        voice.bargeInAndListen()
         transcribeGuard?.cancel()
         transcribeGuard = nil
         awaitingFinalTranscript = false

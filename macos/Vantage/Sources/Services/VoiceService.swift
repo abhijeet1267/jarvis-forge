@@ -159,6 +159,17 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     static let speakRepliesKey = "VantageSpeakReplies"
     static let voiceIdKey = "VantageVoiceIdentifier"
     static let speechRateKey = "VantageSpeechRate"
+    static let aecEnabledKey = "VantageVoiceAECEnabled"
+
+    /// Whether Apple VoiceProcessingIO acoustic echo cancellation is requested.
+    @Published var echoCancellationEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(echoCancellationEnabled, forKey: Self.aecEnabledKey)
+        }
+    }
+
+    /// True when VoiceProcessingIO AEC was actually enabled on the active input node.
+    @Published private(set) var echoCancellationActive: Bool = false
 
     /// Live RMS microphone level (0.0...1.0) for the animated Voice Operator waveform.
     @Published private(set) var audioLevel: Float = 0
@@ -186,6 +197,7 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         selectedVoiceIdentifier = UserDefaults.standard.string(forKey: Self.voiceIdKey) ?? ""
         let storedRate = UserDefaults.standard.object(forKey: Self.speechRateKey) as? Float
         speechRate = storedRate ?? AVSpeechUtteranceDefaultSpeechRate
+        echoCancellationEnabled = UserDefaults.standard.object(forKey: Self.aecEnabledKey) as? Bool ?? true
         super.init()
         // The synthesizer's own callbacks are what make `isSpeaking` true to
         // what is audible. No second synthesizer: one object owns one queue.
@@ -366,6 +378,20 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
         let inputNode = audioEngine.inputNode
         inputNode.removeTap(onBus: 0)
+        // Stage 2: Enable Apple's hardware-tuned VoiceProcessingIO acoustic echo
+        // cancellation when requested, falling back cleanly if the current audio
+        // route (e.g. certain Bluetooth profiles) rejects voice processing.
+        if echoCancellationEnabled {
+            do {
+                try inputNode.setVoiceProcessingEnabled(true)
+                echoCancellationActive = true
+            } catch {
+                echoCancellationActive = false
+            }
+        } else {
+            try? inputNode.setVoiceProcessingEnabled(false)
+            echoCancellationActive = false
+        }
         let format = inputNode.outputFormat(forBus: 0)
         let tapFormat: AVAudioFormat? = (format.sampleRate > 0 && format.channelCount > 0) ? format : nil
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, _ in
@@ -393,6 +419,14 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         } else {
             DispatchQueue.main.async { [weak self] in self?.liveTranscript = "" }
         }
+    }
+
+    /// Immediately interrupt active TTS playback (barge-in) and start listening.
+    func bargeInAndListen() {
+        if isSpeaking {
+            stopSpeaking()
+        }
+        startRecording()
     }
 
     func stopRecording() {

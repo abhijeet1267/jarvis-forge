@@ -26,16 +26,17 @@
 
 ---
 
-## 3. Intelligent Local-First Model Routing Table
+## 3. Verified Host LM Studio Inventory (Measured `lms ls`, 2026-12-06 — 11 Models, 85.60 GB)
 
-| Task Type | Preferred Tier | Target Model (24 GB M5 Pro) | Fallback Chain | Cloud Escalation Policy |
+| Role in Vantage `ModelRouter` | Installed Local Model (`lms ls`) | Params / Arch | Size on Disk | 24 GB M5 Pro Fit |
 |---|---|---|---|---|
-| Simple commands & OS queries | Tier 0: Deterministic | `RulePlanner` (77 rules, <5 ms) | Local Fast (3B–4B) | Never |
-| Intent classification / memory tagging | Tier 1: Local Fast | Gemma 4 E4B / Qwen3-4B (MLX 4-bit) | Local General (8B) | Never |
-| Routine tool selection & short chat | Tier 2: Local General | Qwen3-8B (MLX 4-bit, ~45 tok/s) | RulePlanner clarification | Only on explicit user opt-in |
-| Complex coding / multi-step planning | Tier 3: Local Heavy | Qwen3-14B (MLX 4-bit, ~25 tok/s) | Auto-downgrade to `fast`/`8B` under thermal/RAM pressure | Explicit user authorization + PII scrub |
-| Screen / Image / PDF Vision | Tier 2V: Native + Local VLM | Apple Vision OCR + `AXUIElement` -> Qwen2.5-VL-7B (`mlx-vlm`) | OmniParser v2 -> Cloud VLM (opt-in) | Never send raw screenshots without consent |
-| ASR / TTS / VAD | Tier 1A: Local Audio | Silero VAD + Moonshine/Parakeet + Kokoro-82M | Apple `SFSpeechRecognizer` / `AVSpeechSynthesizer` | Never |
+| **Fast / Intent / Quick Chat** (`llm_fast_model`) | `lfm3-1.7b` | 1.7B (`lfm3`) | 1.10 GB | Always resident |
+| **General / Everyday Tool-Calling** (`llm_model`) | `qwen3.8-9b-distill` (fallback: `mist-8b`, 4.80 GB) | 9B (`qwen35`) / 8B (`qwen3`) | 5.78 GB | **Default daily driver** |
+| **Mid-Heavy Reasoning / Coding** (`llm_reasoning_model`) | `ternary-bonsai-2.5-27b` or `gemma-4-12b-it-heretic` | 27B ternary (`qwen35`) / 12B (`gemma4`) | 7.67 GB / 7.56 GB | Comfortable alongside audio/UI |
+| **Heavy Single-Task Coding** (`llm_coding_model`) | `qwen3.8-27b-mlx` (auto-downgraded to `fast` if free RAM <6 GB or thermal `.serious`) | 27B (`qwen3_5`) | 16.08 GB | Single-task only (unload others) |
+| **Local Memory Embeddings** (`llm_embed_model`) | `text-embedding-nomic-embed-text-v1.5` | Nomic BERT | 84.11 MB | Always resident |
+
+*Additional installed models on disk:* `qwen3.5-9b-heretic` (6.70 GB), `qwen3.8-9b-distill-uncensored-heretic` (6.41 GB), `inkling-2-mini-uncensored` (128x1.8B MoE, 13.34 GB), `qwen3.8-27b-darrellbest-heretic-mlx-g64-affine` (16.08 GB). *Ollama:* not installed.
 
 ---
 
