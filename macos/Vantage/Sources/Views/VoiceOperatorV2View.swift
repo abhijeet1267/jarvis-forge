@@ -67,7 +67,7 @@ struct VoiceOperatorV2View: View {
     @State private var draftTranscript = ""
     @State private var typedCommand = ""
     @AppStorage(VoiceOperatorV2View.handsFreeKey)
-    private var handsFreeOperator = false
+    private var handsFreeOperator = true
     @AppStorage(VoiceOperatorV2View.liveLoopKey)
     private var continuousConversation = false
 
@@ -236,11 +236,14 @@ struct VoiceOperatorV2View: View {
                 scheduleLiveLoopReopenIfNeeded()
             }
 
+            if UserDefaults.standard.object(forKey: VoiceService.speakRepliesKey) == nil {
+                voice.speakReplies = true
+            }
             Task { await chat.refreshCapability() }
             voice.refreshPermissionState()
         }
         .onChange(of: voice.liveTranscript) { live in
-            if voice.isRecording, !live.isEmpty {
+            if voice.isRecording, !isSending, !live.isEmpty {
                 draftTranscript = live
             }
         }
@@ -1382,21 +1385,21 @@ struct VoiceOperatorV2View: View {
         }
     }
 
-    /// In hands-free / live loop mode, automatically stop recording after ~1.8s of silence
-    /// once speech has been captured, so the user never has to click Stop.
+    /// In hands-free / live loop mode, automatically stop recording after ~1.25s of silence
+    /// once speech has been captured, so the user never has to click Stop or Send.
     private func armHandsFreeSilenceWatcher() {
         silenceWatcher?.cancel()
         silenceWatcher = Task { @MainActor in
             var lastSeen = ""
             var quietTicks = 0
-            for _ in 0..<50 { // up to 15 seconds max
-                try? await Task.sleep(nanoseconds: 300_000_000)
+            for _ in 0..<60 { // up to 15 seconds max
+                try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled, voice.isRecording, (handsFreeOperator || continuousConversation) else { return }
                 let current = voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
                     if current == lastSeen {
                         quietTicks += 1
-                        if quietTicks >= 6 { // ~1.8s silence after speech
+                        if quietTicks >= 5 { // ~1.25s silence after speech
                             stopListening()
                             return
                         }
@@ -1458,6 +1461,7 @@ struct VoiceOperatorV2View: View {
         let cleared = VoiceOperatorComposer.afterSend()
         draftTranscript = cleared.draftTranscript
         typedCommand = cleared.typedCommand
+        voice.clearLiveTranscript()
         let turnSource = voice.lastComposerWasSpeech ? "voice" : "native"
         voice.lastComposerWasSpeech = false
         Task {

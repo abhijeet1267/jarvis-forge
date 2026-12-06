@@ -256,3 +256,18 @@ def test_egress_declares_loopback_destination():
     verdict = EgressFirewall().check(f"http://{loopback_v4}:1234/v1/models", privacy_mode=True)
     assert verdict.allowed is True
     assert verdict.kind == LOOPBACK
+
+
+def test_stt_advantage_wake_alias_and_what_is_time_now(isolated_profile):
+    """Live voice regression: 'Advantage, what is time now?' must route to get_time."""
+    from jarvis.core.orchestrator import JarvisCore
+
+    core = JarvisCore()
+    for phrase in (
+        "Advantage, what is time now?",
+        "Vantage, what is time now?",
+        "Hey Advantage, time now",
+    ):
+        plan = core.planner.parse(phrase)
+        assert plan.actions, f"no action for {phrase!r}"
+        assert plan.actions[0].tool == "get_time", f"wrong tool for {phrase!r}: {plan.actions[0].tool}"

@@ -387,6 +387,14 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
     }
 
+    func clearLiveTranscript() {
+        if Thread.isMainThread {
+            liveTranscript = ""
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.liveTranscript = "" }
+        }
+    }
+
     func stopRecording() {
         guard isRecording else { return }
         stoppedByUser = true

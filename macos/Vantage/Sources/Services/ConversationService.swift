@@ -722,7 +722,8 @@ final class ConversationService: ObservableObject {
             // the Wikipedia fallback can return an article about a *different*
             // subject from the one that was asked about. Saying so is the
             // difference between an answer and something that looks like one.
-            if !meta.isModelAnswer && !text.isEmpty {
+            let isFallbackLookup = meta.tools.isEmpty || meta.tools == ["ask_question"]
+            if !meta.isModelAnswer && !aiAvailable && isFallbackLookup && !text.isEmpty {
                 text += "\n\n(That came from a lookup, not the AI model — no provider "
                     + "is configured, so this is the closest reference I have.)"
             }

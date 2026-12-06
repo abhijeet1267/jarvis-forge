@@ -44,7 +44,7 @@ log = get_logger("core.planner")
 _EXPLICIT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
     "vantage_explicit_workspace", default="")
 
-_WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage)[,.\s]+", re.I)
+_WAKE = re.compile(r"^\s*(hey\s+|ok\s+|okay\s+)?(jarvis|vantage|advantage)[,.\s]+", re.I)
 _WS = re.compile(r"\s+")
 
 #: The file workspace a sentence resolves against. Kept in one place so an
@@ -1551,7 +1551,8 @@ class RulePlanner:
         #: like "what time should I leave if the trip takes 45 minutes?" was answered
         #: with the wall clock instead of reaching the model that had the context. The
         #: clock question has to be *about the clock* -- not merely contain the noun.
-        if re.search(r"\b(what time|the time|current time|what.s the date|today.s date|"
+        if re.search(r"\b(what time|what(?:'s|\s+is)\s+time|the time|current time|"
+                     r"time\s+(?:now|right\s+now)|what.s the date|today.s date|"
                      r"what date is it|what.s today|what day is it)\b", text):
             if re.search(r"\b(should|shall|would|could|can|will|do i|to (leave|go|arrive|start|finish))\b",
                          text):
