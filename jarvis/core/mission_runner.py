@@ -34,6 +34,7 @@ import dis
 import hashlib
 import inspect
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -63,6 +64,29 @@ class StepOutcome:
     ok: bool
     detail: str = ""
     verification: Optional[Verification] = None
+
+
+@dataclass
+class MissionBudget:
+    """Execution budget caps for autonomous missions (Stage 4).
+
+    When any configured bound is reached while pending steps remain, the runner
+    cleanly pauses the mission (``MissionState.PAUSED``) at a resumable
+    checkpoint rather than running unboundedly or marking work failed.
+    """
+
+    max_steps: Optional[int] = None
+    max_waves: Optional[int] = None
+    max_wall_seconds: Optional[float] = None
+
+    def exceeded_reason(self, *, steps_run: int, waves_run: int, elapsed_s: float) -> str:
+        if self.max_steps is not None and steps_run >= int(self.max_steps):
+            return f"step budget reached ({steps_run}/{int(self.max_steps)} steps)"
+        if self.max_waves is not None and waves_run >= int(self.max_waves):
+            return f"wave budget reached ({waves_run}/{int(self.max_waves)} waves)"
+        if self.max_wall_seconds is not None and elapsed_s >= float(self.max_wall_seconds):
+            return f"wall-clock budget reached ({elapsed_s:.2f}s/{float(self.max_wall_seconds):.2f}s)"
+        return ""
 
 
 @dataclass
@@ -474,9 +498,41 @@ class MissionRunner:
         self._confirmations = confirmations
 
     # -- public -------------------------------------------------------------
+    def checkpoint_snapshot(self, mission_id: str) -> Dict[str, Any]:
+        """Structured resumable checkpoint summary for one mission."""
+        from .scheduler import ready_steps
+
+        mission = self.service.get(mission_id)
+        if mission is None:
+            raise ValueError(f"no mission {mission_id!r}")
+        done = [s.step_id for s in mission.steps if s.status == "done"]
+        failed = [s.step_id for s in mission.steps if s.status == "failed"]
+        skipped = [s.step_id for s in mission.steps if s.status == "skipped"]
+        pending = [s.step_id for s in mission.steps if s.status not in ("done", "failed", "skipped")]
+        next_ready = [s.step_id for s in ready_steps(mission.steps)] if not mission.is_terminal else []
+        resumable = MissionState(mission.state) in (
+            MissionState.PAUSED, MissionState.BLOCKED, MissionState.RECOVERING,
+            MissionState.PLANNED, MissionState.AWAITING_APPROVAL,
+        )
+        return {
+            "mission_id": mission.mission_id,
+            "state": mission.state,
+            "plan_revision": mission.plan_revision,
+            "completed_steps": done,
+            "pending_steps": pending,
+            "failed_steps": failed,
+            "skipped_steps": skipped,
+            "next_ready_steps": next_ready,
+            "condition_summary": mission.condition_summary(),
+            "verdict": mission.verdict(),
+            "resumable": resumable,
+            "reason": mission.reason,
+        }
+
     async def run(self, mission_id: str, *, verifiers: Optional[Dict[str, Verifier]] = None,
                   actor: str = "mission_runner",
-                  approval: Optional[Dict[str, Any]] = None) -> Mission:
+                  approval: Optional[Dict[str, Any]] = None,
+                  budget: Optional[MissionBudget] = None) -> Mission:
         """Plan -> gate -> execute -> verify, one step at a time.
 
         Stops at the first blocked step or failed execution. It does not guess
@@ -487,6 +543,8 @@ class MissionRunner:
             raise ValueError(f"no mission {mission_id!r}")
 
         verifiers = dict(verifiers or {})
+        started_at = time.monotonic()
+        steps_executed = 0
 
         # A finished mission does not run again. Without this the loop below ran
         # any step that was not already done/skipped, so `run()` on a CANCELLED
@@ -550,6 +608,17 @@ class MissionRunner:
         for step in mission.steps:
             if step.status in ("done", "skipped"):
                 continue
+
+            if budget is not None:
+                cap_reason = budget.exceeded_reason(
+                    steps_run=steps_executed,
+                    waves_run=steps_executed,
+                    elapsed_s=time.monotonic() - started_at,
+                )
+                if cap_reason:
+                    return self.service.transition(
+                        mission_id, MissionState.PAUSED, actor=actor,
+                        reason=f"mission paused at budget checkpoint: {cap_reason}")
 
             # A step that already finished is not repeated: resuming a mission must
             # not re-run a side effect that already happened. The `done`/`skipped`
@@ -781,6 +850,7 @@ class MissionRunner:
             kind = (StepOutcomeKind.SUCCEEDED if outcome.ok else
                     StepOutcomeKind.NOT_ATTACHED if not outcome.ran else
                     StepOutcomeKind.FAILED)
+            steps_executed += 1
             mission = self.service.mark_step(
                 mission_id, step.step_id,
                 status="done" if outcome.ok else "failed",
@@ -843,7 +913,8 @@ class MissionRunner:
                            actor: str = "mission_runner",
                            approval: Optional[Dict[str, Any]] = None,
                            max_concurrent: int = 4,
-                           step_timeout: Optional[float] = None) -> Mission:
+                           step_timeout: Optional[float] = None,
+                           budget: Optional[MissionBudget] = None) -> Mission:
         """Run eligible steps concurrently, honouring dependencies and resources.
 
         The difference from `run` is ordering, not authority: every step still
@@ -867,6 +938,9 @@ class MissionRunner:
             raise ValueError(f"no mission {mission_id!r}")
         verifiers = dict(verifiers or {})
 
+        if MissionState(mission.state) in _TERMINAL_STATES:
+            return mission
+
         if MissionState(mission.state) is MissionState.DRAFT:
             mission = self.service.transition(mission_id, MissionState.PLANNED,
                                               actor=actor, reason="plan accepted")
@@ -878,10 +952,19 @@ class MissionRunner:
             mission = self.service.transition(
                 mission_id, MissionState.RUNNING, actor=actor,
                 reason="eligible steps may run concurrently")
+        elif MissionState(mission.state) in (MissionState.PAUSED,
+                                             MissionState.BLOCKED,
+                                             MissionState.RECOVERING):
+            mission = self.service.transition(
+                mission_id, MissionState.RUNNING, actor=actor,
+                reason="resuming concurrent mission from checkpoint")
 
         from .scheduler import _FINISHED, ready_steps
 
         semaphore = asyncio.Semaphore(max(1, int(max_concurrent)))
+        started_at = time.monotonic()
+        waves_executed = 0
+        steps_executed = 0
 
         async def run_one(step):
             async with semaphore:
@@ -944,6 +1027,21 @@ class MissionRunner:
                     return self._settle_terminal(latest, actor=actor)
                 break
 
+            if budget is not None:
+                cap_reason = budget.exceeded_reason(
+                    steps_run=steps_executed,
+                    waves_run=waves_executed,
+                    elapsed_s=time.monotonic() - started_at,
+                )
+                if cap_reason:
+                    return self.service.transition(
+                        mission_id, MissionState.PAUSED, actor=actor,
+                        reason=f"mission paused at budget checkpoint: {cap_reason}")
+                if budget.max_steps is not None:
+                    remaining = max(0, int(budget.max_steps) - steps_executed)
+                    if remaining < len(batch):
+                        batch = batch[:remaining]
+
             # `return_exceptions=True` so one step's guard raising (a defect in
             # the gate or the executor, or the step task itself being cancelled)
             # cannot abort the siblings mid-write while the mission is left in
@@ -952,6 +1050,8 @@ class MissionRunner:
             # leaving a row nothing will ever move again.
             outcomes = await asyncio.gather(
                 *[run_one(step) for step in batch], return_exceptions=True)
+            waves_executed += 1
+            steps_executed += len(batch)
 
             # A cancel that arrives during the wave is the settle point. The
             # order here matters: a slow step's own success record lands in the

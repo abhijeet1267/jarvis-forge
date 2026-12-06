@@ -483,7 +483,7 @@ PHONE_DENIED = frozenset({
 #: run, cancel, steer and approve work on the operator's machine. Reading a
 #: mission back is the one thing a companion needs; acting on it is not.
 PHONE_DENIED_MISSION_SUFFIXES = (
-    "/run", "/cancel", "/steer", "/steer/preview", "/transition", "/resume",
+    "/run", "/cancel", "/pause", "/steer", "/steer/preview", "/transition", "/resume",
     "/leases", "/shadow", "/decide", "/revoke",
 )
 

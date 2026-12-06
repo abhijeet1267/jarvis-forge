@@ -427,6 +427,44 @@ def build_router(require_auth) -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc))
         return _dump(mission)
 
+    @router.post("/{mission_id}/pause")
+    async def pause_mission(mission_id: str,
+                            body: Dict[str, Any] = Body(None)) -> Dict[str, Any]:
+        """Pause a running mission cleanly at its current wave/step checkpoint."""
+        service = _service()
+        reason = str((body or {}).get("reason") or "paused by the operator")
+        try:
+            mission = service.transition(
+                mission_id, MissionState.PAUSED, actor="user", reason=reason)
+        except MissionTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return _dump(mission) | {"checkpoint": MissionRunner(service).checkpoint_snapshot(mission_id)}
+
+    @router.get("/{mission_id}/checkpoint")
+    async def mission_checkpoint(mission_id: str) -> Dict[str, Any]:
+        """Read-only resumable checkpoint summary for one mission."""
+        service = _service()
+        try:
+            return MissionRunner(service).checkpoint_snapshot(mission_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @router.get("/{mission_id}/verify-report")
+    async def mission_verify_report(
+        mission_id: str,
+        repo_path: str = "",
+        require_evidence: bool = False,
+    ) -> Dict[str, Any]:
+        """Run the independent MissionVerifierAgent audit over one mission."""
+        from ..core.mission_verifier import MissionVerifierAgent
+
+        mission = _service().get(mission_id)
+        if mission is None:
+            raise HTTPException(status_code=404, detail=f"no mission {mission_id!r}")
+        report = MissionVerifierAgent().audit(
+            mission, repo_path=repo_path.strip(), require_evidence=require_evidence)
+        return report.to_dict()
+
     @router.get("/{mission_id}/receipt")
     async def mission_receipt(mission_id: str) -> Dict[str, Any]:
         """An exportable Outcome Receipt: what was done, and what proves it.
@@ -642,6 +680,31 @@ def build_router(require_auth) -> APIRouter:
             if approval is not None and not isinstance(approval, dict):
                 raise HTTPException(status_code=422, detail="approval must be an object")
 
+            raw_budget = body.get("budget")
+            budget = None
+            if raw_budget is not None:
+                if not isinstance(raw_budget, dict):
+                    raise HTTPException(status_code=422, detail="budget must be an object")
+                from ..core.mission_runner import MissionBudget
+                try:
+                    budget = MissionBudget(
+                        max_steps=(int(raw_budget["max_steps"])
+                                   if raw_budget.get("max_steps") is not None else None),
+                        max_waves=(int(raw_budget["max_waves"])
+                                   if raw_budget.get("max_waves") is not None else None),
+                        max_wall_seconds=(float(raw_budget["max_wall_seconds"])
+                                          if raw_budget.get("max_wall_seconds") is not None else None),
+                    )
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=422, detail="budget fields must be numeric")
+
+            step_timeout = body.get("step_timeout")
+            if step_timeout is not None:
+                try:
+                    step_timeout = float(step_timeout)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=422, detail="step_timeout must be a number")
+
             # `run_parallel` was fully written -- bounded by a semaphore, ordered by
             # `scheduler.ready_steps`, every step still gated and leased exactly as in
             # the sequential path -- and had no caller anywhere in the tree. A mission
@@ -658,10 +721,11 @@ def build_router(require_auth) -> APIRouter:
                                         detail="max_concurrent must be an integer")
                 mission = await runner.run_parallel(
                     mission_id, verifiers=verifiers, approval=approval,
-                    max_concurrent=max_concurrent)
+                    max_concurrent=max_concurrent, step_timeout=step_timeout,
+                    budget=budget)
             else:
                 mission = await runner.run(mission_id, verifiers=verifiers,
-                                           approval=approval)
+                                           approval=approval, budget=budget)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         return _dump(mission)
