@@ -36,6 +36,7 @@ from . import (
     knowledge,
     laptop_center,
     mcp_tools,
+    media,
     n8n_tools,
     memory_controls,
     memory_tools,
@@ -100,6 +101,7 @@ def _all_specs():
         *desktop.SPECS,
         *desktop_native.SPECS,
         *browser_tools.SPECS,
+        *media.SPECS,
     ]
 
 

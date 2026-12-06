@@ -50,7 +50,7 @@ __all__ = [
 
 #: The services a connection record may name. Narrowing this is what keeps the
 #: store from becoming a general secret vault.
-KNOWN_SERVICES = ("ai_studio", "actionmesh")
+KNOWN_SERVICES = ("ai_studio", "actionmesh", "browser_site")
 
 #: The env var that both selects the test namespace and, in tests, the prefix.
 TEST_PREFIX_ENV = "VANTAGE_CRED_TEST_PREFIX"

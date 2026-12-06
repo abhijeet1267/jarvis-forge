@@ -411,12 +411,244 @@ async def browser_save(ctx: ToolContext, url: str = "", path: str = "") -> Any:
     )
 
 
+_OTP_MARKERS = (
+    "two-factor", "2fa", "one-time", "verification code", "authenticator",
+    "enter the code", "security code", "captcha", "verify you are human",
+    "confirm your identity", "passkey",
+)
+
+
+def _origin(url: str) -> tuple:
+    """Return canonical (scheme, hostname, port) for exact host-binding checks."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse((url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+    return (scheme, host, port)
+
+
+def _scrub(text: str, *secrets: str) -> str:
+    cleaned = str(text or "")
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "[redacted]")
+    return cleaned
+
+
+def _parse_login_secret(raw_secret: str, scope: str = "") -> tuple:
+    """Parse stored Keychain payload into (username, password) without logging."""
+    import json as _json
+
+    s = raw_secret or ""
+    if s.startswith("{"):
+        try:
+            obj = _json.loads(s)
+            if isinstance(obj, dict):
+                return str(obj.get("username") or scope or ""), str(obj.get("password") or "")
+        except ValueError:
+            pass
+    if "\n" in s:
+        u, p = s.split("\n", 1)
+        return u.strip(), p
+    return (scope or "").strip(), s
+
+
+async def browser_login(
+    ctx: ToolContext,
+    site: str = "",
+    connection_id: str = "",
+    username_selector: str = "input[type=email], input[name*=user], input[name*=login], input[name*=email]",
+    password_selector: str = "input[type=password]",
+    submit_selector: str = "button[type=submit], input[type=submit]",
+    browser_session: str = "",
+) -> Any:
+    """Log into a site using an owner-stored Keychain credential bound to the exact host.
+
+    **Credential isolation invariant (§0 / §3.3 / W8):**
+    - Credentials are fetched strictly from :class:`CredentialStore` bound to
+      ``service="browser_site"`` and the exact registered endpoint.
+    - Before releasing or typing any secret, the landed browser URL's origin
+      (scheme + host + port) MUST match the stored endpoint; redirects or wrong
+      hosts are refused with ``ConnectionMismatch``.
+    - The secret is typed directly by the browser controller and NEVER returned
+      in ``ActionResult``, logs, audit records, or model context.
+    - OTP, 2FA, passkey, or CAPTCHA challenges pause cleanly for the owner.
+    """
+    from .browser_controller import PLAYWRIGHT_AVAILABLE
+    from ..security.credential_store import (
+        ConnectionMismatch,
+        CredentialError,
+        get_credential_store,
+    )
+
+    if not PLAYWRIGHT_AVAILABLE:
+        return _not_available("browser_login", ctx.device_id)
+
+    store = get_credential_store()
+    conns = [c for c in store.list_connections() if c.service == "browser_site" and not c.revoked]
+    rec = None
+    wanted_id = (connection_id or "").strip()
+    wanted_site = (site or "").strip().lower()
+    if wanted_id:
+        rec = next((c for c in conns if c.connection_id == wanted_id), None)
+    elif wanted_site:
+        for c in conns:
+            c_host = _origin(c.endpoint)[1]
+            if wanted_site == c_host or wanted_site in c_host or wanted_site == c.connection_id.lower():
+                rec = c
+                break
+    if rec is None:
+        return fail(
+            "browser_login",
+            f"No stored browser login credential was found for {wanted_site or wanted_id or 'that site'}. "
+            "Add it in Settings → Connections (macOS Keychain) first — never type passwords into chat.",
+            device=ctx.device_id,
+            needs_owner_step=True,
+            step="add_credential",
+        )
+
+    # Open the registered endpoint if no session is active yet.
+    session_id, refusal = _session_for(ctx, browser_session)
+    if refusal is not None:
+        opened = await browser_open(ctx, url=rec.endpoint)
+        if not opened.ok:
+            return opened
+        session_id = opened.output.get("browser_session") or ""
+        if not session_id:
+            return fail("browser_login", "Could not establish a browser session for login.",
+                        device=ctx.device_id)
+
+    # Verify the actual landed URL matches the stored endpoint BEFORE releasing the secret.
+    cur = await _controller().current_url(session_id)
+    landed_url = (cur.output or {}).get("url") if cur.ok else ""
+    if not landed_url:
+        return fail("browser_login", "Could not verify the current browser URL before login; secret withheld.",
+                    device=ctx.device_id, browser_session=session_id)
+    if _origin(landed_url) != _origin(rec.endpoint):
+        return fail(
+            "browser_login",
+            f"ConnectionMismatch: browser is on {landed_url!r}, which does not match the "
+            f"credential's bound endpoint {rec.endpoint!r}. Secret was withheld.",
+            device=ctx.device_id,
+            browser_session=session_id,
+            mismatch=True,
+            expected_origin=_origin(rec.endpoint)[1],
+            actual_origin=_origin(landed_url)[1],
+        )
+
+    # Release the scoped secret strictly bound to service + exact endpoint.
+    try:
+        scoped = store.use_credential(
+            rec.connection_id,
+            expected_service="browser_site",
+            expected_endpoint=rec.endpoint,
+        )
+    except (ConnectionMismatch, CredentialError) as exc:
+        return fail("browser_login", f"Credential refused: {exc}", device=ctx.device_id,
+                    browser_session=session_id)
+
+    username, password = _parse_login_secret(scoped.secret, rec.scope)
+    if not password:
+        return fail("browser_login", "Stored credential did not contain a password.",
+                    device=ctx.device_id, browser_session=session_id)
+
+    ctrl = _controller()
+    password_ref = password
+    try:
+        if username and username_selector:
+            u_res = await ctrl.type_text(session_id, username_selector, username)
+            if not u_res.ok:
+                return fail(
+                    "browser_login",
+                    _scrub(f"Could not fill username field: {u_res.error or u_res.message}", password_ref, scoped.secret),
+                    device=ctx.device_id,
+                    browser_session=session_id,
+                )
+        p_res = await ctrl.type_text(session_id, password_selector, password)
+        if not p_res.ok:
+            return fail(
+                "browser_login",
+                _scrub(f"Could not fill password field: {p_res.error or p_res.message}", password_ref, scoped.secret),
+                device=ctx.device_id,
+                browser_session=session_id,
+            )
+        if submit_selector:
+            s_res = await ctrl.click(session_id, submit_selector)
+            if not s_res.ok:
+                return unverified(
+                    "browser_login",
+                    _scrub(f"Filled credentials on {_origin(landed_url)[1]}, but submit could not be clicked: {s_res.error or s_res.message}", password_ref, scoped.secret),
+                    device=ctx.device_id,
+                    browser_session=session_id,
+                    site=_origin(landed_url)[1],
+                )
+    finally:
+        password = ""
+
+    # Read back post-submit state to check for OTP/2FA/CAPTCHA.
+    after_read = await ctrl.read_page(session_id)
+    after_url_res = await ctrl.current_url(session_id)
+    after_url = (after_url_res.output or {}).get("url") if after_url_res.ok else landed_url
+    page_text = ((after_read.output or {}).get("text") or "").lower() if after_read.ok else ""
+
+    if any(marker in page_text for marker in _OTP_MARKERS):
+        return unverified(
+            "browser_login",
+            f"Submitted credentials on {_origin(landed_url)[1]}, and the site is asking for "
+            "OTP / 2FA / CAPTCHA verification. Please complete that step directly in the browser.",
+            device=ctx.device_id,
+            browser_session=session_id,
+            site=_origin(landed_url)[1],
+            url=_scrub(after_url, password_ref, scoped.secret),
+            needs_owner_step=True,
+            step="otp_or_2fa",
+        )
+
+    return ok(
+        "browser_login",
+        f"Submitted stored login for {_origin(landed_url)[1]} using Keychain connection '{rec.connection_id}'.",
+        device=ctx.device_id,
+        verified=bool(after_url),
+        browser_session=session_id,
+        site=_origin(landed_url)[1],
+        url=_scrub(after_url, password_ref, scoped.secret),
+        connection_id=rec.connection_id,
+    )
+
+
 #: The tools, and the tier each one sits at.
 #:
 #: Clicking and typing are EXTERNAL and confirmation-gated. A page can ask
 #: for a click, and a click can send an email; the person approves it. The
 #: page's own text is never that approval.
 SPECS: List[tuple] = [
+    (
+        ToolSpec(
+            name="browser_login",
+            description=(
+                "Log into an authorized website using a host-bound macOS Keychain "
+                "credential. Refuses host mismatches/redirects, pauses on OTP/2FA/CAPTCHA, "
+                "and never exposes secrets to the model, logs, or audit."
+            ),
+            agent="laptop",
+            risk=RiskLevel.EXTERNAL,
+            reversible=False,
+            requires_confirmation=True,
+            parameters={
+                "site": "string",
+                "connection_id": "string",
+                "username_selector": "string",
+                "password_selector": "string",
+                "submit_selector": "string",
+                "browser_session": "string",
+            },
+            required_parameters=[],
+            tags=["browser", "auth", "write"],
+        ),
+        browser_login,
+    ),
     (
         ToolSpec(
             name="browser_open",

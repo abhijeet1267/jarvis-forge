@@ -33,7 +33,7 @@ class AiStudioClient(ServiceClient):
     """Talks to AI Studio. Construct with ``base_url`` and a scoped credential."""
 
     service_name = "ai_studio"
-    capabilities = ("list_models", "loaded", "inference")
+    capabilities = ("list_models", "loaded", "inference", "generate_image")
 
     #: The URL paths for each capability. Discovery is shared; the rest are
     #: AI Studio's.
@@ -42,6 +42,7 @@ class AiStudioClient(ServiceClient):
         "list_models": "/vantage/v1/models",
         "loaded": "/vantage/v1/models/loaded",
         "inference": "/vantage/v1/inference",
+        "generate_image": "/vantage/v1/images/generations",
     }
 
     def _endpoint(self, capability: str) -> str:
@@ -145,6 +146,58 @@ class AiStudioClient(ServiceClient):
                 detail="AI Studio's loaded model id was not a string; it was refused.")
         return self.LoadedResult(status=Status.SUCCEEDED, loaded=loaded,
                                  model_id=model_id, detail=detail)
+
+    @dataclass(frozen=True)
+    class ImageResult:
+        status: Status
+        image_bytes: bytes = b""
+        model_id: str = ""
+        outcome_unknown: bool = False
+        detail: str = ""
+
+        @property
+        def ok(self) -> bool:
+            return self.status is Status.SUCCEEDED and bool(self.image_bytes)
+
+    def generate_image(self, prompt: str, *, size: str = "1024x1024",
+                       model: str = "") -> "AiStudioClient.ImageResult":
+        """Request one image generation from AI Studio (consequential)."""
+        import base64
+
+        if not isinstance(prompt, str) or not prompt.strip():
+            return self.ImageResult(status=Status.REJECTED,
+                                    detail="image generation needs a non-empty prompt.")
+        payload: Dict[str, Any] = {"prompt": prompt.strip(), "size": size or "1024x1024"}
+        if model:
+            payload["model"] = model
+        status, envelope, detail = self.call("generate_image", payload, consequential=True)
+        if status is not Status.SUCCEEDED:
+            unknown = status in (Status.TIMEOUT, Status.DROPPED)
+            return self.ImageResult(status=status, outcome_unknown=unknown, detail=detail)
+        b64_data = envelope.result.get("b64_json")
+        if not isinstance(b64_data, str) or not b64_data.strip():
+            data_list = envelope.result.get("data")
+            if isinstance(data_list, list) and data_list and isinstance(data_list[0], Mapping):
+                b64_data = data_list[0].get("b64_json")
+        if not isinstance(b64_data, str) or not b64_data.strip():
+            return self.ImageResult(
+                status=Status.REJECTED,
+                detail="AI Studio's image response had no base64 'b64_json' payload; it was refused.",
+            )
+        try:
+            raw = base64.b64decode(b64_data, validate=True)
+        except Exception:
+            return self.ImageResult(
+                status=Status.REJECTED,
+                detail="AI Studio returned malformed base64 image data; it was refused.",
+            )
+        model_id = envelope.result.get("model", "")
+        return self.ImageResult(
+            status=Status.SUCCEEDED,
+            image_bytes=raw,
+            model_id=model_id if isinstance(model_id, str) else "",
+            detail=detail,
+        )
 
     def infer(self, prompt: str, *, model: str = "",
               max_tokens: Optional[int] = None) -> "AiStudioClient.InferenceResult":

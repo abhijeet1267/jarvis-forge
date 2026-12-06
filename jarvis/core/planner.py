@@ -282,6 +282,9 @@ class RulePlanner:
             # Ahead of the file rules: "copy hello to the clipboard" was read as a
             # copy_file from a file called "hello".
             self._clipboard,
+            # Ahead of _copy_move: "move cursor to 500, 300" would otherwise be read
+            # as move_file(source="cursor", destination="500, 300").
+            self._desktop_pointer,
             self._copy_move,
             # Ahead of the file rules for the same reason the clipboard is: "type
             # X" and "write X" would otherwise be read as a file write. This
@@ -293,6 +296,8 @@ class RulePlanner:
             self._close_app,
             self._find_and_open,
             self._open_standard_folder,
+            self._media_and_image,
+            self._browser_login,
             self._open_url,
             self._page_actions,
             self._read_page,
@@ -2654,6 +2659,138 @@ class RulePlanner:
             return Intent("browser_click", tool="browser_click",
                           params={"selector": selector})
 
+        return None
+
+    def _media_and_image(self, text: str, raw: str) -> Optional[Intent]:
+        """Music playback, volume control, and AI Studio image generation (§3.1)."""
+        # --- AI Studio / image generation ----------------------------------
+        # Explicit creation verb + image/picture/photo noun, never an existing path.
+        if re.search(r"\b(create|generate|make|render|paint)\b", text) and re.search(
+            r"\b(image|images|picture|pictures|photo|photos|illustration|artwork)\b", text
+        ) and not re.search(r"/\S+\.(?:png|jpg|jpeg|gif|webp)", raw, re.I):
+            provider = "ai_studio" if re.search(r"\bai\s*studio\b", text) else "ai_studio"
+            prompt = re.sub(
+                r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?"
+                r"(?:create|generate|make|render|paint)\s+(?:me\s+)?(?:an?\s+|the\s+)?", "", raw, flags=re.I
+            )
+            prompt = re.sub(
+                r"\b(?:from|using|with|in|via)\s+(?:local\s+)?ai\s*studio\b", "", prompt, flags=re.I
+            ).strip()
+            prompt = re.sub(
+                r"\b(?:and\s+give(?:\s+it)?(?:\s+to\s+me)?|and\s+show(?:\s+it)?(?:\s+to\s+me)?)\s*$", "", prompt, flags=re.I
+            ).strip()
+            prompt = re.sub(
+                r"^(?:image|picture|photo|illustration|artwork)\s+(?:of\s+)?", "", prompt, flags=re.I
+            ).strip()
+            prompt = re.sub(
+                r"\s+(?:image|picture|photo|illustration|artwork)$", "", prompt, flags=re.I
+            ).strip(" .!?")
+            if prompt:
+                return Intent("create_image", tool="create_image",
+                              params={"prompt": prompt, "provider": provider}, confidence=0.92)
+            return Intent("create_image", note="Describe what image you want me to create.")
+
+        # --- Volume ---------------------------------------------------------
+        if re.search(r"\b(mute\s+(?:the\s+)?(?:volume|audio|sound)|volume\s+(?:to\s+)?0)\b", text):
+            return Intent("set_volume", tool="set_volume", params={"level": 0}, confidence=0.92)
+        vol = re.search(
+            r"\b(?:set|turn|change|adjust|put)?\s*(?:the\s+)?volume\s*(?:to|at|up\s+to|down\s+to)?\s*(\d{1,3})\s*%?\b",
+            text,
+        )
+        if vol:
+            return Intent("set_volume", tool="set_volume",
+                          params={"level": max(0, min(100, int(vol.group(1))))}, confidence=0.92)
+
+        # --- Music / Media --------------------------------------------------
+        player = "spotify" if "spotify" in text else "music"
+        if re.search(r"\b(?:what(?:'s|\s+is)?\s+(?:song\s+is\s+)?playing|now\s+playing|current\s+(?:song|track))\b", text):
+            return Intent("music_now_playing", tool="music_now_playing", params={"player": player}, confidence=0.92)
+        if re.search(r"\b(?:pause|stop)\s+(?:the\s+)?(?:music|song|track|playback|spotify|apple\s+music)\b", text):
+            return Intent("music_pause", tool="music_pause", params={"player": player}, confidence=0.92)
+        if re.search(r"\b(?:next|skip)\s+(?:the\s+|this\s+)?(?:song|track)\b", text):
+            return Intent("music_next", tool="music_next", params={"player": player}, confidence=0.92)
+        if re.search(r"\b(?:previous|last|back)\s+(?:song|track)\b", text):
+            return Intent("music_previous", tool="music_previous", params={"player": player}, confidence=0.92)
+        play_m = re.match(
+            r"^\s*(?:please\s+)?(?:play|resume)\s+(?P<what>.+?)\s*$", raw, re.I
+        )
+        if play_m:
+            what = play_m.group("what").strip(" .!?")
+            if not re.search(r"\b(email|mail|message|file|script|test|workflow)\b", what, re.I):
+                cleaned = re.sub(r"\b(?:in|on)\s+(?:apple\s+music|spotify|music)\b", "", what, flags=re.I).strip()
+                cleaned = re.sub(r"^(?:some|the|my)?\s*(?:music|songs?|tracks?)\s*$", "", cleaned, flags=re.I).strip()
+                return Intent("music_play", tool="music_play",
+                              params={"query": cleaned, "player": player}, confidence=0.9)
+        return None
+
+    def _browser_login(self, text: str, raw: str) -> Optional[Intent]:
+        """Route explicit site login requests to Keychain-backed browser_login (§3.3)."""
+        if re.search(r"\b(login\s+item|at\s+login|from\s+login|boot|startup)\b", text):
+            return None
+        m = re.search(
+            r"\b(?:log\s*(?:me\s+)?in|sign\s*(?:me\s+)?in)\s+(?:to|into|on|at)\s+(?P<site>[A-Za-z0-9._-]+)",
+            raw, re.I,
+        )
+        if not m:
+            m = re.search(
+                r"\bopen\s+(?P<site>[A-Za-z0-9._-]+)\s+and\s+(?:log|sign)\s*(?:me\s+)?in\b",
+                raw, re.I,
+            )
+        if not m:
+            return None
+        site = m.group("site").strip(" .!?")
+        if not site:
+            return None
+        return Intent("browser_login", tool="browser_login", params={"site": site}, confidence=0.92)
+
+    def _desktop_pointer(self, text: str, raw: str) -> Optional[Intent]:
+        """Deterministic voice routing for cursor move, scroll, and shortcuts (§3.5)."""
+        move = re.search(
+            r"\bmove\s+(?:the\s+)?(?:cursor|mouse|pointer)\s+to\s+(-?\d+(?:\.\d+)?)\s*(?:,|\s+)\s*(-?\d+(?:\.\d+)?)\b",
+            text,
+        )
+        if move:
+            return Intent(
+                "desktop_move_pointer",
+                tool="desktop_move_pointer",
+                params={"x": float(move.group(1)), "y": float(move.group(2))},
+                confidence=0.92,
+            )
+        scroll = re.search(
+            r"\bscroll\s+(up|down)(?:\s+(\d+)\s*(?:lines?)?)?\s+at\s+(-?\d+(?:\.\d+)?)\s*(?:,|\s+)\s*(-?\d+(?:\.\d+)?)\b",
+            text,
+        )
+        if scroll:
+            direction = scroll.group(1).lower()
+            amount = int(scroll.group(2) or 3)
+            lines = amount if direction == "up" else -amount
+            return Intent(
+                "desktop_scroll",
+                tool="desktop_scroll",
+                params={"x": float(scroll.group(3)), "y": float(scroll.group(4)), "lines": lines},
+                confidence=0.9,
+            )
+        shortcut = re.match(
+            r"^\s*(?:please\s+)?(?:press|hit)\s+(?P<combo>(?:(?:command|cmd|control|ctrl|option|opt|alt|shift)[\s+]+)+[a-z0-9])\s*$",
+            text,
+        )
+        if shortcut:
+            tokens = [t for t in re.split(r"[\s+]+", shortcut.group("combo").strip()) if t]
+            mod_map = {
+                "command": "cmd", "cmd": "cmd",
+                "control": "ctrl", "ctrl": "ctrl",
+                "option": "opt", "opt": "opt", "alt": "opt",
+                "shift": "shift",
+            }
+            mods = [mod_map[t] for t in tokens[:-1] if t in mod_map]
+            key = tokens[-1]
+            if mods and key:
+                return Intent(
+                    "desktop_shortcut",
+                    tool="desktop_shortcut",
+                    params={"modifiers": mods, "key": key},
+                    confidence=0.9,
+                )
         return None
 
     def _availability(self, text: str, raw: str) -> Optional[Intent]:
