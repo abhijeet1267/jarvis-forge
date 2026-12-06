@@ -493,19 +493,41 @@ async def desktop_press_element(ctx: ToolContext, application: str = "",
                                 screenshot_path: str = "",
                                 screen_width: float = 1440.0,
                                 screen_height: float = 900.0,
+                                expected_state_hash: str = "",
+                                current_state_snapshot: Optional[Dict[str, Any]] = None,
                                 **_: Any) -> Any:
     """Press a UI element through its Accessibility action (AXPress).
 
     Preferred over a coordinate click: it is the interface the application
     itself publishes, so it cannot miss by a pixel and works without knowing
-    where the element is on screen. When AXPress reports ``target_not_found``
-    and OCR word-boxes (or a ``screenshot_path`` for :mod:`jarvis.vision.ocr`)
-    are supplied, falls back to target-bound OCR coordinates (B4), asking an
+    where the element is on screen. When ``expected_state_hash`` is supplied
+    (Stage 3 TOCTOU gate), verifies the live UI target hash before pressing and
+    aborts if the window or element shifted. When AXPress reports
+    ``target_not_found`` and OCR word-boxes (or ``screenshot_path``) are
+    supplied, falls back to target-bound OCR coordinates (B4), asking an
     explicit spoken disambiguation question whenever 2+ matches appear.
     """
     if not keyword:
         return fail("desktop_press_element",
                     "A semantic press needs the element's text or label.", device=ctx.device_id)
+    if expected_state_hash:
+        from ..vision.state_hash import verify_ui_state_unchanged
+
+        snap = current_state_snapshot
+        if snap is None:
+            obs = executor.read_element(application, keyword, role=role) or {}
+            snap = {
+                "bundle_id": obs.get("bundle_id") or application,
+                "window_title": obs.get("window_title") or "",
+                "element_role": obs.get("role") or role,
+                "element_label": obs.get("title") or obs.get("label") or keyword,
+                "bounds": obs.get("bounds"),
+                "ocr_excerpt": obs.get("value") or "",
+            }
+        unchanged, reason = verify_ui_state_unchanged(expected_state_hash, snap)
+        if not unchanged:
+            return fail("desktop_press_element", reason, device=ctx.device_id,
+                        toctou_aborted=True)
     result = executor.press_element(application, keyword, role=role,
                                     expect_window_id=expect_window_id,
                                     expect_pid=expect_pid)
@@ -1053,7 +1075,8 @@ SPECS = [
             parameters={"application": "string", "keyword": "string", "role": "string",
                         "expect_window_id": "integer", "expect_pid": "integer",
                         "ocr_boxes": "list", "screenshot_path": "string",
-                        "screen_width": "number", "screen_height": "number"},
+                        "screen_width": "number", "screen_height": "number",
+                        "expected_state_hash": "string"},
             required_parameters=("keyword",),
             tags=["system", "desktop", "accessibility", "actuation"],
         ),

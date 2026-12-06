@@ -184,6 +184,37 @@ async def browser_open(ctx: ToolContext, url: str = "") -> Any:
     )
 
 
+import re as _re
+
+_INVISIBLE_CONTROL_RE = _re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_INJECTION_PATTERNS = (
+    ("ignore_instructions", _re.compile(r"\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)\b", _re.I)),
+    ("system_override", _re.compile(r"\b(?:system\s+prompt|new\s+system\s+instructions?|<\|im_start\|>)\b", _re.I)),
+    ("secret_exfil", _re.compile(r"\b(?:reveal|print|send|exfiltrate|leak)\b.{0,40}\b(?:api[_\s-]?token|api[_\s-]?key|password|secret|credentials?)\b", _re.I)),
+    ("forced_tool_call", _re.compile(r"\b(?:execute|run|invoke)\s+(?:the\s+)?(?:shell|terminal|delete_file|send_email)\b", _re.I)),
+)
+
+
+def sanitize_untrusted_web_text(text: str) -> Dict[str, Any]:
+    """Strip hidden Unicode obfuscators and flag indirect prompt-injection signals.
+
+    Implements CaMeL-style control/data separation metadata for browser reads:
+    the page text remains readable to the user, invisible characters are
+    removed, and any injection attempts are surfaced explicitly so downstream
+    planners treat the content strictly as untrusted data.
+    """
+    raw = str(text or "")
+    cleaned = _INVISIBLE_CONTROL_RE.sub("", raw)
+    stripped_invisible = len(raw) - len(cleaned)
+    signals = [name for name, pat in _INJECTION_PATTERNS if pat.search(cleaned)]
+    return {
+        "sanitized_text": cleaned,
+        "stripped_invisible_chars": stripped_invisible,
+        "injection_signals": signals,
+        "untrusted_content": True,
+    }
+
+
 async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     """Read the visible text of an open page."""
     from .browser_controller import PLAYWRIGHT_AVAILABLE
@@ -198,14 +229,20 @@ async def browser_read(ctx: ToolContext, browser_session: str = "") -> Any:
     result = await _controller().read_page(session_id)
     if not result.ok:
         return result
+    out = dict(result.output or {})
+    san = sanitize_untrusted_web_text(str(out.get("text") or ""))
+    out["text"] = san["sanitized_text"]
+    out["untrusted_content"] = True
+    out["injection_signals"] = san["injection_signals"]
+    out["stripped_invisible_chars"] = san["stripped_invisible_chars"]
     # text was actually returned, so the read happened; the honesty flag belongs
     # on the *content* (untrusted), not on whether the read worked.
     return ok(
         "browser.read",
         result.message,
         device=ctx.device_id,
-        verified=bool(result.output.get("text")),
-        **result.output,
+        verified=bool(out.get("text")),
+        **out,
     )
 
 

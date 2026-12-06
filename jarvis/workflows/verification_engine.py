@@ -150,6 +150,50 @@ class ObservationEngine:
         
         return False, None
 
+    @staticmethod
+    def current_audio_output_device() -> Optional[str]:
+        """Read the active macOS default audio output device name, or None if unreadable."""
+        try:
+            res = subprocess.run(
+                ["SwitchAudioSource", "-c", "-t", "output"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+        except Exception:
+            pass
+
+        try:
+            res = subprocess.run(
+                ["system_profiler", "SPAudioDataType"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout:
+                current_device = ""
+                for raw_line in res.stdout.splitlines():
+                    stripped = raw_line.strip()
+                    if stripped.endswith(":") and not stripped.startswith(("Audio:", "Devices:")):
+                        current_device = stripped[:-1].strip()
+                    elif "Default Output Device: Yes" in stripped and current_device:
+                        return current_device
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def verify_audio_output_device(expected_device: str) -> Tuple[bool, Optional[str]]:
+        """Independently verify that the macOS default audio output matches expected_device."""
+        actual = ObservationEngine.current_audio_output_device()
+        if actual is None:
+            return False, "Could not observe active macOS audio output device."
+        if expected_device.strip().lower() in actual.lower():
+            return True, f"Verified active audio output device is {actual!r}"
+        return False, f"Expected audio output {expected_device!r}, but active output is {actual!r}"
+
 
 class VerificationState:
     """Track execution state for recovery after restart."""
