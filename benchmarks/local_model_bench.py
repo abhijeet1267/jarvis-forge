@@ -566,6 +566,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--provider", default="lmstudio", choices=("lmstudio", "ollama"))
     parser.add_argument("--base-url", default="")
     parser.add_argument("--models", nargs="*", default=[], help="Explicit model IDs to benchmark (default: auto-discover).")
+    parser.add_argument("--dataset", default="", help="Optional path to M1 JSON dataset (e.g. benchmarks/m1_dataset.json).")
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--output", default=str(_REPO_ROOT / "benchmarks" / "local_model_benchmark.json"))
     parser.add_argument("--save-profile", action="store_true", help="Write $JARVIS_HOME/role_profiles.json for ModelRouter.")
@@ -588,7 +589,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         inventory = {
             "models": [
                 {"id": "lfm3-1.7b", "kind": "llm", "params": "1.7B", "size": "1.10 GB", "loaded": True},
-                {"id": "qwen3.8-9b-distill", "kind": "llm", "params": "9B", "size": "5.78 GB", "loaded": False},
+                {"id": "gemma-4-12b-it-heretic", "kind": "llm", "params": "12B", "size": "7.56 GB", "loaded": False},
             ],
             "free_memory_gb": 14.0,
             "total_memory_gb": 24.0,
@@ -617,6 +618,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
         )
         return 2
+
+    if args.dataset:
+        from benchmarks.m1_dataset_runner import evaluate_dataset_model
+
+        ds_path = Path(args.dataset)
+        if not ds_path.is_absolute():
+            ds_path = _REPO_ROOT / ds_path
+        dataset = json.loads(ds_path.read_text(encoding="utf-8"))
+        ds_rows: List[Dict[str, Any]] = []
+        for model_id in target_models:
+            spec = chat_specs.get(model_id)
+            ds_rows.extend(
+                evaluate_dataset_model(
+                    model_id,
+                    dataset,
+                    base_url=base_url,
+                    size_gb=spec.size_gb if spec else None,
+                    vision_capable=bool(spec.vision_capable) if spec else False,
+                    timeout=args.timeout,
+                    dry_run=bool(args.dry_run),
+                )
+            )
+        out_payload = {
+            "ok": True,
+            "dry_run": bool(args.dry_run),
+            "dataset_id": dataset.get("dataset_id"),
+            "provider": args.provider,
+            "endpoint": base_url,
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "models_evaluated": target_models,
+            "results": ds_rows,
+        }
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(out_payload, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"ok": True, "dataset_id": dataset.get("dataset_id"), "output": str(out_path), "rows": len(ds_rows)}, indent=2))
+        return 0
 
     results: List[Dict[str, Any]] = []
     for model_id in target_models:

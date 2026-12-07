@@ -223,3 +223,41 @@ def test_model_router_route_text_and_diagnostics_api():
     assert body["summary"]["total_recorded"] >= 2
     assert body["summary"]["status_counts"].get("BLOCKED", 0) >= 1
     assert len(body["recent_events"]) >= 2
+
+
+def test_vision_png_fixtures_and_dataset_dry_run_end_to_end(tmp_path: Path):
+    from benchmarks import local_model_bench as bench
+
+    # Verify both deterministic PNG fixtures exist and have valid PNG signatures.
+    for rel in ("benchmarks/fixtures/vision_01_ui_card.png", "benchmarks/fixtures/vision_02_chart.png"):
+        p = REPO_ROOT / rel
+        assert p.is_file()
+        raw = p.read_bytes()
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+        assert len(raw) > 500
+
+    out_json = tmp_path / "m1_ds_dry_run.json"
+    rc = bench.main([
+        "--dry-run",
+        "--dataset",
+        "benchmarks/m1_dataset.json",
+        "--output",
+        str(out_json),
+    ])
+    assert rc == 0
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+    assert payload["dataset_id"] == "vantage-m1-6role-benchmark"
+    assert len(payload["results"]) == 12  # 2 models x 6 M1 roles
+
+    # Text-only lfm3-1.7b must NOT be vision_verified; gemma-4-12b-it-heretic IS vision_verified.
+    vis_by_model = {r["model"]: r for r in payload["results"] if r["role"] == "vision"}
+    assert vis_by_model["lfm3-1.7b"]["vision_verified"] is False
+    assert vis_by_model["gemma-4-12b-it-heretic"]["vision_verified"] is True
+
+    # Report generator consumes the dataset runner output directly and promotes only the vision-verified model.
+    md = report_mod.render_report(payload)
+    assert "| `vision` | `gemma-4-12b-it-heretic` |" in md
+    assert "| `fast` |" in md
+    assert "| `deep` |" in md
+
