@@ -15,7 +15,7 @@ The proof loop is:
            -> Memory -> Response
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # A staged bundle is the authority on its own version.
 #
