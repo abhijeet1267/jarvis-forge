@@ -424,10 +424,11 @@ def test_audio_unavailable_raises_clear_error(voice_session: VoiceSession, monke
     """Missing microphone permission must raise AudioUnavailable with explanation."""
     from jarvis.voice.audio import AudioUnavailable
 
-    def fake_record(*args, **kwargs):
-        raise AudioUnavailable("microphone consent denied")
+    class _UnavailableRecorder:
+        async def record(self, *args, **kwargs):
+            raise AudioUnavailable("microphone consent denied")
 
-    monkeypatch.setattr(voice_session.recorder, "record", fake_record)
+    monkeypatch.setattr(voice_session, "_recorder", _UnavailableRecorder())
 
     # Attempt listen_and_respond
     turn = asyncio.run(voice_session.listen_and_respond(seconds=1.0, speak=False))

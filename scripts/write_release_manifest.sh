@@ -23,7 +23,8 @@ if [ -z "$APP" ]; then
     APP="$("$PYTHON_FOR_RESOLVE" -c 'from jarvis.release_bundle import resolve_bundle; import sys; p=resolve_bundle(); print(p if p else "")' 2>/dev/null || true)"
 fi
 [ -n "$APP" ] || APP="Vantage.app"
-DMG="dist/Vantage-0.2.0.dmg"
+DEFAULT_VER="$(cat macos/Vantage/VERSION 2>/dev/null | tr -d '[:space:]' || echo "0.3.0")"
+DMG="dist/Vantage-${DEFAULT_VER}.dmg"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --app) APP="$2"; shift 2 ;;

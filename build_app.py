@@ -22,7 +22,97 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent
 APP_NAME = "Vantage"
 BUNDLE_ID = "com.jarvisforge.app"
-VERSION = "0.2.0"
+
+
+def _read_version() -> str:
+    version_file = PROJECT_DIR / "macos" / "Vantage" / "VERSION"
+    if version_file.is_file():
+        text = version_file.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return "0.3.0"
+
+
+def _read_build_number() -> str:
+    import json
+    manifest = PROJECT_DIR / "RELEASE_MANIFEST.json"
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            build = str(data.get("build", "")).strip()
+            if build:
+                return build
+        except Exception:
+            pass
+    return "3"
+
+
+def _write_build_provenance(resources: Path, python: Path) -> dict:
+    """Emit sealed BUILD_PROVENANCE.txt and BUILD_PROVENANCE.json before codesign."""
+    import datetime
+    import hashlib
+    import json
+    import platform
+
+    rev_proc = run(["git", "rev-parse", "--short", "HEAD"], cwd=PROJECT_DIR)
+    rev = rev_proc.stdout.strip() if rev_proc.returncode == 0 else "unknown"
+    full_proc = run(["git", "rev-parse", "HEAD"], cwd=PROJECT_DIR)
+    full_sha = full_proc.stdout.strip() if full_proc.returncode == 0 else "unknown"
+    status_proc = run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=PROJECT_DIR,
+    )
+    working_tree = "dirty" if status_proc.stdout.strip() else "clean"
+    lockfile = PROJECT_DIR / "uv.lock"
+    lock_sha = (
+        hashlib.sha256(lockfile.read_bytes()).hexdigest()
+        if lockfile.is_file()
+        else "missing"
+    )
+    ver = _read_version()
+    build_num = _read_build_number()
+    ts_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    txt_lines = [
+        f"version={ver}",
+        f"build={build_num}",
+        f"revision={rev}",
+        f"git_commit={full_sha}",
+        f"working_tree={working_tree}",
+        f"bundle_id={BUNDLE_ID}",
+        f"build_timestamp_utc={ts_utc}",
+        f"uv_lock_sha256={lock_sha}",
+    ]
+    (resources / "BUILD_PROVENANCE.txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+
+    payload = {
+        "schema": "vantage-build-provenance/1",
+        "version": ver,
+        "build": build_num,
+        "revision": rev,
+        "git_commit": full_sha,
+        "working_tree": working_tree,
+        "bundle_id": BUNDLE_ID,
+        "signing_identity": "ad-hoc",
+        "release_channel": "local-rc",
+        "build_timestamp_utc": ts_utc,
+        "build_configuration": "release",
+        "build_environment": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "python": str(python),
+        },
+        "lockfile_sha256": lock_sha,
+    }
+    (resources / "BUILD_PROVENANCE.json").write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return payload
+
+
+VERSION = _read_version()
+BUILD_NUMBER = _read_build_number()
 
 REQUIRED_PYTHON = Path.home() / ".workbuddy-ai/binaries/python/envs/default/bin/python"
 
@@ -49,8 +139,8 @@ def build_info_plist() -> dict:
         "CFBundleIconFile": "JarvisForge",
         "CFBundlePackageType": "APPL",
         "CFBundleSignature": "????",
-        "CFBundleShortVersionString": VERSION,
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": _read_version(),
+        "CFBundleVersion": _read_build_number(),
         "CFBundleInfoDictionaryVersion": "6.0",
         "LSMinimumSystemVersion": "11.0",
         "LSApplicationCategoryType": "public.app-category.productivity",
@@ -334,6 +424,10 @@ def build(dest_root: Path, python: Path) -> Path:
         # after staging, because the path has to exist before it is recorded.
         (resources / "site_packages_path.txt").write_text(str(staged_packages),
                                                           encoding="utf-8")
+
+    # --- Build provenance (sealed before codesign) --------------------------
+    print("  · writing BUILD_PROVENANCE.{txt,json}")
+    _write_build_provenance(resources, python)
 
     # --- Info.plist ---------------------------------------------------------
     print("  · writing Info.plist")

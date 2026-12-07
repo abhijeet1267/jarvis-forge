@@ -394,8 +394,8 @@ class Settings(BaseSettings):
     #: brand without touching this list left the voice pipeline listening for a name
     #: no longer on the window.
     wake_words: List[str] = Field(default_factory=lambda: [
-        "okay advantage", "hey advantage", "ok advantage",
-        "okay vantage", "hey vantage", "ok vantage",
+        "okay advantage", "hey advantage", "ok advantage", "hi advantage",
+        "okay vantage", "hey vantage", "ok vantage", "hi vantage",
         "okay jarvis", "hey jarvis", "ok jarvis",
         "advantage", "vantage", "jarvis",
     ])

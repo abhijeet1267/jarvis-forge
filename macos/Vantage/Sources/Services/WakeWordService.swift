@@ -48,6 +48,7 @@ final class WakeWordService: ObservableObject {
         "ok jarvis",
         "advantage",
         "vantage",
+        "jarvis",
     ]
 
     private init() {

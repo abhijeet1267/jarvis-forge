@@ -2,7 +2,7 @@
   "version": "0.3.0",
   "build": "3",
   "bundle_id": "com.jarvisforge.app",
-  "git_commit": "PLACEHOLDER",
+  "git_commit": "56f7020b74ac26656236b5fac7f82c3adfe2c88b",
   "signing_status": "ad-hoc signed",
   "notarization_status": "local_only_testing"
 }

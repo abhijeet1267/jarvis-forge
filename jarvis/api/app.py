@@ -484,7 +484,7 @@ PHONE_DENIED = frozenset({
 #: mission back is the one thing a companion needs; acting on it is not.
 PHONE_DENIED_MISSION_SUFFIXES = (
     "/run", "/cancel", "/pause", "/steer", "/steer/preview", "/transition", "/resume",
-    "/leases", "/shadow", "/decide", "/revoke",
+    "/leases", "/shadow", "/decide", "/revoke", "/checkpoint", "/verify-report",
 )
 
 
