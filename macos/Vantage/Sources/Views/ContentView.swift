@@ -338,6 +338,7 @@ struct ContentView: View {
                                                  changedFiles: [])
                     }
                 })
+            case .localIntelligence: LocalIntelligenceView()
             case .providers:    ProviderTabsView()
             case .capabilities: CapabilityRoutingView()
             case .devices:      DevicesView()
@@ -404,7 +405,7 @@ private struct VantageSidebar: View {
                     // sidebar reads as the product's shape (Home through
                     // Settings) rather than as a flat feature list.
                     group("Home", [.home, .today, .briefing], tint: V.accent)
-                    group("Intelligence", [.voiceOperator, .command, .memory, .planner], tint: V.violet)
+                    group("Intelligence", [.voiceOperator, .command, .localIntelligence, .memory, .planner], tint: V.violet)
                     group("Workspace", [.workspaces, .documents, .research, .browser, .capture, .people], tint: V.rose)
                     group("Developer & Missions", [.missions, .codingWorkflow, .doctor, .parallelworld, .goals], tint: V.emerald)
                     group("Mac & Automations", [.desktopOperator, .devices, .flows, .skills, .smartfiles, .clipboard], tint: V.azure)
@@ -841,7 +842,7 @@ private struct StatusFooter: View {
 
 enum NavItem: String, Identifiable, CaseIterable {
     case today, home, missions, desktop, desktopOperator, smartfiles, parallelworld, safety, skills, evolution, passports, reality, goals, doctor, vantageDoctor, clipboard, createStudio, developerTeam, planner, operator_, control, flows, work, people, connections, workspaces, studio, shadow, steer, tower, recovery, egress, autonomy, assurance, undo,
-         google, mcp, automation, command, providers, capabilities, devices, approvals,
+         google, mcp, automation, command, localIntelligence, providers, capabilities, devices, approvals,
          activity, memory, settings, attentionCenter, ownerAcceptance, dataStudio, interop
     // Phase 3
     case briefing, capture, documents, preferences
@@ -920,6 +921,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .automation: return "Automation"
         case .command: return "Command Center"
         case .voiceOperator: return "Voice Operator"
+        case .localIntelligence: return "Local Intelligence"
         case .providers: return "AI Providers"
         case .capabilities: return "Capabilities"
         case .devices: return "Devices"
@@ -984,6 +986,7 @@ enum NavItem: String, Identifiable, CaseIterable {
         case .automation: return "point.3.connected.trianglepath.dotted"
         case .command: return "bubble.left.and.bubble.right.fill"
         case .voiceOperator: return "waveform.circle.fill"
+        case .localIntelligence: return "cpu"
         case .providers: return "key.fill"
         case .capabilities: return "sparkles.rectangle.stack"
         case .devices: return "macbook.and.iphone"
