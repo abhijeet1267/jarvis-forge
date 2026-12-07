@@ -42,6 +42,13 @@ struct DesktopOperatorView: View {
     @State private var plan: OperatorPlanReply?
     @State private var planRequested = false
 
+    @State private var groundedQuery = ""
+    @State private var groundedRole = ""
+    @State private var groundedTypeText = ""
+    @State private var groundedObservation: APIModels.GroundedObservation?
+    @State private var groundedMatch: APIModels.GroundingMatch?
+    @State private var groundedWorkflow: APIModels.GroundedWorkflowResult?
+
     /// What is running right now, by display label. One action at a time keeps
     /// the Result panel unambiguous about which request it describes.
     @State private var busy: String?
@@ -72,6 +79,7 @@ struct DesktopOperatorView: View {
                 targetPanel
                 actionsPanel
                 plannerPanel
+                groundedPanel
                 resultPanel
             }
             .padding(V.Space.xl)
@@ -408,6 +416,178 @@ struct DesktopOperatorView: View {
         }
     }
 
+    // MARK: - Grounded Workflows (M3)
+
+    private var groundedPanel: some View {
+        card("Grounded Screen & Browser (M3)") {
+            HStack(spacing: V.Space.s) {
+                TextField("Target label / query (e.g. Save, Search, Submit)", text: $groundedQuery)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Role (optional)", text: $groundedRole)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 140)
+                TextField("Type text (optional)", text: $groundedTypeText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
+            }
+
+            HStack(spacing: V.Space.s) {
+                Button(busy == OperatorLabels.groundedObserve ? "Observing…" : "Observe Screen") {
+                    Task { await runGroundedObserve() }
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+                .disabled(busy != nil || readUIReason != nil)
+
+                Button(busy == OperatorLabels.groundedResolve ? "Grounding…" : "Ground Target") {
+                    Task { await runGroundedResolve() }
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+                .disabled(busy != nil || readUIReason != nil
+                          || groundedQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                Button(busy == OperatorLabels.groundedWorkflow ? "Previewing…" : "Preview Workflow") {
+                    Task { await runGroundedWorkflowPreview() }
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+                .disabled(busy != nil || readUIReason != nil
+                          || groundedQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer(minLength: 0)
+            }
+
+            if let reason = readUIReason { warning(reason) }
+
+            Text("Dry-run grounding over /desktop/grounded/{observe,resolve,workflow}: captures a state_hash, resolves ranked targets, and previews receipts without posting input.")
+                .font(V.Font.caption)
+                .foregroundStyle(V.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let obs = groundedObservation {
+                Divider().overlay(V.divider)
+                HStack(spacing: V.Space.s) {
+                    Text("OBSERVATION · \(obs.surface.uppercased())")
+                        .font(V.Font.caption.weight(.semibold))
+                        .foregroundStyle(V.textTertiary)
+                    Text("\(obs.element_count) element(s) · hash \(String(obs.state_hash.prefix(12)))")
+                        .font(V.Font.mono)
+                        .foregroundStyle(V.textSecondary)
+                    Spacer(minLength: 0)
+                }
+                if !obs.elements.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(obs.elements.prefix(25))) { el in
+                                groundedElementRow(el)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 160)
+                }
+            }
+
+            if let match = groundedMatch {
+                Divider().overlay(V.divider)
+                HStack(spacing: V.Space.s) {
+                    Image(systemName: statusSymbol(match.status))
+                        .font(.system(size: 11))
+                        .foregroundStyle(statusColour(match.status))
+                    Text("GROUNDING · \(match.status) (\(Int((match.confidence * 100).rounded()))%)")
+                        .font(V.Font.caption.weight(.semibold))
+                        .foregroundStyle(statusColour(match.status))
+                    Spacer(minLength: 0)
+                }
+                Text(match.reason)
+                    .font(V.Font.caption)
+                    .foregroundStyle(V.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let target = match.target {
+                    groundedElementRow(target)
+                }
+                if let candidates = match.candidates, !candidates.isEmpty {
+                    Text("RANKED CANDIDATES")
+                        .font(V.Font.caption.weight(.semibold))
+                        .foregroundStyle(V.textTertiary)
+                    ForEach(candidates) { cand in
+                        HStack(spacing: V.Space.s) {
+                            Text("\(Int((cand.confidence * 100).rounded()))% [\(cand.source)] \(cand.role) “\(cand.label)”")
+                                .font(V.Font.mono)
+                                .foregroundStyle(V.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: V.Space.xs)
+                            if let center = cand.center, center.count >= 2 {
+                                Button("Fill x/y") {
+                                    xText = OperatorProbeLeg.number(center[0])
+                                    yText = OperatorProbeLeg.number(center[1])
+                                }
+                                .buttonStyle(VSecondaryButtonStyle())
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let wf = groundedWorkflow {
+                Divider().overlay(V.divider)
+                HStack(spacing: V.Space.s) {
+                    Text("WORKFLOW PREVIEW · \(wf.dry_run ? "DRY-RUN" : "LIVE")")
+                        .font(V.Font.caption.weight(.semibold))
+                        .foregroundStyle(V.textTertiary)
+                    Text("\(wf.steps_completed)/\(wf.steps_total) step(s) · \(wf.total_ms) ms")
+                        .font(V.Font.mono)
+                        .foregroundStyle(wf.ok ? V.success : V.warning)
+                    Spacer(minLength: 0)
+                }
+                VStack(alignment: .leading, spacing: V.Space.xs) {
+                    ForEach(wf.receipts) { receipt in
+                        HStack(alignment: .firstTextBaseline, spacing: V.Space.s) {
+                            Text("\(receipt.step_index + 1).")
+                                .font(V.Font.mono)
+                                .foregroundStyle(V.textTertiary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(receipt.action) “\(receipt.target)” → \(receipt.status) (\(receipt.duration_ms) ms)")
+                                    .font(V.Font.mono)
+                                    .foregroundStyle(V.text)
+                                if !receipt.detail.isEmpty {
+                                    Text(receipt.detail)
+                                        .font(V.Font.caption)
+                                        .foregroundStyle(V.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Text("hash \(String(receipt.before_hash.prefix(8))) → \(String(receipt.after_hash.prefix(8)))")
+                                    .font(V.Font.mono)
+                                    .foregroundStyle(V.textTertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groundedElementRow(_ el: APIModels.GroundedElement) -> some View {
+        HStack(spacing: V.Space.s) {
+            Text("[\(el.source)] \(el.role) “\(el.label)”")
+                .font(V.Font.mono)
+                .foregroundStyle(V.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let center = el.center, center.count >= 2 {
+                Text("(\(OperatorProbeLeg.number(center[0])), \(OperatorProbeLeg.number(center[1])))")
+                    .font(V.Font.mono)
+                    .foregroundStyle(V.textTertiary)
+                Spacer(minLength: V.Space.xs)
+                Button("Fill x/y") {
+                    xText = OperatorProbeLeg.number(center[0])
+                    yText = OperatorProbeLeg.number(center[1])
+                }
+                .buttonStyle(VSecondaryButtonStyle())
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     // MARK: - Result
 
     private var resultPanel: some View {
@@ -545,19 +725,20 @@ struct DesktopOperatorView: View {
 
     private func statusSymbol(_ status: String) -> String {
         switch status {
-        case "verified": return "checkmark.circle.fill"
-        case "performed_unverified": return "questionmark.circle.fill"
-        case "permission_required", "blocked", "unknown": return "lock.fill"
-        case "refused_locally": return "exclamationmark.triangle.fill"
+        case "verified", "grounded", "dry_run_ok": return "checkmark.circle.fill"
+        case "performed_unverified", "ambiguous": return "questionmark.circle.fill"
+        case "permission_required", "blocked", "dry_run_blocked", "unknown": return "lock.fill"
+        case "refused_locally", "not_found": return "exclamationmark.triangle.fill"
         default: return "xmark.circle.fill"
         }
     }
 
     private func statusColour(_ status: String) -> Color {
         switch status {
-        case "verified": return V.success
-        // Sent but unobserved is amber, never green.
+        case "verified", "grounded", "dry_run_ok": return V.success
+        // Sent but unobserved or ambiguous is amber, never green.
         case "performed_unverified", "permission_required", "blocked",
+             "dry_run_blocked", "ambiguous", "not_found",
              "target_not_found", "target_ambiguous", "target_stale",
              "timed_out", "cancelled", "unknown":
             return V.warning
@@ -773,6 +954,115 @@ struct DesktopOperatorView: View {
         }
     }
 
+    @MainActor
+    private func runGroundedObserve() async {
+        begin(OperatorLabels.groundedObserve)
+        defer { busy = nil }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let target = (app.isEmpty ? "front application" : app)
+            + (selectedWindowID.map { " · window \($0)" } ?? "")
+        do {
+            let obs = try await api.groundedObserve(
+                application: app,
+                windowID: selectedWindowID,
+                liveInspect: true,
+                depth: 6
+            )
+            groundedObservation = obs
+            record(
+                OperatorLabels.groundedObserve,
+                target: target,
+                status: "verified",
+                reason: "Captured \(obs.element_count) element(s) on \(obs.surface) (state_hash \(String(obs.state_hash.prefix(12)))).",
+                sent: true,
+                footnote: "Read-only observation — no desktop input was sent."
+            )
+        } catch {
+            groundedObservation = nil
+            recordFailure(OperatorLabels.groundedObserve, target: target, error: error)
+        }
+    }
+
+    @MainActor
+    private func runGroundedResolve() async {
+        begin(OperatorLabels.groundedResolve)
+        defer { busy = nil }
+        let query = groundedQuery.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            record(OperatorLabels.groundedResolve, target: "empty query", status: "refused_locally",
+                   reason: "Type a target label or query first. Nothing was sent.", sent: false)
+            return
+        }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let role = groundedRole.trimmingCharacters(in: .whitespaces)
+        let target = "“\(query)”" + (role.isEmpty ? "" : " [\(role)]")
+        do {
+            let match = try await api.groundedResolve(
+                query: query,
+                application: app,
+                windowID: selectedWindowID,
+                role: role,
+                liveInspect: true
+            )
+            groundedMatch = match
+            record(
+                OperatorLabels.groundedResolve,
+                target: target,
+                status: match.status,
+                reason: match.reason,
+                sent: true,
+                footnote: "Grounding only — no pointer move or click was sent."
+            )
+        } catch {
+            groundedMatch = nil
+            recordFailure(OperatorLabels.groundedResolve, target: target, error: error)
+        }
+    }
+
+    @MainActor
+    private func runGroundedWorkflowPreview() async {
+        begin(OperatorLabels.groundedWorkflow)
+        defer { busy = nil }
+        let query = groundedQuery.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            record(OperatorLabels.groundedWorkflow, target: "empty query", status: "refused_locally",
+                   reason: "Type a target label or query first. Nothing was sent.", sent: false)
+            return
+        }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let role = groundedRole.trimmingCharacters(in: .whitespaces)
+        let typeText = groundedTypeText
+        var steps = [APIModels.GroundedStepInput(action: "click", target: query, role: role)]
+        if !typeText.isEmpty {
+            steps.append(APIModels.GroundedStepInput(action: "type", target: query, role: role, text: typeText))
+        }
+        let target = "\(steps.count) step(s) on “\(query)”"
+        do {
+            let wf = try await api.groundedWorkflow(
+                steps: steps,
+                application: app,
+                windowID: selectedWindowID,
+                dryRun: true,
+                liveInspect: true
+            )
+            groundedWorkflow = wf
+            let lastDetail = wf.receipts.last?.detail ?? ""
+            let summary = "\(wf.steps_completed)/\(wf.steps_total) step(s) completed in \(wf.total_ms) ms"
+                + (lastDetail.isEmpty ? "" : " — \(lastDetail)")
+            record(
+                OperatorLabels.groundedWorkflow,
+                target: target,
+                status: wf.ok ? "dry_run_ok" : "dry_run_blocked",
+                reason: summary,
+                sent: true,
+                footnote: "Dry-run preview only — zero synthetic input events were posted."
+            )
+        } catch {
+            groundedWorkflow = nil
+            recordFailure(OperatorLabels.groundedWorkflow, target: target, error: error)
+        }
+    }
+
     /// The typed coordinate, or `nil` after recording why it was refused.
     ///
     /// There is deliberately no default: `Double(xText) ?? 0` used to send a
@@ -907,6 +1197,9 @@ private enum OperatorLabels {
     static let inspect = "Inspect UI"
     static let focus = "Focus app"
     static let plan = "Preview plan"
+    static let groundedObserve = "Grounded observe"
+    static let groundedResolve = "Ground target"
+    static let groundedWorkflow = "Preview grounded workflow"
 }
 
 // MARK: - Request bodies
