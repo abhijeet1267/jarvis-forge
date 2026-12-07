@@ -20,9 +20,60 @@ The router is mounted under ``/desktop``.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import secrets
+import threading
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+
+_GROUNDED_APPROVALS: Dict[str, Dict[str, Any]] = {}
+_GROUNDED_APPROVALS_LOCK = threading.Lock()
+_GROUNDED_APPROVAL_TTL_S = 120.0
+_MAX_GROUNDED_APPROVALS = 64
+
+
+def _grounded_workflow_hash(application: str, window_id: Any, steps: list) -> str:
+    canonical = json.dumps(
+        {
+            "application": application,
+            "window_id": window_id,
+            "steps": [
+                {
+                    "action": s.action,
+                    "target": s.target,
+                    "role": s.role,
+                    "text": s.text,
+                    "expect_state_changed": s.expect_state_changed,
+                    "expect_text": s.expect_text,
+                    "expect_url_contains": s.expect_url_contains,
+                    "expect_element_gone": s.expect_element_gone,
+                }
+                for s in steps
+            ],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _issue_grounded_approval(workflow_hash: str) -> str:
+    now = time.monotonic()
+    cid = f"GW-{secrets.token_hex(8)}"
+    with _GROUNDED_APPROVALS_LOCK:
+        expired = [k for k, v in _GROUNDED_APPROVALS.items() if v["expires_at"] <= now]
+        for k in expired:
+            _GROUNDED_APPROVALS.pop(k, None)
+        while len(_GROUNDED_APPROVALS) >= _MAX_GROUNDED_APPROVALS:
+            _GROUNDED_APPROVALS.pop(next(iter(_GROUNDED_APPROVALS)))
+        _GROUNDED_APPROVALS[cid] = {
+            "workflow_hash": workflow_hash,
+            "expires_at": now + _GROUNDED_APPROVAL_TTL_S,
+        }
+    return cid
 
 from ..desktop import executor
 from ..desktop.coordinates import CoordinateError, Screen, parse_drag, parse_point
@@ -351,8 +402,9 @@ def build_router(require_auth) -> APIRouter:
         """Run a grounded Observe -> Ground -> Gate -> Act -> Verify workflow.
 
         Defaults to ``dry_run=True`` so callers preview exact grounded targets
-        before any input event is posted; live execution enforces ControlTower
-        admission and window-bound clicks.
+        before any input event is posted. Live execution (``dry_run=False``)
+        enforces a single-use approval confirmation bound to ``workflow_hash``
+        plus ControlTower admission and window-bound clicks.
         """
         from ..desktop.grounded_workflow import GroundedWorkflowRunner, WorkflowStep
 
@@ -376,6 +428,12 @@ def build_router(require_auth) -> APIRouter:
             for s in raw_steps
             if isinstance(s, dict)
         ]
+        if not steps:
+            raise HTTPException(status_code=422, detail="steps must contain valid step objects")
+
+        app_name = str(payload.get("application") or "").strip()
+        window_id = payload.get("window_id")
+        workflow_hash = _grounded_workflow_hash(app_name, window_id, steps)
 
         def _actor(action: str, target, text: str) -> Dict[str, Any]:
             if action == "click":
@@ -394,6 +452,82 @@ def build_router(require_auth) -> APIRouter:
             actor=_actor,
             admit_fn=_admit,
         )
-        return runner.run(steps, dry_run=dry_run)
+
+        if dry_run:
+            res = runner.run(steps, dry_run=True)
+            return {**res, "workflow_hash": workflow_hash}
+
+        # Live execution requires an explicit, single-use confirmation bound to
+        # this exact workflow_hash (ActionMesh: AI proposes, policy decides,
+        # execution verifies).
+        confirmation_id = str(payload.get("confirmation_id") or "").strip()
+        if not confirmation_id:
+            preview = runner.run(steps, dry_run=True)
+            cid = _issue_grounded_approval(workflow_hash)
+            return {
+                "ok": False,
+                "dry_run": False,
+                "needs_confirmation": True,
+                "confirmation_id": cid,
+                "workflow_hash": workflow_hash,
+                "status": "needs_confirmation",
+                "reason": (
+                    "Live grounded workflow requires explicit approval bound to "
+                    f"workflow_hash {workflow_hash}. Zero input events were posted."
+                ),
+                "steps_total": preview["steps_total"],
+                "steps_completed": 0,
+                "total_ms": preview["total_ms"],
+                "receipts": preview["receipts"],
+            }
+
+        approve = payload.get("approve")
+        now = time.monotonic()
+        with _GROUNDED_APPROVALS_LOCK:
+            record = _GROUNDED_APPROVALS.get(confirmation_id)
+            if record is None or record["expires_at"] <= now:
+                _GROUNDED_APPROVALS.pop(confirmation_id, None)
+                raise HTTPException(
+                    status_code=410,
+                    detail="Grounded workflow confirmation is missing, expired, or already used.",
+                )
+            if record["workflow_hash"] != workflow_hash:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Workflow steps changed after approval was requested "
+                        f"(expected {record['workflow_hash']}, got {workflow_hash}); nothing was executed."
+                    ),
+                )
+            if approve is False:
+                _GROUNDED_APPROVALS.pop(confirmation_id, None)
+                return {
+                    "ok": False,
+                    "dry_run": False,
+                    "needs_confirmation": False,
+                    "confirmation_id": confirmation_id,
+                    "workflow_hash": workflow_hash,
+                    "status": "cancelled",
+                    "reason": "Live grounded workflow cancelled by operator.",
+                    "steps_total": len(steps),
+                    "steps_completed": 0,
+                    "total_ms": 0,
+                    "receipts": [],
+                }
+            if approve is not True:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Explicit approve=true is required to execute a live grounded workflow.",
+                )
+            # Consume single-use confirmation BEFORE posting any desktop input.
+            _GROUNDED_APPROVALS.pop(confirmation_id, None)
+
+        res = runner.run(steps, dry_run=False)
+        return {
+            **res,
+            "confirmation_id": confirmation_id,
+            "workflow_hash": workflow_hash,
+            "status": "verified" if res.get("ok") else "unverified",
+        }
 
     return router

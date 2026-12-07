@@ -92,6 +92,11 @@ extension APIModels {
         let steps_completed: Int
         let total_ms: Int
         let receipts: [GroundedStepReceipt]
+        let needs_confirmation: Bool?
+        let confirmation_id: String?
+        let workflow_hash: String?
+        let status: String?
+        let reason: String?
     }
 }
 
@@ -141,13 +146,15 @@ extension APIClient {
         )
     }
 
-    /// Preview (default `dryRun: true`) or execute a grounded Observe -> Ground -> Gate -> Act -> Verify workflow.
+    /// Preview (default `dryRun: true`) or execute an approval-gated live grounded workflow.
     func groundedWorkflow(
         steps: [APIModels.GroundedStepInput],
         application: String = "",
         windowID: Int? = nil,
         dryRun: Bool = true,
-        liveInspect: Bool = true
+        liveInspect: Bool = true,
+        confirmationID: String? = nil,
+        approve: Bool? = nil
     ) async throws -> APIModels.GroundedWorkflowResult {
         struct Body: Encodable {
             let steps: [APIModels.GroundedStepInput]
@@ -155,10 +162,20 @@ extension APIClient {
             let window_id: Int?
             let dry_run: Bool
             let live_inspect: Bool
+            let confirmation_id: String?
+            let approve: Bool?
         }
         return try await post(
             "/desktop/grounded/workflow",
-            body: Body(steps: steps, application: application, window_id: windowID, dry_run: dryRun, live_inspect: liveInspect),
+            body: Body(
+                steps: steps,
+                application: application,
+                window_id: windowID,
+                dry_run: dryRun,
+                live_inspect: liveInspect,
+                confirmation_id: confirmationID,
+                approve: approve
+            ),
             as: APIModels.GroundedWorkflowResult.self
         )
     }

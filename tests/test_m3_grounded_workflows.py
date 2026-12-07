@@ -240,3 +240,106 @@ def test_desktop_grounded_api_routes():
     assert wf_data["ok"] is True
     assert wf_data["dry_run"] is True
     assert wf_data["receipts"][1]["status"] == "dry_run"
+    assert wf_data.get("workflow_hash")
+
+
+def test_desktop_grounded_workflow_live_approval_gate(monkeypatch):
+    """Live grounded workflow requires single-use approval bound to exact workflow_hash."""
+    from jarvis.desktop import executor
+
+    token = get_token_store().token()
+    headers = {TOKEN_HEADER: token}
+    client = TestClient(app, base_url="http://localhost")
+
+    clicks: List[tuple] = []
+    monkeypatch.setattr(
+        executor,
+        "click",
+        lambda x, y, **kw: (clicks.append((x, y, kw)) or {"ok": True, "status": "verified"}),
+    )
+
+    obs_payload = {
+        "application": "Safari",
+        "window_id": 42,
+        "url": "https://example.com/checkout",
+        "dom_elements": [
+            {"role": "button", "text": "Place Order", "selector": "#place-order", "bbox": [300, 400, 120, 40]},
+        ],
+    }
+    steps = [{"action": "click", "target": "Place Order button", "expect_state_changed": False}]
+
+    # 1. Live request without confirmation_id returns needs_confirmation and posts ZERO clicks.
+    r1 = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps},
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["ok"] is False
+    assert d1["needs_confirmation"] is True
+    cid = d1["confirmation_id"]
+    assert cid.startswith("GW-")
+    assert clicks == []
+
+    # 2. Providing confirmation_id without approve=True is refused (403).
+    r2 = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps, "confirmation_id": cid},
+        headers=headers,
+    )
+    assert r2.status_code == 403
+    assert clicks == []
+
+    # 3. Tampering with steps after approval request is refused (409).
+    tampered = [{"action": "click", "target": "Different button", "expect_state_changed": False}]
+    r3 = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": tampered, "confirmation_id": cid, "approve": True},
+        headers=headers,
+    )
+    assert r3.status_code == 409
+    assert clicks == []
+
+    # 4. Valid confirmation_id + approve=True executes live once.
+    r4 = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps, "confirmation_id": cid, "approve": True},
+        headers=headers,
+    )
+    assert r4.status_code == 200
+    d4 = r4.json()
+    assert d4["ok"] is True
+    assert d4["dry_run"] is False
+    assert len(clicks) == 1
+
+    # 5. Replaying the spent confirmation_id is refused (410) and posts ZERO extra clicks.
+    r5 = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps, "confirmation_id": cid, "approve": True},
+        headers=headers,
+    )
+    assert r5.status_code == 410
+    assert len(clicks) == 1
+
+    # 6. Explicit approve=False cancels cleanly and consumes the confirmation.
+    r6_req = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps},
+        headers=headers,
+    )
+    cid2 = r6_req.json()["confirmation_id"]
+    r6_cancel = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps, "confirmation_id": cid2, "approve": False},
+        headers=headers,
+    )
+    assert r6_cancel.status_code == 200
+    assert r6_cancel.json()["status"] == "cancelled"
+    assert len(clicks) == 1
+    r6_replay = client.post(
+        "/desktop/grounded/workflow",
+        json={**obs_payload, "dry_run": False, "steps": steps, "confirmation_id": cid2, "approve": True},
+        headers=headers,
+    )
+    assert r6_replay.status_code == 410

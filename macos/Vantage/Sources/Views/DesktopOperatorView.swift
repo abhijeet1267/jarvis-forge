@@ -48,6 +48,8 @@ struct DesktopOperatorView: View {
     @State private var groundedObservation: APIModels.GroundedObservation?
     @State private var groundedMatch: APIModels.GroundingMatch?
     @State private var groundedWorkflow: APIModels.GroundedWorkflowResult?
+    @State private var pendingGroundedConfirmationID: String?
+    @State private var pendingGroundedWorkflowHash: String?
 
     /// What is running right now, by display label. One action at a time keeps
     /// the Result panel unambiguous about which request it describes.
@@ -451,10 +453,39 @@ struct DesktopOperatorView: View {
                 .buttonStyle(VSecondaryButtonStyle())
                 .disabled(busy != nil || readUIReason != nil
                           || groundedQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                Button(busy == OperatorLabels.groundedLiveRequest ? "Requesting…" : "Request Live Run") {
+                    Task { await requestGroundedLiveRun() }
+                }
+                .buttonStyle(VPrimaryButtonStyle())
+                .disabled(busy != nil || readUIReason != nil || clickReason != nil
+                          || groundedQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                 Spacer(minLength: 0)
             }
 
             if let reason = readUIReason { warning(reason) }
+            if let reason = clickReason { warning(reason) }
+
+            if let cid = pendingGroundedConfirmationID {
+                Notice(
+                    kind: .warning,
+                    message: "Live workflow awaiting approval (\(cid), hash \(pendingGroundedWorkflowHash ?? "?")). Zero input events have been posted yet."
+                )
+                HStack(spacing: V.Space.s) {
+                    Button(busy == OperatorLabels.groundedLiveApprove ? "Executing…" : "Approve & Execute Live") {
+                        Task { await approveGroundedLiveRun() }
+                    }
+                    .buttonStyle(VPrimaryButtonStyle())
+                    .disabled(busy != nil)
+
+                    Button(busy == OperatorLabels.groundedLiveCancel ? "Cancelling…" : "Cancel") {
+                        Task { await cancelGroundedLiveRun() }
+                    }
+                    .buttonStyle(VSecondaryButtonStyle())
+                    .disabled(busy != nil)
+                    Spacer(minLength: 0)
+                }
+            }
 
             Text("Dry-run grounding over /desktop/grounded/{observe,resolve,workflow}: captures a state_hash, resolves ranked targets, and previews receipts without posting input.")
                 .font(V.Font.caption)
@@ -1019,6 +1050,16 @@ struct DesktopOperatorView: View {
         }
     }
 
+    private func currentGroundedSteps() -> [APIModels.GroundedStepInput] {
+        let query = groundedQuery.trimmingCharacters(in: .whitespaces)
+        let role = groundedRole.trimmingCharacters(in: .whitespaces)
+        var steps = [APIModels.GroundedStepInput(action: "click", target: query, role: role)]
+        if !groundedTypeText.isEmpty {
+            steps.append(APIModels.GroundedStepInput(action: "type", target: query, role: role, text: groundedTypeText))
+        }
+        return steps
+    }
+
     @MainActor
     private func runGroundedWorkflowPreview() async {
         begin(OperatorLabels.groundedWorkflow)
@@ -1030,12 +1071,7 @@ struct DesktopOperatorView: View {
             return
         }
         let app = application.trimmingCharacters(in: .whitespaces)
-        let role = groundedRole.trimmingCharacters(in: .whitespaces)
-        let typeText = groundedTypeText
-        var steps = [APIModels.GroundedStepInput(action: "click", target: query, role: role)]
-        if !typeText.isEmpty {
-            steps.append(APIModels.GroundedStepInput(action: "type", target: query, role: role, text: typeText))
-        }
+        let steps = currentGroundedSteps()
         let target = "\(steps.count) step(s) on “\(query)”"
         do {
             let wf = try await api.groundedWorkflow(
@@ -1046,6 +1082,8 @@ struct DesktopOperatorView: View {
                 liveInspect: true
             )
             groundedWorkflow = wf
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
             let lastDetail = wf.receipts.last?.detail ?? ""
             let summary = "\(wf.steps_completed)/\(wf.steps_total) step(s) completed in \(wf.total_ms) ms"
                 + (lastDetail.isEmpty ? "" : " — \(lastDetail)")
@@ -1060,6 +1098,117 @@ struct DesktopOperatorView: View {
         } catch {
             groundedWorkflow = nil
             recordFailure(OperatorLabels.groundedWorkflow, target: target, error: error)
+        }
+    }
+
+    @MainActor
+    private func requestGroundedLiveRun() async {
+        begin(OperatorLabels.groundedLiveRequest)
+        defer { busy = nil }
+        let query = groundedQuery.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            record(OperatorLabels.groundedLiveRequest, target: "empty query", status: "refused_locally",
+                   reason: "Type a target label or query first. Nothing was sent.", sent: false)
+            return
+        }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let steps = currentGroundedSteps()
+        let target = "\(steps.count) live step(s) on “\(query)”"
+        do {
+            let wf = try await api.groundedWorkflow(
+                steps: steps,
+                application: app,
+                windowID: selectedWindowID,
+                dryRun: false,
+                liveInspect: true
+            )
+            groundedWorkflow = wf
+            pendingGroundedConfirmationID = wf.confirmation_id
+            pendingGroundedWorkflowHash = wf.workflow_hash
+            record(
+                OperatorLabels.groundedLiveRequest,
+                target: target,
+                status: wf.status ?? "needs_confirmation",
+                reason: wf.reason ?? "Approval requested before posting input.",
+                sent: true,
+                footnote: "Single-use approval bound to workflow_hash — press Approve & Execute Live to run."
+            )
+        } catch {
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
+            recordFailure(OperatorLabels.groundedLiveRequest, target: target, error: error)
+        }
+    }
+
+    @MainActor
+    private func approveGroundedLiveRun() async {
+        guard let cid = pendingGroundedConfirmationID else { return }
+        begin(OperatorLabels.groundedLiveApprove)
+        defer { busy = nil }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let steps = currentGroundedSteps()
+        let target = "\(cid) · \(steps.count) live step(s)"
+        do {
+            let wf = try await api.groundedWorkflow(
+                steps: steps,
+                application: app,
+                windowID: selectedWindowID,
+                dryRun: false,
+                liveInspect: true,
+                confirmationID: cid,
+                approve: true
+            )
+            groundedWorkflow = wf
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
+            let lastDetail = wf.receipts.last?.detail ?? wf.reason ?? ""
+            let summary = "\(wf.steps_completed)/\(wf.steps_total) live step(s) in \(wf.total_ms) ms"
+                + (lastDetail.isEmpty ? "" : " — \(lastDetail)")
+            record(
+                OperatorLabels.groundedLiveApprove,
+                target: target,
+                status: wf.status ?? (wf.ok ? "verified" : "performed_unverified"),
+                reason: summary,
+                sent: true
+            )
+        } catch {
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
+            recordFailure(OperatorLabels.groundedLiveApprove, target: target, error: error)
+        }
+    }
+
+    @MainActor
+    private func cancelGroundedLiveRun() async {
+        guard let cid = pendingGroundedConfirmationID else { return }
+        begin(OperatorLabels.groundedLiveCancel)
+        defer { busy = nil }
+        let app = application.trimmingCharacters(in: .whitespaces)
+        let steps = currentGroundedSteps()
+        do {
+            let wf = try await api.groundedWorkflow(
+                steps: steps,
+                application: app,
+                windowID: selectedWindowID,
+                dryRun: false,
+                liveInspect: false,
+                confirmationID: cid,
+                approve: false
+            )
+            groundedWorkflow = wf
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
+            record(
+                OperatorLabels.groundedLiveCancel,
+                target: cid,
+                status: wf.status ?? "cancelled",
+                reason: wf.reason ?? "Live grounded workflow cancelled.",
+                sent: true
+            )
+        } catch {
+            pendingGroundedConfirmationID = nil
+            pendingGroundedWorkflowHash = nil
+            recordFailure(OperatorLabels.groundedLiveCancel, target: cid, error: error)
         }
     }
 
@@ -1200,6 +1349,9 @@ private enum OperatorLabels {
     static let groundedObserve = "Grounded observe"
     static let groundedResolve = "Ground target"
     static let groundedWorkflow = "Preview grounded workflow"
+    static let groundedLiveRequest = "Request live grounded run"
+    static let groundedLiveApprove = "Execute approved grounded run"
+    static let groundedLiveCancel = "Cancel live grounded run"
 }
 
 // MARK: - Request bodies
