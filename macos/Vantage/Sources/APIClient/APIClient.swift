@@ -1081,11 +1081,24 @@ final class APIClient: ObservableObject {
     /// call uses, so this cannot drift into a second auth path.
     func streamEvents(path: String,
                       onEvent: @escaping (ServerEvent) -> Void) async throws {
-        var req = try makeRequest(path: path, method: "GET")
-        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let req = try makeRequest(path: path, method: "GET")
+        try await performStream(req, onEvent: onEvent)
+    }
+
+    /// Read a server-sent event stream from a POST endpoint (e.g. `/voice/duplex/stream`).
+    func streamPostEvents<Body: Encodable>(path: String,
+                                           body: Body,
+                                           onEvent: @escaping (ServerEvent) -> Void) async throws {
+        let req = try makeRequest(path: path, method: "POST", body: body)
+        try await performStream(req, onEvent: onEvent)
+    }
+
+    private func performStream(_ req: URLRequest,
+                               onEvent: @escaping (ServerEvent) -> Void) async throws {
+        var streamRequest = req
+        streamRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         // A turn that is legitimately slow must not be cut at the 8s request
         // timeout; the stream is one long response.
-        var streamRequest = req
         streamRequest.timeoutInterval = 120
 
         let (bytes, response) = try await session.bytes(for: streamRequest)

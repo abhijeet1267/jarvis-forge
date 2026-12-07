@@ -39,6 +39,9 @@ final class ConversationService: ObservableObject {
     /// command directly on screen or by speaking "yes" / "no".
     @Published private(set) var pendingConfirmation: PendingCommandConfirmation?
 
+    /// Measured timing metrics from the most recent full-duplex voice turn (M2).
+    @Published private(set) var lastDuplexMetrics: APIModels.DuplexTurnMetrics?
+
     /// A parked plan is being resumed because the person approved it.
     ///
     /// The turn path already sets `isThinking`; what it cannot say is *why*.
@@ -312,6 +315,114 @@ final class ConversationService: ObservableObject {
             conversation.finishStream("", to: streamedID, meta: .init())
             conversation.appendError(reason)
             return nil
+        }
+        return conversation.messages.last
+    }
+
+    /// Full-duplex streaming voice turn (`POST /voice/duplex/stream`).
+    ///
+    /// Streams live tokens into the transcript and fires `onSentence` as each
+    /// complete spoken sentence arrives so native `AVSpeechSynthesizer` starts
+    /// speaking on sentence 1 while the model is still generating.
+    @discardableResult
+    func sendVoiceDuplex(
+        _ text: String,
+        onSentence: @escaping (String) -> Void
+    ) async -> ChatMessage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let result = await MacControlCoordinator.shared.handleCommandCenter(trimmed) {
+            let msg = recordLocalResult(text: trimmed, result: result)
+            if !msg.text.isEmpty { onSentence(VoiceService.spokenSummary(from: msg.text)) }
+            return msg
+        }
+
+        conversation.appendUser(trimmed)
+        lastPrompt = trimmed
+        lastError = nil
+        lastDuplexMetrics = nil
+        missionReadSerial += 1
+        lastMissionVerdict = nil
+        lastMissionState = nil
+        isThinking = true
+        defer { isThinking = false }
+
+        let streamedID = conversation.beginStreaming(meta: .init())
+        var sawFinal = false
+        var wasInterrupted = false
+        var failure: String?
+
+        do {
+            try await api.voiceDuplexStream(text: trimmed, speak: false) { event in
+                switch event.event {
+                case "token":
+                    if let delta = event.data["text"] as? String, !delta.isEmpty {
+                        self.conversation.appendStreamDelta(delta, to: streamedID)
+                    }
+                case "sentence":
+                    if let sentence = event.data["text"] as? String, !sentence.isEmpty {
+                        onSentence(sentence)
+                    }
+                case "interrupted":
+                    wasInterrupted = true
+                case "done":
+                    let reply = (event.data["reply"] as? String) ?? ""
+                    let model = (event.data["model_used"] as? String) ?? ""
+                    let duration = event.data["duration_ms"] as? Int
+                    let finalSession = event.data["session_id"] as? String
+                    let needsConf = (event.data["needs_confirmation"] as? Bool) == true
+                    let confId = event.data["confirmation_id"] as? String
+                    if let mDict = event.data["duplex_metrics"] as? [String: Any] {
+                        self.lastDuplexMetrics = APIModels.DuplexTurnMetrics(from: mDict)
+                    }
+                    self.conversation.adoptSession(finalSession)
+                    if needsConf, let confId, !confId.isEmpty {
+                        self.pendingConfirmation = PendingCommandConfirmation(
+                            confirmationId: confId,
+                            prompt: reply.isEmpty ? "This action requires your approval." : reply,
+                            sessionId: finalSession ?? self.conversation.outgoingSessionID ?? ""
+                        )
+                    } else {
+                        self.pendingConfirmation = nil
+                    }
+                    let meta = ChatMessage.MessageMeta(
+                        model: model,
+                        durationMS: duration,
+                        awaitingApproval: needsConf,
+                        sessionID: finalSession ?? ""
+                    )
+                    let existingText = self.conversation.messages.first(where: { $0.id == streamedID })?.text ?? ""
+                    let resolved = reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? existingText : reply
+                    self.conversation.finishStream(resolved, to: streamedID, meta: meta)
+                    sawFinal = true
+                case "error":
+                    failure = (event.data["detail"] as? String) ?? "the duplex voice turn failed"
+                default:
+                    break
+                }
+            }
+        } catch is CancellationError {
+            wasInterrupted = true
+        } catch {
+            failure = describe(error)
+        }
+
+        if wasInterrupted {
+            let partial = conversation.messages.first(where: { $0.id == streamedID })?.text ?? ""
+            conversation.finishStream(partial.isEmpty ? "(Interrupted)" : partial, to: streamedID, meta: .init())
+            return conversation.messages.last
+        }
+        if let failure {
+            lastError = failure
+            conversation.finishStream("", to: streamedID, meta: .init())
+            conversation.appendError(failure)
+            return nil
+        }
+        if !sawFinal {
+            let partial = conversation.messages.first(where: { $0.id == streamedID })?.text ?? ""
+            conversation.finishStream(partial, to: streamedID, meta: .init())
+            return conversation.messages.last
         }
         return conversation.messages.last
     }

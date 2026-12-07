@@ -473,6 +473,31 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         speakNow(text)
     }
 
+    /// Queue one streamed sentence for seamless back-to-back playback without
+    /// interrupting sentences already queued on `AVSpeechSynthesizer` (M2 full-duplex).
+    func enqueueSentence(_ text: String) {
+        guard speakReplies else { return }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if isRecording {
+            stopRecording()
+        }
+        synthesizer.speak(makeUtterance(clean))
+    }
+
+    private func makeUtterance(_ clean: String) -> AVSpeechUtterance {
+        let utterance = AVSpeechUtterance(string: clean)
+        if !selectedVoiceIdentifier.isEmpty,
+           let chosen = AVSpeechSynthesisVoice(identifier: selectedVoiceIdentifier) {
+            utterance.voice = chosen
+        } else {
+            utterance.voice = Self.availableEnglishVoices().first
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+        }
+        utterance.rate = min(max(speechRate, 0.35), 0.65)
+        return utterance
+    }
+
     /// Say it regardless of the preference. Only the settings preview uses
     /// this; everything that answers a person goes through `speak`.
     private func speakNow(_ text: String) {
@@ -485,16 +510,7 @@ final class VoiceService: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         if isRecording {
             stopRecording()
         }
-        let utterance = AVSpeechUtterance(string: clean)
-        if !selectedVoiceIdentifier.isEmpty,
-           let chosen = AVSpeechSynthesisVoice(identifier: selectedVoiceIdentifier) {
-            utterance.voice = chosen
-        } else {
-            utterance.voice = Self.availableEnglishVoices().first
-                ?? AVSpeechSynthesisVoice(language: "en-US")
-        }
-        utterance.rate = min(max(speechRate, 0.35), 0.65)
-        synthesizer.speak(utterance)
+        synthesizer.speak(makeUtterance(clean))
     }
 
     /// Convert Markdown-formatted replies into a concise natural summary for TTS (G4).

@@ -70,11 +70,15 @@ struct VoiceOperatorV2View: View {
     private var handsFreeOperator = true
     @AppStorage(VoiceOperatorV2View.liveLoopKey)
     private var continuousConversation = false
+    @AppStorage(VoiceOperatorV2View.fullDuplexKey)
+    private var fullDuplexStream = true
 
     static let handsFreeKey = "VantageHandsFreeOperator"
     static let liveLoopKey = "VantageLiveConversationLoop"
+    static let fullDuplexKey = "VantageFullDuplexStream"
 
     @State private var isSending = false
+    @State private var activeDuplexTask: Task<Void, Never>?
     @State private var awaitingFinalTranscript = false
     @State private var handsFreeSubmitted = false
     @State private var transcribeGuard: Task<Void, Never>?
@@ -436,6 +440,10 @@ struct VoiceOperatorV2View: View {
                 .font(V.Font.caption)
 
             Toggle("Hands-free auto-send (stops on silence)", isOn: $handsFreeOperator)
+                .toggleStyle(.switch)
+                .font(V.Font.caption)
+
+            Toggle("Full-duplex streaming (sentence-by-sentence TTS)", isOn: $fullDuplexStream)
                 .toggleStyle(.switch)
                 .font(V.Font.caption)
 
@@ -1141,16 +1149,22 @@ struct VoiceOperatorV2View: View {
                 micButton
                 handsFreeToggle
                 speakToggle
-                if voice.isSpeaking {
+                if voice.isSpeaking || activeDuplexTask != nil {
                     Button {
-                        loopReopenTask?.cancel()
-                        voice.stopSpeaking()
+                        bargeInInterrupt()
                     } label: {
-                        Label("Stop speaking", systemImage: "speaker.slash.fill")
+                        Label(activeDuplexTask != nil ? "Barge-in / Stop" : "Stop speaking", systemImage: "speaker.slash.fill")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(V.danger)
+                }
+                if let metrics = chat.lastDuplexMetrics,
+                   let ttft = metrics.time_to_first_token_ms {
+                    let sent = metrics.time_to_first_sentence_ms.map { " · 1st sent \($0)ms" } ?? ""
+                    Text("Duplex TTFT \(ttft)ms\(sent)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(V.textTertiary)
                 }
                 Spacer()
                 if !draftTranscript.isEmpty {
@@ -1376,8 +1390,22 @@ struct VoiceOperatorV2View: View {
         await startListeningInternal()
     }
 
+    private func bargeInInterrupt() {
+        loopReopenTask?.cancel()
+        loopReopenTask = nil
+        activeDuplexTask?.cancel()
+        activeDuplexTask = nil
+        voice.stopSpeaking()
+        Task { _ = try? await APIClient.shared.voiceInterrupt() }
+    }
+
     private func startListeningInternal() async {
         guard await voice.requestPermissions() else { return }
+        if voice.isSpeaking || activeDuplexTask != nil {
+            activeDuplexTask?.cancel()
+            activeDuplexTask = nil
+            Task { _ = try? await APIClient.shared.voiceInterrupt() }
+        }
         draftTranscript = ""
         handsFreeSubmitted = false
         voice.bargeInAndListen()
@@ -1468,6 +1496,28 @@ struct VoiceOperatorV2View: View {
         voice.clearLiveTranscript()
         let turnSource = voice.lastComposerWasSpeech ? "voice" : "native"
         voice.lastComposerWasSpeech = false
+
+        if fullDuplexStream {
+            activeDuplexTask?.cancel()
+            activeDuplexTask = Task {
+                defer {
+                    isSending = false
+                    activeDuplexTask = nil
+                }
+                var spokeAnySentence = false
+                let msg = await chat.sendVoiceDuplex(text) { sentence in
+                    spokeAnySentence = true
+                    voice.enqueueSentence(sentence)
+                }
+                if msg != nil && !spokeAnySentence {
+                    await speakLast()
+                } else if !voice.speakReplies && continuousConversation {
+                    scheduleLiveLoopReopenIfNeeded()
+                }
+            }
+            return
+        }
+
         Task {
             defer { isSending = false }
             if await chat.send(text, source: turnSource) != nil {

@@ -333,7 +333,7 @@ class DuplexVoiceSession:
                 speech_queue.task_done()
 
         async def _enqueue_sentence(sentence: str) -> None:
-            if not speak or not sentence:
+            if not sentence:
                 return
             if cancel_event.is_set():
                 metrics.sentences_dropped += 1
@@ -344,7 +344,8 @@ class DuplexVoiceSession:
                     (time.perf_counter() - metrics.started_at) * 1000
                 )
             await ui_events.put(("sentence", {"text": sentence, "index": metrics.sentences_queued}))
-            await speech_queue.put(sentence)
+            if speak:
+                await speech_queue.put(sentence)
 
         async def _producer() -> None:
             nonlocal final_payload, streamed_deltas
