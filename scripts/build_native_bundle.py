@@ -65,7 +65,10 @@ def revision() -> str:
 
 def build_swift() -> Path:
     """Compile the release binary. Returns its path, or raises."""
-    proc = run(["swift", "build", "-c", "release", "--package-path",
+    import shlex
+
+    extra = shlex.split(os.environ.get("SWIFT_BUILD_FLAGS", ""))
+    proc = run(["swift", "build", "-c", "release", *extra, "--package-path",
                 str(PROJECT_DIR / "macos" / "Vantage")])
     if proc.returncode != 0:
         raise SystemExit(f"swift build failed:\n{proc.stdout}\n{proc.stderr}")
