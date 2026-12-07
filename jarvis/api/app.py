@@ -2422,6 +2422,21 @@ async def ai_router_profile(_: None = Protected) -> Dict[str, Any]:
     }
 
 
+@app.get("/ai/router/diagnostics")
+async def ai_router_diagnostics(
+    limit: int = Query(50, ge=1, le=256),
+    _: None = Protected,
+) -> Dict[str, Any]:
+    """Secret-free, prompt-free routing telemetry diagnostics and recent events."""
+    from ..gateway.routing_telemetry import get_routing_telemetry
+
+    ledger = get_routing_telemetry()
+    return {
+        "summary": ledger.diagnostic_report(),
+        "recent_events": ledger.recent(limit=limit),
+    }
+
+
 @app.post("/ai/router/preset/9router-claude")
 async def ai_router_apply_9router_claude(
     body: dict = Body(None),

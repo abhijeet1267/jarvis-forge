@@ -40,8 +40,10 @@ ROUTING_TABLE: Dict[str, str] = {
     "planning": "reasoning",
     "complex_planning": "reasoning",
     "coding": "coding",
+    "tool": "tool",
     "vision": "vision",
     "research": "research",
+    "deep": "deep",
     "memory": "fast",
 }
 
@@ -144,7 +146,7 @@ class ModelRouter:
 
     def _pressure_downgrade_reason(self, role: str, snap: Optional[Dict[str, Any]] = None) -> str:
         """Step down heavy local roles under thermal or unified-memory pressure."""
-        if role not in ("reasoning", "coding", "research") or self._pressure_probe is None:
+        if role not in ("reasoning", "coding", "research", "deep") or self._pressure_probe is None:
             return ""
         if snap is None:
             snap = self._read_pressure_snapshot()
@@ -174,24 +176,72 @@ class ModelRouter:
         except Exception:
             return None
 
+    def _record_telemetry(
+        self,
+        choice: ModelChoice,
+        *,
+        pressure_snap: Optional[Dict[str, Any]] = None,
+        fallback_used: bool = False,
+        status: str = "COMPLETED",
+        state_trace: Optional[List[str]] = None,
+    ) -> None:
+        """Record secret-free routing metadata into the M1 telemetry ledger."""
+        try:
+            from .providers import is_loopback_url
+            from .routing_telemetry import RoutingEvent, get_routing_telemetry
+
+            pname = str(choice.provider or "").strip().lower()
+            base_url = str(getattr(self.settings, "llm_base_url", "") or "").strip()
+            is_local = pname in ("local", "lmstudio", "ollama") or (
+                pname == "openai_compatible" and is_loopback_url(base_url)
+            )
+            pressure_state = "normal"
+            if isinstance(pressure_snap, dict):
+                thermal = str(pressure_snap.get("thermal_state") or "nominal").strip().lower()
+                free_gb = pressure_snap.get("free_memory_gb")
+                if thermal in ("serious", "critical"):
+                    pressure_state = f"thermal:{thermal}"
+                elif isinstance(free_gb, (int, float)) and free_gb < 6.0:
+                    pressure_state = "memory:low"
+
+            get_routing_telemetry().record(
+                RoutingEvent(
+                    role=choice.role,
+                    model_id=choice.model,
+                    provider=choice.provider,
+                    local=is_local,
+                    selection_reason=choice.reason,
+                    fallback_used=fallback_used,
+                    pressure_state=pressure_state,
+                    status=status,
+                    state_trace=state_trace or ["ROUTING", status],
+                )
+            )
+        except Exception:
+            pass
+
     def route(self, task_type: str, complexity: str = "normal") -> ModelChoice:
         role = ROUTING_TABLE.get(task_type, "general")
-        if complexity == "high":
+        if complexity == "high" and role not in ("deep", "vision", "coding"):
             role = "reasoning"
 
         if not self.settings.llm_enabled:
-            return ModelChoice(
+            choice = ModelChoice(
                 role="rules",
                 model="deterministic-planner",
                 provider="local",
                 reason="no model endpoint configured; using offline rule planner",
             )
+            self._record_telemetry(choice, status="COMPLETED")
+            return choice
 
         try:
             provider = self.provider
         except ProviderUnknown as exc:
-            return ModelChoice(role="rules", model="deterministic-planner",
-                               provider="refused", reason=str(exc))
+            choice = ModelChoice(role="rules", model="deterministic-planner",
+                                 provider="refused", reason=str(exc))
+            self._record_telemetry(choice, status="BLOCKED")
+            return choice
 
         pressure_snap = self._read_pressure_snapshot()
         pressure_note = self._pressure_downgrade_reason(role, pressure_snap)
@@ -214,29 +264,19 @@ class ModelRouter:
         coding_model = str(getattr(self.settings, "llm_coding_model", "") or "").strip()
         research_model = str(getattr(self.settings, "llm_research_model", "") or "").strip()
         vision_model = str(getattr(self.settings, "vision_model", "") or "").strip()
+        tool_model = str(getattr(self.settings, "llm_tool_model", "") or "").strip()
 
         model = adaptive_model or {
             "fast": self.settings.llm_fast_model,
             "general": self.settings.llm_model,
             "reasoning": self.settings.llm_reasoning_model,
             "coding": coding_model or self.settings.llm_reasoning_model or self.settings.llm_model,
+            "tool": tool_model or self.settings.llm_model,
             "research": research_model or self.settings.llm_reasoning_model or self.settings.llm_model,
+            "deep": research_model or self.settings.llm_reasoning_model or self.settings.llm_model,
             "vision": vision_model or self.settings.llm_model,
         }.get(role, self.settings.llm_model)
 
-        # A role model the configured vendor cannot serve is not a plan B -- it is a
-        # dead end. `llm_fast_model` and `llm_reasoning_model` default to OpenAI
-        # names (`gpt-4o-mini`, `o4-mini`), so an install that points at a gateway
-        # (9Router), Groq or Gemini sends those names to a vendor that has never
-        # heard of them, and the call fails with "No active credentials for
-        # provider: openai".
-        #
-        # That failure was invisible on the conversational path, because
-        # `conversation` routes to `general` -- the one role whose model *is* the
-        # configured one. The planner routes to `reasoning`, so every
-        # model-proposed action died at the first request: the assistant said "I can
-        # set that up for you!", the user said "yes, go ahead", and nothing happened
-        # and nothing was asked for approval.
         model, substituted = self._servable_model(provider, model)
 
         reason = f"task_type={task_type} complexity={complexity}"
@@ -250,12 +290,72 @@ class ModelRouter:
             log.info("role model not offered by provider", extra_fields={
                 "provider": provider.name, "role": role, "model": model})
 
-        return ModelChoice(
+        choice = ModelChoice(
             role=role,
             model=model,
             provider=provider.name,
             reason=reason,
         )
+        self._record_telemetry(
+            choice,
+            pressure_snap=pressure_snap,
+            fallback_used=bool(pressure_note or substituted),
+            status="COMPLETED",
+        )
+        return choice
+
+    def route_text(
+        self,
+        text: str,
+        *,
+        has_images: bool = False,
+        requires_tools: bool = False,
+        requires_structured_output: bool = False,
+        context_chars: int = 0,
+        latency_priority: str = "normal",
+        user_role_override: str = "",
+        available_vision: bool = True,
+    ):
+        """Classify raw task text with the M1 classifier and return ``(classification, choice)``."""
+        from .task_classifier import classify_task
+
+        classification = classify_task(
+            text,
+            has_images=has_images,
+            requires_tools=requires_tools,
+            requires_structured_output=requires_structured_output,
+            context_chars=context_chars,
+            latency_priority=latency_priority,
+            user_role_override=user_role_override,
+            available_vision=available_vision,
+        )
+        if classification.unsupported_modality == "vision":
+            blocked = ModelChoice(
+                role="vision",
+                model="",
+                provider="refused",
+                reason=classification.explanation,
+            )
+            self._record_telemetry(
+                blocked,
+                status="BLOCKED",
+                state_trace=["CLASSIFYING", "BLOCKED"],
+            )
+            return classification, blocked
+
+        task_map = {
+            "fast": "simple_command",
+            "reasoning": "planning",
+            "coding": "coding",
+            "tool": "tool",
+            "vision": "vision",
+            "deep": "deep",
+        }
+        choice = self.route(
+            task_map.get(classification.role, "conversation"),
+            complexity=classification.complexity,
+        )
+        return classification, choice
 
     def role_table(self) -> Dict[str, Dict[str, str]]:
         """Resolved routing table across all 6 canonical roles."""
