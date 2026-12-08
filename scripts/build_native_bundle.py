@@ -23,11 +23,29 @@ bundle, built by `build_app.py`, and it is deliberately not this script's job.
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
+import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+APPLE_BUNDLE_VERSION_RE = re.compile(r"^\d+(?:\.\d+){0,2}$")
+
+
+def validate_bundle_version(value: str) -> str:
+    """Enforce Apple's CFBundleVersion format: 1 to 3 period-separated integers."""
+    cleaned = str(value or "").strip()
+    if not APPLE_BUNDLE_VERSION_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid Apple CFBundleVersion {value!r}: must be 1 to 3 "
+            "period-separated non-negative integers (never a Git SHA or letters)."
+        )
+    return cleaned
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 BUNDLE = PROJECT_DIR / "macos" / "Vantage" / "Vantage.app"
@@ -55,11 +73,24 @@ def run(argv: list[str], **kw) -> subprocess.CompletedProcess:
 def version() -> str:
     if VERSION_FILE.exists():
         return VERSION_FILE.read_text(encoding="utf-8").strip()
-    return "0.2.0"
+    return "0.3.0"
+
+
+def build_number() -> str:
+    manifest = PROJECT_DIR / "RELEASE_MANIFEST.json"
+    if manifest.is_file():
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        return validate_bundle_version(str(data.get("build", "")))
+    return validate_bundle_version("3")
 
 
 def revision() -> str:
     out = run(["git", "rev-parse", "--short", "HEAD"], cwd=PROJECT_DIR)
+    return out.stdout.strip() if out.returncode == 0 else "unknown"
+
+
+def full_revision() -> str:
+    out = run(["git", "rev-parse", "HEAD"], cwd=PROJECT_DIR)
     return out.stdout.strip() if out.returncode == 0 else "unknown"
 
 
@@ -102,9 +133,10 @@ def stage_python() -> None:
             shutil.copy2(source, target)
 
 
-def write_plist(ver: str, rev: str) -> None:
+def write_plist(ver: str, build_num: str) -> None:
     import plistlib
 
+    numeric_build = validate_bundle_version(build_num)
     data = plistlib.loads(PLIST.read_bytes()) if PLIST.exists() else {}
     data.setdefault("CFBundleIdentifier", "com.jarvisforge.vantage")
     data.setdefault("CFBundleName", "Vantage")
@@ -113,7 +145,7 @@ def write_plist(ver: str, rev: str) -> None:
     data.setdefault("CFBundlePackageType", "APPL")
     data.setdefault("LSMinimumSystemVersion", "13.0")
     data["CFBundleShortVersionString"] = ver
-    data["CFBundleVersion"] = rev
+    data["CFBundleVersion"] = numeric_build
     PLIST.write_bytes(plistlib.dumps(data))
 
 
@@ -149,13 +181,56 @@ def working_tree_state() -> tuple[str, str]:
     return "dirty", digest
 
 
-def write_provenance(ver: str, rev: str) -> None:
-    """Record what the bundle is, so the running app can report it honestly."""
+def write_provenance(ver: str, rev: str, build_num: str) -> None:
+    """Record sealed BUILD_PROVENANCE.{txt,json} inside the bundle before signing."""
+    numeric_build = validate_bundle_version(build_num)
     state, fingerprint = working_tree_state()
-    lines = [f"version={ver}", f"revision={rev}", f"working_tree={state}"]
+    full_sha = full_revision()
+    lockfile = PROJECT_DIR / "uv.lock"
+    lock_sha = (
+        hashlib.sha256(lockfile.read_bytes()).hexdigest()
+        if lockfile.is_file()
+        else "missing"
+    )
+    ts_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        f"version={ver}",
+        f"build={numeric_build}",
+        f"revision={rev}",
+        f"git_commit={full_sha}",
+        f"working_tree={state}",
+        "bundle_id=com.jarvisforge.vantage",
+        f"build_timestamp_utc={ts_utc}",
+        f"uv_lock_sha256={lock_sha}",
+    ]
     if fingerprint:
         lines.append(f"uncommitted_diff_sha256_16={fingerprint}")
     (RESOURCES / "BUILD_PROVENANCE.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    payload = {
+        "schema": "vantage-build-provenance/1",
+        "version": ver,
+        "build": numeric_build,
+        "revision": rev,
+        "git_commit": full_sha,
+        "working_tree": state,
+        "bundle_id": "com.jarvisforge.vantage",
+        "signing_identity": "ad-hoc",
+        "release_channel": "local-rc",
+        "build_timestamp_utc": ts_utc,
+        "build_configuration": "release",
+        "build_environment": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+        },
+        "lockfile_sha256": lock_sha,
+    }
+    if fingerprint:
+        payload["uncommitted_diff_sha256_16"] = fingerprint
+    (RESOURCES / "BUILD_PROVENANCE.json").write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def write_version_module(ver: str, rev: str) -> None:
@@ -193,6 +268,14 @@ def check() -> int:
     declared = data.get("CFBundleShortVersionString", "")
     if declared != version():
         problems.append(f"plist version {declared!r} != VERSION {version()!r}")
+    declared_build = str(data.get("CFBundleVersion", ""))
+    expected_build = build_number()
+    if not APPLE_BUNDLE_VERSION_RE.match(declared_build) or declared_build != expected_build:
+        problems.append(
+            f"plist CFBundleVersion {declared_build!r} is not Apple-compliant or != build {expected_build!r}"
+        )
+    if not (RESOURCES / "BUILD_PROVENANCE.json").is_file():
+        problems.append("missing BUILD_PROVENANCE.json in bundle Resources")
 
     for item in STAGED_ITEMS:
         src = PROJECT_DIR / item
@@ -272,16 +355,16 @@ def main() -> int:
     if not BUNDLE.exists():
         raise SystemExit(f"no bundle at {BUNDLE}; the app shell must exist first")
 
-    ver, rev = version(), revision()
+    ver, rev, bnum = version(), revision(), build_number()
     print(f"· building Swift release ({rev})")
     built = build_swift()
     print(f"· staging Swift binary into {BINARY.relative_to(PROJECT_DIR)}")
     shutil.copy2(built, BINARY)
     print("· staging Python source")
     stage_python()
-    print(f"· stamping version {ver} into plist and backend")
-    write_plist(ver, rev)
-    write_provenance(ver, rev)
+    print(f"· stamping version {ver} (build {bnum}, rev {rev}) into plist and backend")
+    write_plist(ver, bnum)
+    write_provenance(ver, rev, bnum)
     write_version_module(ver, rev)
     print("· ad-hoc signing")
     sign()

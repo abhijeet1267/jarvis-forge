@@ -19,52 +19,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>3</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<false/>
-	<key>NSServices</key>
-	<array>
-		<dict>
-			<key>NSMenuItem</key>
-			<dict><key>default</key><string>Explain with Vantage</string></dict>
-			<key>NSMessage</key><string>transformSelection</string>
-			<key>NSPortName</key><string>Vantage</string>
-			<key>NSUserData</key><string>explain</string>
-			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
-			<key>NSReturnTypes</key><array/>
-		</dict>
-		<dict>
-			<key>NSMenuItem</key>
-			<dict><key>default</key><string>Summarize with Vantage</string></dict>
-			<key>NSMessage</key><string>transformSelection</string>
-			<key>NSPortName</key><string>Vantage</string>
-			<key>NSUserData</key><string>summarize</string>
-			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
-			<key>NSReturnTypes</key><array/>
-		</dict>
-		<dict>
-			<key>NSMenuItem</key>
-			<dict><key>default</key><string>Rewrite with Vantage</string></dict>
-			<key>NSMessage</key><string>transformSelection</string>
-			<key>NSPortName</key><string>Vantage</string>
-			<key>NSUserData</key><string>rewrite</string>
-			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
-			<key>NSReturnTypes</key><array/>
-		</dict>
-		<dict>
-			<key>NSMenuItem</key>
-			<dict><key>default</key><string>Translate with Vantage</string></dict>
-			<key>NSMessage</key><string>transformSelection</string>
-			<key>NSPortName</key><string>Vantage</string>
-			<key>NSUserData</key><string>translate</string>
-			<key>NSSendTypes</key><array><string>NSStringPboardType</string></array>
-			<key>NSReturnTypes</key><array/>
-		</dict>
-	</array>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Vantage sends commands to other apps on this Mac, such as opening a page or a file for you.</string>
 	<key>NSHighResolutionCapable</key>
@@ -75,6 +36,85 @@
 	<string>Vantage uses the microphone so you can speak voice commands.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Explain with Vantage</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>transformSelection</string>
+			<key>NSPortName</key>
+			<string>Vantage</string>
+			<key>NSReturnTypes</key>
+			<array/>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+			</array>
+			<key>NSUserData</key>
+			<string>explain</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Summarize with Vantage</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>transformSelection</string>
+			<key>NSPortName</key>
+			<string>Vantage</string>
+			<key>NSReturnTypes</key>
+			<array/>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+			</array>
+			<key>NSUserData</key>
+			<string>summarize</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Rewrite with Vantage</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>transformSelection</string>
+			<key>NSPortName</key>
+			<string>Vantage</string>
+			<key>NSReturnTypes</key>
+			<array/>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+			</array>
+			<key>NSUserData</key>
+			<string>rewrite</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Translate with Vantage</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>transformSelection</string>
+			<key>NSPortName</key>
+			<string>Vantage</string>
+			<key>NSReturnTypes</key>
+			<array/>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+			</array>
+			<key>NSUserData</key>
+			<string>translate</string>
+		</dict>
+	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Vantage uses speech recognition to turn your voice into text commands.</string>
 </dict>

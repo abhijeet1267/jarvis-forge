@@ -33,18 +33,24 @@ def _read_version() -> str:
     return "0.3.0"
 
 
+def _validate_apple_bundle_version(value: str) -> str:
+    import re
+
+    cleaned = str(value or "").strip()
+    if not re.match(r"^\d+(?:\.\d+){0,2}$", cleaned):
+        raise ValueError(
+            f"Invalid Apple CFBundleVersion {value!r}: must be 1 to 3 period-separated integers."
+        )
+    return cleaned
+
+
 def _read_build_number() -> str:
     import json
     manifest = PROJECT_DIR / "RELEASE_MANIFEST.json"
     if manifest.is_file():
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            build = str(data.get("build", "")).strip()
-            if build:
-                return build
-        except Exception:
-            pass
-    return "3"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        return _validate_apple_bundle_version(str(data.get("build", "")))
+    return _validate_apple_bundle_version("3")
 
 
 def _write_build_provenance(resources: Path, python: Path) -> dict:
